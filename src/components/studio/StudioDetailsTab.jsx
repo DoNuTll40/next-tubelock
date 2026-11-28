@@ -196,8 +196,8 @@ export default function StudioDetailsTab({
             title={title}
             tags={tags}
             fileOptions={{ types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], help: 'JPEG, PNG, WebP, GIF' }}
-            onSave={async (next) => {
-              const staged = await stageDescriptionImages({ videoId, ...next });
+            onSave={async (next, { onProgress } = {}) => {
+              const staged = await stageDescriptionImages({ videoId, ...next, onProgress });
               setDescription(serializeDescriptionDocument(staged));
             }}
           />

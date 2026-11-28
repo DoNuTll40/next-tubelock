@@ -5,7 +5,22 @@ export const descriptionImageFolder = id => `/description-images/video_${id}`;
 const assetPattern = /^[a-f0-9]{64}\.(jpg|png|webp|gif)$/;
 const mimeTypes = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
-function error(status, message) { return Response.json({ success: false, error: message }, { status, headers }); }
+const SIGNATURE_BYTES = 12;
+const VERIFICATION_TIMEOUT_MS = 20_000;
+function error(status, message, retryAfter) {
+  return Response.json({ success: false, error: message }, {
+    status,
+    headers: retryAfter ? { ...headers, 'Retry-After': retryAfter } : headers,
+  });
+}
+
+function verificationError(response) {
+  void response.body?.cancel().catch(() => {});
+  if (response.status === 429 || response.status === 503 || response.status === 504) {
+    return error(response.status, 'OneDrive is temporarily unavailable', response.headers.get('Retry-After'));
+  }
+  return error(502, 'Unable to verify description image');
+}
 
 export function detectDescriptionImage(bytes) {
   if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'jpg';
@@ -17,7 +32,7 @@ export function detectDescriptionImage(bytes) {
 
 async function readImageSignature(body) {
   const reader = body.getReader();
-  const prefix = Buffer.alloc(12);
+  const prefix = Buffer.alloc(SIGNATURE_BYTES);
   let offset = 0;
   try {
     while (offset < prefix.length) {
@@ -29,7 +44,8 @@ async function readImageSignature(body) {
     }
     return detectDescriptionImage(prefix.subarray(0, offset));
   } finally {
-    await reader.cancel().catch(() => {});
+    // Fetch can leave cancellation pending when the upstream ignores Range.
+    void reader.cancel().catch(() => {});
   }
 }
 
@@ -46,6 +62,7 @@ export function createDescriptionImageHandlers(deps) {
     return { id, assetId, sql, userId, video, owner };
   }
   async function POST(request, context) {
+    let verificationSignal;
     try {
       const state = await load(context);
       if (state.response) return state.response;
@@ -75,19 +92,41 @@ export function createDescriptionImageHandlers(deps) {
       const token = await getGraphToken();
       const driveId = await getUserDriveId(token);
       const itemUrl = 'https://graph.microsoft.com/v1.0/drives/' + encodeURIComponent(driveId) + '/root:' + descriptionImageFolder(id) + '/' + assetId + ':';
-      const options = { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' };
-      const stored = await graphFetch(itemUrl + '?$select=size,file', options);
-      if (stored.status === 404) return error(409, 'Image upload is incomplete');
-      if (!stored.ok) return error(502, 'Unable to verify description image');
+      // An explicit signal also prevents Next.js from deduplicating and teeing the download.
+      verificationSignal = AbortSignal.timeout(VERIFICATION_TIMEOUT_MS);
+      const requestOptions = { cache: 'no-store', signal: verificationSignal };
+      const graphOptions = { ...requestOptions, headers: { Authorization: 'Bearer ' + token } };
+      const stored = await graphFetch(itemUrl + '?$select=size,file,@microsoft.graph.downloadUrl', graphOptions);
+      if (stored.status === 404) {
+        void stored.body?.cancel().catch(() => {});
+        return error(409, 'Image upload is incomplete');
+      }
+      if (!stored.ok) return verificationError(stored);
       const item = await stored.json();
       if (!item.file || item.size !== upload.size) return error(409, 'Image upload is incomplete');
-      const content = await graphFetch(itemUrl + '/content', options);
-      if (!content.ok || !content.body) return error(502, 'Unable to verify description image');
+      let downloadUrl = item['@microsoft.graph.downloadUrl'];
+      let content;
+      if (!downloadUrl) {
+        content = await graphFetch(itemUrl + '/content', { ...graphOptions, redirect: 'manual' });
+        if (content.status === 302) {
+          downloadUrl = content.headers.get('Location');
+          void content.body?.cancel().catch(() => {});
+        }
+      }
+      if (downloadUrl) {
+        const url = new URL(downloadUrl);
+        if (url.protocol !== 'https:') return error(502, 'Unable to verify description image');
+        content = await graphFetch(url.href, { ...requestOptions, headers: { Range: 'bytes=0-' + (SIGNATURE_BYTES - 1) } });
+      }
+      if (!content.ok || !content.body) return verificationError(content);
       if (await readImageSignature(content.body) !== extension) return error(400, 'Use a valid JPEG, PNG, WebP or GIF image');
       const src = '/api/videos/' + id + '/description-images/' + assetId;
       const name = String(upload.name || '').slice(0, 255);
       return Response.json({ success: true, image: { src, assetId, name, size: item.size } }, { headers });
-    } catch { return error(502, 'Unable to store description image'); }
+    } catch {
+      if (verificationSignal?.aborted) return error(504, 'OneDrive took too long to verify the image');
+      return error(502, 'Unable to store description image');
+    }
   }
   async function GET(request, context) {
     try {

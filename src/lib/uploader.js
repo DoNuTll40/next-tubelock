@@ -268,6 +268,7 @@ export async function uploadFileDirectToSession(file, uploadUrl, options = {}) {
 
             onProgress({
               percent: pct,
+              uploadedBytes: currentTotal,
               currentMB: (currentTotal / (1024 * 1024)).toFixed(1),
               totalMB: (fileSize / (1024 * 1024)).toFixed(1),
               speedMBs,
@@ -302,6 +303,7 @@ export async function uploadFileDirectToSession(file, uploadUrl, options = {}) {
 
   onProgress({
     percent: 100,
+    uploadedBytes: fileSize,
     currentMB: (fileSize / (1024 * 1024)).toFixed(1),
     totalMB: (fileSize / (1024 * 1024)).toFixed(1),
     speedMBs: '0',

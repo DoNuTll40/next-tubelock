@@ -83,6 +83,72 @@ test('staging uploads files once on retry, preserves external images, and only r
   assert.equal(calls, 1, 'preflight rejects before any upload');
 });
 
+test('staging reports aggregate byte progress for more than 16 images and caps parallel uploads', async t => {
+  const files = Array.from({ length: 24 }, (_, index) => new File([jpeg, new Uint8Array(index)], `photo-${index}.jpg`, { type: 'image/jpeg' }));
+  const input = fixtureDescription();
+  input.albums[1].images = files.map((file, index) => ({ src: 'blob:temporary', thumbSrc: 'blob:thumbnail', file, alt: String(index) }));
+  let running = 0;
+  let peak = 0;
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const upload = async (_videoId, file, { onProgress }) => {
+    running++; peak = Math.max(peak, running);
+    if (file === files[0]) now = 2000;
+    onProgress({ uploadedBytes: 4, percent: 50 });
+    onProgress({ uploadedBytes: 2, percent: 25 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    running--;
+    return { src, assetId };
+  };
+  const updates = [];
+  const staged = await stageDescriptionImages({ videoId: 25, ...input, upload, onProgress: update => updates.push(update) });
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  assert.ok(peak > 1 && peak <= 5, `expected 2-5 concurrent uploads, saw ${peak}`);
+  assert.deepEqual(staged.albums[1].images.map(image => image.alt), files.map((_, index) => String(index)), 'order is preserved');
+  assert.doesNotMatch(serializeDescriptionDocument(staged), /thumbSrc|blob:/);
+  assert.equal(updates[1].uploadedBytes, 4);
+  assert.equal(updates[1].fraction, 4 / totalBytes);
+  assert.equal(updates[1].bytesPerSecond, 2);
+  assert.equal(updates[1].etaSeconds, Math.ceil((totalBytes - 4) / 2));
+  assert.equal(updates[2].uploadedBytes, 4, 'retry progress does not go backwards');
+  assert.equal(updates.at(-1).completed, files.length);
+  assert.equal(updates.at(-1).total, files.length);
+  assert.equal(updates.at(-1).uploadedBytes, totalBytes);
+  assert.equal(updates.at(-1).fraction, 1);
+  assert.equal(updates.at(-1).etaSeconds, null);
+  assert.ok(updates.every((update, index) => index === 0 || update.fraction >= updates[index - 1].fraction));
+});
+
+test('staging finishes queued uploads after a failure and retries only the failed images', async () => {
+  const files = Array.from({ length: 24 }, (_, index) => new File([jpeg], `photo-${index}.jpg`, { type: 'image/jpeg' }));
+  const input = fixtureDescription();
+  input.albums[1].images = files.map(file => ({ src: 'blob:temporary', file }));
+  const calls = [];
+  let retrying = false;
+  const upload = (_videoId, file, { onProgress }) => {
+    calls.push(file);
+    if (!retrying && file === files[2]) throw new Error('upload failed');
+    if (!retrying && file === files[15]) return Promise.reject(new Error('verification failed'));
+    if (retrying) onProgress({ uploadedBytes: file.size, cached: true });
+    return Promise.resolve({ src, assetId });
+  };
+  const updates = [];
+  const run = () => stageDescriptionImages({ videoId: 25, ...input, upload, onProgress: update => updates.push(update) });
+  await assert.rejects(run(), /2 จาก 24 ภาพ/);
+  assert.equal(calls.length, files.length);
+  assert.equal(updates.at(-1).completed, 22);
+  assert.equal(updates.at(-1).failed, 2);
+
+  retrying = true;
+  calls.length = 0;
+  updates.length = 0;
+  const staged = await run();
+  assert.deepEqual(calls, [files[2], files[15]]);
+  assert.equal(staged.albums[1].images.length, files.length);
+  assert.equal(updates.at(-1).completed, files.length);
+  assert.ok(updates.every(update => update.bytesPerSecond === 0), 'cached files do not inflate the transfer speed');
+});
+
 test('allows 50 images in each album and rejects the 51st before uploading', async () => {
   const input = fixtureDescription();
   for (const album of input.albums) {
@@ -99,7 +165,9 @@ test('allows 50 images in each album and rejects the 51st before uploading', asy
   }), /up to 50/);
 });
 
-function service({ userId = 7, visibility = 'private', status = 'READY', description = serializeDescriptionDocument(fixtureDescription()), upstreamStatus = 200, storedSize = jpeg.length, storedBytes = jpeg } = {}) {
+const downloadUrl = 'https://fixture.invalid/download';
+
+function service({ userId = 7, visibility = 'private', status = 'READY', description = serializeDescriptionDocument(fixtureDescription()), upstreamStatus = 200, storedSize = jpeg.length, storedBytes = jpeg, downloadViaRedirect = false } = {}) {
   const calls = [];
   const sessions = [];
   let tokens = 0;
@@ -117,8 +185,15 @@ function service({ userId = 7, visibility = 'private', status = 'READY', descrip
     rateLimitResponse: async () => null,
     fetch: async (url, options) => {
       calls.push({ url, ...options });
-      if (url.endsWith('?$select=size,file')) return Response.json({ size: storedSize, file: {} }, { status: upstreamStatus });
-      return new Response(storedBytes, { status: upstreamStatus });
+      if (url.endsWith('?$select=size,file,@microsoft.graph.downloadUrl')) {
+        return Response.json({
+          size: storedSize,
+          file: {},
+          ...(downloadViaRedirect ? {} : { '@microsoft.graph.downloadUrl': downloadUrl }),
+        }, { status: upstreamStatus, headers: { 'Retry-After': '5' } });
+      }
+      if (options.redirect === 'manual') return new Response(null, { status: 302, headers: { Location: downloadUrl } });
+      return new Response(storedBytes, { status: url === downloadUrl ? 206 : upstreamStatus });
     },
   });
   return { ...handlers, calls, sessions, tokens: () => tokens };
@@ -158,13 +233,31 @@ test('completion checks the stored size and file signature in the video folder',
   const response = await mock.POST(request(), context());
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).image, { src, assetId, name: 'fixture.jpg', size: jpeg.length });
-  assert.ok(mock.calls[0].url.endsWith('/video_25/' + assetId + ':?$select=size,file'));
+  assert.ok(mock.calls[0].url.endsWith('/video_25/' + assetId + ':?$select=size,file,@microsoft.graph.downloadUrl'));
+  assert.equal(mock.calls[1].url, downloadUrl);
+  assert.deepEqual(mock.calls[1].headers, { Range: 'bytes=0-11' });
+  assert.ok(mock.calls.every(call => call.signal instanceof AbortSignal));
   assert.equal((await mock.POST(request({ size: jpeg.length + 1 }), context())).status, 409);
   assert.equal((await mock.POST(request({ assetId: '../video_26/a.jpg' }), context())).status, 400);
   assert.equal((await service({ userId: 8 }).POST(request(), context())).status, 404);
   assert.equal((await service({ upstreamStatus: 404 }).POST(request(), context())).status, 409);
-  assert.equal((await service({ upstreamStatus: 503 }).POST(request(), context())).status, 502);
+  const throttled = await service({ upstreamStatus: 503 }).POST(request(), context());
+  assert.equal(throttled.status, 503);
+  assert.equal(throttled.headers.get('Retry-After'), '5');
   assert.equal((await service({ storedBytes: Buffer.from('not JPEG') }).POST(request(), context())).status, 400);
+});
+
+test('completion releases the queue even when cancellation waits for another response stream', { timeout: 2000 }, async t => {
+  const [stream, otherReader] = new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.concat([jpeg, Buffer.alloc(12)])); },
+  }).tee();
+  t.after(() => { void otherReader.cancel(); });
+  const mock = service({ storedBytes: stream, downloadViaRedirect: true });
+  const response = await mock.POST(uploadRequest({ action: 'complete', assetId }), context());
+  assert.equal(response.status, 200);
+  assert.equal(mock.calls[1].redirect, 'manual');
+  assert.equal(mock.calls[2].url, downloadUrl);
+  assert.deepEqual(mock.calls[2].headers, { Range: 'bytes=0-11' });
 });
 
 test('the client sends only metadata to TubeLock and retries verification without sending a large file twice', async t => {
@@ -195,18 +288,24 @@ test('the client sends only metadata to TubeLock and retries verification withou
     const body = JSON.parse(options.body);
     actions.push(body.action);
     assert.equal(body.size, file.size);
+    assert.ok(options.signal instanceof AbortSignal);
     if (body.action === 'session') return Response.json({ assetId, uploadUrl: 'https://fixture.invalid/session' });
     assert.equal(body.assetId, assetId);
-    if (actions.length === 2) return Response.json({ error: 'Retry verification' }, { status: 502 });
+    if (actions.length === 2) return Response.json({ error: 'Slow down' }, { status: 429, headers: { 'Retry-After': '0' } });
+    if (actions.length === 3) return Response.json({ error: 'Retry verification' }, { status: 502 });
     return Response.json({ image: { src, assetId, size: file.size } });
   });
-  await assert.rejects(uploadDescriptionImage(25, file), /Retry verification/);
-  assert.equal((await uploadDescriptionImage(25, file)).src, src);
+  const updates = [];
+  const options = { onProgress: update => updates.push(update) };
+  await assert.rejects(uploadDescriptionImage(25, file, options), /Retry verification/);
+  assert.equal((await uploadDescriptionImage(25, file, options)).src, src);
   assert.deepEqual(chunks, [
     { range: 'bytes 0-' + (chunkSize - 1) + '/' + file.size, bytes: chunkSize },
     { range: 'bytes ' + chunkSize + '-' + (file.size - 1) + '/' + file.size, bytes: jpeg.length },
   ]);
-  assert.deepEqual(actions, ['session', 'complete', 'complete']);
+  assert.deepEqual(actions, ['session', 'complete', 'complete', 'complete']);
+  assert.equal(updates[0].uploadedBytes, file.size);
+  assert.deepEqual(updates.at(-1), { percent: 100, uploadedBytes: file.size, cached: true });
 });
 
 test('image GET follows visibility, unpublished/staged and removed attachment rules; streams without redirects', async () => {

@@ -367,14 +367,14 @@ export default function UploadPage() {
     }
   }, []);
 
-  async function saveDescription(value) {
+  async function saveDescription(value, { onProgress } = {}) {
     if (descriptionDocumentText(value.document).length > DESCRIPTION_TEXT_LIMIT) {
       throw new Error(`คำอธิบายยาวเกิน ${DESCRIPTION_TEXT_LIMIT.toLocaleString()} ตัวอักษร`);
     }
     const videoId = activeVideoIdRef.current;
     const hasFiles = value.albums.some(album => album.images.some(image => image.file));
     if (hasFiles && !videoId) throw new Error('รอให้ระบบสร้างงานอัปโหลดวิดีโอก่อน แล้วกดเสร็จสิ้นอีกครั้ง');
-    const staged = hasFiles ? await stageDescriptionImages({ videoId, ...value }) : value;
+    const staged = hasFiles ? await stageDescriptionImages({ videoId, ...value, onProgress }) : value;
     if (videoId !== activeVideoIdRef.current) throw new Error('งานอัปโหลดเปลี่ยนระหว่างเก็บคำอธิบาย กรุณาลองใหม่');
     const next = serializeDescriptionDocument(staged, { videoId });
     if (videoId) {

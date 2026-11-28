@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowLeft, ArrowRight, Check, CornerDownLeft, Eye, GripVertical, Image as ImageIcon, ImagePlus, Images, Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
@@ -11,17 +11,77 @@ import { appendDescriptionImage, parseDescriptionImages } from '@/lib/descriptio
 import UploadDescriptionPreview from './UploadDescriptionPreview';
 import styles from './UploadDescriptionEditor.module.css';
 
-function Photo({ photo, index, count, onRemove, onMove, onCaption, onDragStart, onDrop }) {
-  return <li data-upload-photo="" draggable onDragStart={onDragStart} onDragOver={event => event.preventDefault()} onDrop={onDrop}>
+const THUMBNAIL_EDGE = 960;
+const THUMBNAIL_MIN_BYTES = 256 * 1024;
+const PREPARE_CONCURRENCY = 3;
+
+// Full-size camera photos make a 50-image grid expensive to decode and paint.
+// Small display copies keep the editor and live preview responsive; the original file is what gets uploaded.
+async function createThumbnail(file) {
+  if (file.size < THUMBNAIL_MIN_BYTES || typeof createImageBitmap !== 'function') return null;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, THUMBNAIL_EDGE / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1) return null;
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    return blob ? URL.createObjectURL(blob) : null;
+  } catch { return null; } finally { bitmap?.close(); }
+}
+
+const Photo = memo(function Photo({ photo, index, count, albumId, onRemove, onMove, onCaption, onDragStart, onDrop }) {
+  return <li data-upload-photo="" draggable onDragStart={event => onDragStart(event, albumId, photo.id)} onDragOver={event => event.preventDefault()} onDrop={event => onDrop(event, albumId, photo.id)}>
     <div data-upload-photo-image="">
-      <BrowserMediaImage src={photo.src} alt={photo.alt || `ภาพที่ ${index + 1}`} loading="lazy" decoding="async" draggable={false} />
+      <BrowserMediaImage src={photo.thumbSrc || photo.src} alt={photo.alt || `ภาพที่ ${index + 1}`} loading="lazy" decoding="async" draggable={false} />
       <span data-upload-grip=""><GripVertical size={14} aria-hidden="true" /></span>
-      <button type="button" data-upload-remove="" aria-label={`ลบภาพที่ ${index + 1}`} onClick={onRemove}><X size={14} /></button>
+      <button type="button" data-upload-remove="" aria-label={`ลบภาพที่ ${index + 1}`} onClick={() => onRemove(albumId, photo)}><X size={14} /></button>
       {index === 0 && count > 1 && <span data-upload-cover="">ปกอัลบั้ม</span>}
     </div>
-    <input aria-label={`คำบรรยายภาพที่ ${index + 1}`} placeholder="คำบรรยายภาพ" value={photo.alt} onChange={event => onCaption(event.target.value)} />
-    {count > 1 && <div data-upload-photo-order=""><span>{index + 1} / {count}</span><button type="button" disabled={index === 0} aria-label={`เลื่อนภาพที่ ${index + 1} ไปก่อนหน้า`} onClick={() => onMove(-1)}><ArrowLeft size={13} /></button><button type="button" disabled={index === count - 1} aria-label={`เลื่อนภาพที่ ${index + 1} ไปถัดไป`} onClick={() => onMove(1)}><ArrowRight size={13} /></button></div>}
+    <input aria-label={`คำบรรยายภาพที่ ${index + 1}`} placeholder="คำบรรยายภาพ" value={photo.alt} onChange={event => onCaption(albumId, photo.id, event.target.value)} />
+    {count > 1 && <div data-upload-photo-order=""><span>{index + 1} / {count}</span><button type="button" disabled={index === 0} aria-label={`เลื่อนภาพที่ ${index + 1} ไปก่อนหน้า`} onClick={() => onMove(albumId, photo.id, -1)}><ArrowLeft size={13} /></button><button type="button" disabled={index === count - 1} aria-label={`เลื่อนภาพที่ ${index + 1} ไปถัดไป`} onClick={() => onMove(albumId, photo.id, 1)}><ArrowRight size={13} /></button></div>}
   </li>;
+});
+
+function formatUploadEta(seconds) {
+  if (seconds < 60) return `${seconds} วินาที`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes} นาที`;
+  return `${Math.floor(minutes / 60)} ชม. ${minutes % 60} นาที`;
+}
+
+function DescriptionSaveProgress({ progress }) {
+  const { completed = 0, total = 0, failed = 0, fraction = 0, bytesPerSecond = 0, etaSeconds = null } = progress ?? {};
+  const label = completed === total ? 'กำลังบันทึกคำอธิบาย…' : fraction === 1 ? 'กำลังตรวจสอบภาพ…' : 'กำลังอัปโหลดภาพ…';
+  const percent = Math.floor(fraction * 100);
+  const speed = bytesPerSecond >= 1024 ** 2
+    ? `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`
+    : `${Math.ceil(bytesPerSecond / 1024)} KB/s`;
+
+  return <div data-upload-saving="">
+    <span data-upload-spinner="" aria-hidden="true" />
+    <div data-upload-saving-status="" role="status">
+      <p>{label}</p>
+      {total > 0 && <span>อัปโหลดสำเร็จ {completed}/{total} ภาพ{failed > 0 && ` · ยังไม่สำเร็จ ${failed} ภาพ`}</span>}
+    </div>
+    {total > 0 && <div data-upload-saving-details="">
+      <progress data-upload-progress="" value={percent} max={100} aria-label="ความคืบหน้าการส่งข้อมูลภาพ" />
+      <div>
+        <span>{percent}%</span>
+        <span>เฉลี่ย {bytesPerSecond > 0 ? speed : '—'}</span>
+        <span>{etaSeconds === null ? 'เวลาที่เหลือ —' : `เหลือประมาณ ${formatUploadEta(etaSeconds)}`}</span>
+      </div>
+    </div>}
+  </div>;
 }
 
 export default function UploadDescriptionEditor({ value, onSave, title, tags = [], previewMeta, draftNote, fileOptions, includeTimestamp }) {
@@ -31,10 +91,12 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [imageLinkOpen, setImageLinkOpen] = useState(false);
   const [imageLinkError, setImageLinkError] = useState('');
   const [dragOver, setDragOver] = useState(null);
   const [announcement, setAnnouncement] = useState('');
+  const [prepare, setPrepare] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const dialog = useRef(null);
   const dialogBody = useRef(null);
@@ -49,6 +111,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
   const picker = useRef(null);
   const richEditor = useRef(null);
   const targetAlbum = useRef(null);
+  const addFilesRef = useRef(null);
   const objectUrls = useRef(new Set());
   const mounted = useRef(true);
   const descriptionId = useId();
@@ -59,7 +122,13 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
   const singleCount = albums.filter(album => album.images.length === 1).length;
   const albumCount = albums.filter(album => album.images.length > 1).length;
   const attachmentSummary = [albumCount ? `${albumCount} อัลบั้ม` : '', singleCount ? `${singleCount} ภาพเดี่ยว` : '', albumCount ? `${total} รูป` : ''].filter(Boolean).join(' · ') || 'ยังไม่มีภาพแนบ';
-  const readyAlbums = albums.filter(album => album.images.length).map(album => ({ ...album, title: album.title.trim() || 'อัลบั้มไม่มีชื่อ' }));
+  // Editor, covers and live preview show the lightweight copy so large originals are never decoded for display.
+  const displayAlbums = useMemo(() => albums.map(album => ({
+    ...album,
+    images: album.images.map(image => (image.thumbSrc ? { ...image, src: image.thumbSrc } : image)),
+  })), [albums]);
+  const readyAlbums = useMemo(() => displayAlbums.filter(album => album.images.length).map(album => ({ ...album, title: album.title.trim() || 'อัลบั้มไม่มีชื่อ' })), [displayAlbums]);
+  const preparingLabel = prepare?.total ? `กำลังเตรียมภาพ ${prepare.done}/${prepare.total}…` : 'กำลังเตรียมภาพ…';
 
   useEffect(() => {
     mounted.current = true;
@@ -125,10 +194,29 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
       setSaving(true);
       setError('');
       try {
-        await onSave({ document: richDocument, albums, text: description });
+        const next = { document: richDocument, albums, text: description };
+        const pendingCount = fileOptions ? albums.reduce((sum, album) => sum + album.images.filter(image => image.file).length, 0) : 0;
+        if (pendingCount) {
+          setUploadProgress({ total: pendingCount });
+          let lastUpdate = -Infinity;
+          let lastSettledCount = -1;
+          await onSave(next, {
+            onProgress(update) {
+              const now = performance.now();
+              const settledCount = update.completed + update.failed;
+              if (settledCount === lastSettledCount && now - lastUpdate < 250) return;
+              lastUpdate = now;
+              lastSettledCount = settledCount;
+              if (mounted.current) setUploadProgress(update);
+            },
+          });
+        } else {
+          await onSave(next);
+        }
       } catch (error) {
         closing.current = false;
         setSaving(false);
+        setUploadProgress(null);
         setError(error.message || 'เก็บการแก้ไขไม่สำเร็จ กรุณาลองอีกครั้ง');
         requestAnimationFrame(() => dialog.current?.querySelector('[data-upload-error]')?.focus({ preventScroll: true }));
         return;
@@ -146,18 +234,34 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     setEdit(current => current && ({ ...current, document: nextDocument, text }));
   }
 
-  function changeAlbums(update) {
+  const changeAlbums = useCallback(update => {
     edited.current = true;
     setEdit(current => current && ({ ...current, albums: update(current.albums) }));
-  }
+  }, []);
 
-  function updateAlbum(id, update) {
+  const updateAlbum = useCallback((id, update) => {
     changeAlbums(current => current.map(album => album.id === id ? update(album) : album));
-  }
+  }, [changeAlbums]);
 
-  function release(photo) {
-    if (objectUrls.current.delete(photo.src)) URL.revokeObjectURL(photo.src);
-  }
+  const release = useCallback(photo => {
+    for (const url of [photo.src, photo.thumbSrc]) {
+      if (url && objectUrls.current.delete(url)) URL.revokeObjectURL(url);
+    }
+  }, []);
+
+  const removePhoto = useCallback((albumId, photo) => {
+    release(photo);
+    updateAlbum(albumId, album => ({ ...album, images: album.images.filter(item => item.id !== photo.id) }));
+  }, [release, updateAlbum]);
+
+  const captionPhoto = useCallback((albumId, photoId, alt) => {
+    updateAlbum(albumId, album => ({ ...album, images: album.images.map(item => item.id === photoId ? { ...item, alt } : item) }));
+  }, [updateAlbum]);
+
+  const startPhotoDrag = useCallback((event, albumId, photoId) => {
+    event.dataTransfer.setData('application/x-tubelock-photo', JSON.stringify({ albumId, photoId }));
+    event.dataTransfer.effectAllowed = 'move';
+  }, []);
 
   function selectFiles(id = null) {
     targetAlbum.current = id;
@@ -179,23 +283,47 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     }
     addingFiles.current = true;
     setAdding(true); setError('');
-    const photos = [];
     const failed = [];
+    const accepted = [];
     for (const file of files) {
-      if (existingCount + photos.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT) break;
       const supported = fileOptions ? fileOptions.types.includes(file.type) && file.size > 0 : file.type.startsWith('image/');
       if (!supported) { failed.push(file.name); continue; }
-      const src = URL.createObjectURL(file);
-      try {
-        if (!fileOptions) {
-          const decoded = new Image(); decoded.src = src; await decoded.decode();
-        }
-        if (!mounted.current) { URL.revokeObjectURL(src); continue; }
-        objectUrls.current.add(src);
-        photos.push({ id: crypto.randomUUID(), src, alt: '', name: file.name, ...(fileOptions && { file }) });
-      } catch { URL.revokeObjectURL(src); failed.push(file.name); }
+      if (existingCount + accepted.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT) break;
+      accepted.push(file);
     }
+    setPrepare({ done: 0, total: accepted.length });
+    const slots = new Array(accepted.length).fill(null);
+    let cursor = 0;
+    let done = 0;
+    const prepareNext = async () => {
+      while (cursor < accepted.length) {
+        const index = cursor++;
+        const file = accepted[index];
+        const src = URL.createObjectURL(file);
+        const created = [src];
+        try {
+          if (!fileOptions) {
+            const decoded = new Image(); decoded.src = src; await decoded.decode();
+          }
+          const thumbSrc = await createThumbnail(file);
+          if (thumbSrc) created.push(thumbSrc);
+          if (!mounted.current) {
+            created.forEach(url => URL.revokeObjectURL(url));
+          } else {
+            created.forEach(url => objectUrls.current.add(url));
+            slots[index] = { id: crypto.randomUUID(), src, ...(thumbSrc && { thumbSrc }), alt: '', name: file.name, ...(fileOptions && { file }) };
+          }
+        } catch {
+          created.forEach(url => URL.revokeObjectURL(url));
+          failed.push(file.name);
+        }
+        done += 1;
+        if (mounted.current) setPrepare({ done, total: accepted.length });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PREPARE_CONCURRENCY, accepted.length) }, prepareNext));
     if (!mounted.current) return;
+    const photos = slots.filter(Boolean);
     if (photos.length) {
       const destination = id || crypto.randomUUID();
       changeAlbums(current => {
@@ -208,8 +336,11 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     if (failed.length) setError(`เพิ่มภาพไม่ได้ ${failed.length} ไฟล์ ${fileOptions?.help || 'กรุณาเลือกไฟล์ภาพที่เบราว์เซอร์รองรับ'}`);
     if (photos.length + failed.length < files.length) setError(`อัลบั้มหนึ่งมีได้สูงสุด ${DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป เพิ่มภาพได้ ${photos.length} จาก ${files.length} ไฟล์`);
     addingFiles.current = false;
+    setPrepare(null);
     setAdding(false);
   }
+
+  useEffect(() => { addFilesRef.current = addFiles; });
 
   function addImageLink(event) {
     event.preventDefault();
@@ -232,6 +363,8 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     if (event.target !== event.currentTarget) return;
     closing.current = false;
     setSaving(false);
+    setUploadProgress(null);
+    setPrepare(null);
     setDialogOpen(false);
     setEdit(null);
     if (fileOptions) {
@@ -241,7 +374,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     editButton.current?.focus({ preventScroll: true });
   }
 
-  function movePhoto(albumId, photoId, offset) {
+  const movePhoto = useCallback((albumId, photoId, offset) => {
     updateAlbum(albumId, album => {
       const images = [...album.images];
       const from = images.findIndex(photo => photo.id === photoId);
@@ -250,11 +383,11 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
       [images[from], images[to]] = [images[to], images[from]];
       return { ...album, images };
     });
-  }
+  }, [updateAlbum]);
 
-  function drop(event, albumId, photoId) {
+  const drop = useCallback((event, albumId, photoId) => {
     event.preventDefault(); event.stopPropagation(); setDragOver(null);
-    if (event.dataTransfer.files.length) { void addFiles([...event.dataTransfer.files], albumId); return; }
+    if (event.dataTransfer.files.length) { void addFilesRef.current?.([...event.dataTransfer.files], albumId); return; }
     try {
       const source = JSON.parse(event.dataTransfer.getData('application/x-tubelock-photo'));
       if (source.albumId !== albumId || source.photoId === photoId) return;
@@ -267,7 +400,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
         return { ...album, images };
       });
     } catch { /* Other drag payloads are not gallery photos. */ }
-  }
+  }, [updateAlbum]);
 
   return <div className={styles.uploadLab}>
     <section data-upload-summary="" aria-label="สรุปคำอธิบายวิดีโอ">
@@ -277,6 +410,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     </section>
     <dialog ref={dialog} data-upload-dialog="" aria-labelledby={dialogTitleId} aria-describedby={dialogHelpId} onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); void closeEditor(); }} onClose={handleClose} onPointerDown={event => { backdropPressed.current = event.target === event.currentTarget; }} onClick={event => { if (backdropPressed.current && event.target === event.currentTarget) void closeEditor(); }}>
       <div data-upload-dialog-layout="">
+        {saving && <DescriptionSaveProgress progress={uploadProgress} />}
         <header data-upload-dialog-header=""><div><h2 ref={dialogHeading} tabIndex={-1} id={dialogTitleId}>แก้ไขคำอธิบาย</h2><p id={dialogHelpId}>จัดรูปแบบข้อความและวางอัลบั้มในตำแหน่งที่ต้องการ</p></div><button type="button" disabled={adding || saving} aria-label="ปิดตัวแก้ไขคำอธิบาย" onClick={() => void closeEditor()}><X size={20} /></button></header>
         <div data-upload-mobile-tabs="" inert={saving}><AnimatedTabs label="มุมมองคำอธิบาย" variant="pill" behavior="filter" fullWidth tabs={[{ id: 'edit', label: 'แก้ไข' }, { id: 'preview', label: 'ตัวอย่างผู้ชม' }]} value={view} onChange={switchView} /></div>
         <div ref={dialogBody} data-upload-dialog-body="" inert={saving}>
@@ -284,7 +418,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
       <section data-upload-editor="" aria-label="ออกแบบคำอธิบายหน้า Upload">
         <label data-upload-label="" htmlFor={descriptionId}>คำอธิบาย</label>
         <div data-upload-description="" onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) drop(event, null); }}>
-          {edit && <DescriptionRichTextEditor ref={richEditor} id={descriptionId} initialDocument={richDocument} albums={albums} onChange={changeDocument} onFiles={files => void addFiles(files)} onManageAlbum={manageAlbum} />}
+          {edit && <DescriptionRichTextEditor ref={richEditor} id={descriptionId} initialDocument={richDocument} albums={displayAlbums} onChange={changeDocument} onFiles={files => void addFiles(files)} onManageAlbum={manageAlbum} />}
           <div data-upload-toolbar="">
             <button type="button" disabled={adding} onClick={() => selectFiles()}><ImagePlus size={16} />แนบภาพ</button>
             <button type="button" onClick={createAlbum}><Plus size={16} />สร้างอัลบั้ม</button>
@@ -308,7 +442,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
             else manageSections.current.delete(album.id);
           }} tabIndex={-1} aria-label={album.title.trim() || `ภาพแนบที่ ${albumIndex + 1}`} data-upload-album="" data-drag-over={dragOver === album.id || undefined} initial={{ opacity: 0, y: reduceMotion ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.18 }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragOver(album.id); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(null); }} onDrop={event => drop(event, album.id)}>
             <div data-upload-album-heading="">{album.images.length === 1 ? <><ImageIcon size={17} aria-hidden="true" /><strong data-upload-single-title="">ภาพแนบ</strong></> : <><Images size={17} aria-hidden="true" /><input aria-label={`ชื่ออัลบั้มที่ ${albumIndex + 1}`} placeholder="ตั้งชื่ออัลบั้ม…" value={album.title} onChange={event => updateAlbum(album.id, current => ({ ...current, title: event.target.value }))} /></>}<span>{album.images.length}/{DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป</span><button type="button" data-upload-insert-album="" title="แทรกตรงเคอร์เซอร์" aria-label={`แทรก${album.images.length === 1 ? 'ภาพ' : 'อัลบั้ม'}ที่ ${albumIndex + 1} ในข้อความ`} onClick={() => richEditor.current?.insertAlbum(album.id)}><CornerDownLeft size={15} /></button><button type="button" disabled={adding} data-upload-delete-album="" aria-label={`ลบ${album.images.length === 1 ? 'ภาพแนบ' : 'อัลบั้ม'}ที่ ${albumIndex + 1}`} onClick={() => { richEditor.current?.removeAlbum(album.id); album.images.forEach(release); changeAlbums(current => current.filter(item => item.id !== album.id)); }}><Trash2 size={15} /></button></div>
-            <ul data-upload-photo-grid="">{album.images.map((photo, index) => <Photo key={photo.id} photo={photo} index={index} count={album.images.length} onRemove={() => { release(photo); updateAlbum(album.id, current => ({ ...current, images: current.images.filter(item => item.id !== photo.id) })); }} onMove={offset => movePhoto(album.id, photo.id, offset)} onCaption={alt => updateAlbum(album.id, current => ({ ...current, images: current.images.map(item => item.id === photo.id ? { ...item, alt } : item) }))} onDragStart={event => { event.dataTransfer.setData('application/x-tubelock-photo', JSON.stringify({ albumId: album.id, photoId: photo.id })); event.dataTransfer.effectAllowed = 'move'; }} onDrop={event => drop(event, album.id, photo.id)} />)}</ul>
+            <ul data-upload-photo-grid="">{album.images.map((photo, index) => <Photo key={photo.id} photo={photo} index={index} count={album.images.length} albumId={album.id} onRemove={removePhoto} onMove={movePhoto} onCaption={captionPhoto} onDragStart={startPhotoDrag} onDrop={drop} />)}</ul>
             <button type="button" data-upload-add-photos="" disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT} onClick={() => selectFiles(album.id)}><ImagePlus size={16} />{album.images.length === 1 ? 'เพิ่มภาพเพื่อสร้างอัลบั้ม' : album.images.length ? 'เพิ่มภาพในอัลบั้ม' : 'เลือกภาพ หรือลากไฟล์มาวาง'}</button>
           </motion.section>)}
         </AnimatePresence></div>
@@ -324,7 +458,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
         <footer data-upload-dialog-footer="">
           <div>
             <span>{attachmentSummary}{draftNote && <span data-upload-draft-note=""> · {draftNote}</span>}</span>
-            {(adding || saving) && <p role="status">{adding ? 'กำลังเตรียมภาพ…' : 'กำลังเก็บการแก้ไข…'}</p>}
+            {adding && <p role="status">{preparingLabel}</p>}
             {error && <p data-upload-error="" role="alert" tabIndex={-1}>{error}</p>}
           </div>
           <button type="button" disabled={adding || saving} onClick={() => void closeEditor()}><Check size={16} aria-hidden="true" />เสร็จสิ้น</button>
