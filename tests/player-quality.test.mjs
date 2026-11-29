@@ -1,21 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import Hls from 'hls.js';
+import Hls, { Level, M3U8Parser } from 'hls.js';
 import {
   filterDolbyVisionPlaybackLevels,
   getAudioQualityMenuState,
   getDolbyVisionBufferController,
   getHlsDolbyVisionCodec,
   getHlsTrackColorInfo,
+  getQualityHeight,
   getSavedQualityLevel,
   getSdrFallbackLevel,
   getVisibleQualityLevels,
   supportsHdrDisplay,
 } from '../src/lib/playerQuality.mjs';
+import { formatQualityLevel } from '../src/lib/videoUtils.js';
 
 const sdr = { index: 4, height: 1080, isHdr: false };
 const hdr = { index: 8, height: 1080, isHdr: true };
 const lower = { index: 2, height: 720, isHdr: false };
+
+test('uses the short side for portrait quality labels and saved selections', () => {
+  const portrait = { width: 1080, height: 1920, index: 1 };
+  const preview = { width: 720, height: 1280, index: 0 };
+  const levels = [portrait, preview];
+
+  const quality = formatQualityLevel(getQualityHeight(portrait), 59.94);
+  assert.equal(quality.label, '1080p60');
+  assert.equal(quality.badge, 'FHD');
+  assert.deepEqual(getVisibleQualityLevels(levels, false), [portrait, preview]);
+  assert.equal(getSavedQualityLevel(levels, getQualityHeight(sdr), false), portrait);
+});
+
+test('uses the declared tier for cropped worker renditions and ignores unknown tiers', () => {
+  const manifest = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=2560x1080,X-TUBELOCK-QUALITY=1440',
+    'blob:https://example.test/rendition',
+  ].join('\n');
+  const [level] = M3U8Parser.parseMasterPlaylist(manifest, 'blob:https://example.test/master').levels;
+  const ultrawide = new Level(level);
+  const described = { width: ultrawide.width, height: ultrawide.height, qualityHeight: getQualityHeight(ultrawide) };
+  const invalid = { ...described, qualityHeight: undefined, attrs: { 'X-TUBELOCK-QUALITY': '1450' } };
+  assert.equal(formatQualityLevel(getQualityHeight(ultrawide)).badge, '2K');
+  assert.equal(getSavedQualityLevel([described], 1440, false), described);
+  assert.equal(getQualityHeight(invalid), 1080);
+});
 
 test('restored quality and menu agree on HDR and SDR tracks, regardless of playlist order', () => {
   for (const levels of [[lower, sdr, hdr], [hdr, lower, sdr]]) {

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { neon } from '@neondatabase/serverless';
 import { EVALUATED_RATING_STATUSES } from '../src/lib/ratingStatus.js';
+import { renderVisionSpriteHeader, restoreVisionSpriteFrames } from './vision-sprite-header.mjs';
 import {
   ensureWorkerLogsColumn,
   createWorkerLogger,
@@ -206,61 +207,41 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, conte
   return await res.json();
 }
 
-function runFFmpeg(args) {
-  return new Promise((resolve, reject) => {
-    const proc = spawn('ffmpeg', args);
-    let stderr = '';
-    proc.stderr.on('data', (d) => {
-      stderr += d.toString();
-      if (stderr.length > 8000) stderr = stderr.slice(-4000);
-    });
-    proc.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-400)}`));
-    });
-    proc.on('error', reject);
-  });
+function parseFrameRate(rate) {
+  const [frames, seconds = 1] = String(rate ?? '').split('/').map(Number);
+  const fps = frames / seconds;
+  return Number.isFinite(fps) && fps > 0 ? fps : 0;
 }
 
-function probeDuration(videoPath) {
+function probeVideoMetadata(videoPath) {
   return new Promise((resolve) => {
     const proc = spawn('ffprobe', [
       '-v', 'error',
-      '-show_entries', 'format=duration',
-      '-of', 'default=noprint_wrappers=1:nokey=1',
+      '-select_streams', 'V:0',
+      '-show_entries', 'format=duration:stream=width,height,avg_frame_rate,r_frame_rate,duration:stream_side_data=rotation:stream_tags=rotate',
+      '-of', 'json',
       videoPath,
     ]);
     let out = '';
     proc.stdout.on('data', (d) => { out += d.toString(); });
-    proc.on('close', () => {
-      const sec = parseFloat(out.trim());
-      resolve(sec > 0 ? sec : 60);
-    });
-    proc.on('error', () => resolve(60));
-  });
-}
-
-function probeImageDimensions(imagePath) {
-  return new Promise((resolve) => {
-    const proc = spawn('ffprobe', [
-      '-v', 'error',
-      '-select_streams', 'v:0',
-      '-show_entries', 'stream=width,height',
-      '-of', 'json',
-      imagePath,
-    ]);
-    let out = '';
-    proc.stdout.on('data', (d) => { out += d.toString(); });
+    proc.stderr.resume();
     proc.on('close', () => {
       try {
         const parsed = JSON.parse(out);
-        const s = (parsed.streams || [])[0] || {};
-        resolve({ width: Number(s.width || 0), height: Number(s.height || 0) });
+        const stream = parsed.streams?.[0] || {};
+        const rotation = Number(stream.side_data_list?.find((entry) => entry.rotation != null)?.rotation ?? stream.tags?.rotate);
+        const rotated = Math.abs(rotation % 180) === 90;
+        resolve({
+          width: Number(rotated ? stream.height : stream.width) || 0,
+          height: Number(rotated ? stream.width : stream.height) || 0,
+          fps: parseFrameRate(stream.avg_frame_rate) || parseFrameRate(stream.r_frame_rate),
+          duration: Number(parsed.format?.duration) || Number(stream.duration) || 0,
+        });
       } catch {
-        resolve({ width: 0, height: 0 });
+        resolve({});
       }
     });
-    proc.on('error', () => resolve({ width: 0, height: 0 }));
+    proc.on('error', () => resolve({}));
   });
 }
 
@@ -511,7 +492,7 @@ async function main() {
     await logger.log(`🛡️ เริ่ม Worker #2 (Sprite 5x5 + Gemini Vision Rating) สำหรับ Video #${vidNum} | โมเดล: ${GEMINI_MODEL_NAME}`);
 
     const rows = await sql`
-      SELECT id, title, raw_file_name, duration, content_rating, user_selected_rating
+      SELECT id, title, raw_file_name, duration, resolution, fps, file_size_bytes, content_rating, user_selected_rating
       FROM videos
       WHERE id = ${vidNum}
       LIMIT 1;
@@ -547,8 +528,16 @@ async function main() {
     const driveId = await getUserDriveId();
     const streamFolderId = await ensureStreamFolder(driveId, vidNum);
 
+    const framesPath = path.join(tempDir, 'vision_sprite_frames.jpg');
     const gridHighPath = path.join(tempDir, 'vision_sprite_grid.jpg');
     const gridCompactPath = path.join(tempDir, 'vision_sprite_preview.jpg');
+    const header = {
+      title: video.title,
+      resolution: video.resolution,
+      fps: Number(video.fps),
+      sizeBytes: Number(video.file_size_bytes),
+      duration: Number(video.duration),
+    };
 
     // 1. Check if raw video exists in /raw/{activeRawName}
     let rawDownloadUrl = null;
@@ -574,41 +563,23 @@ async function main() {
         stallTimeoutMs: 90000,
       });
 
-      const duration = await probeDuration(localVideoPath);
-      const stepSec = Math.max(0.5, duration / 25);
-
-      // Decode 1 auto-rotated sample frame to detect true display orientation (portrait vs 16:9)
-      const sampleFramePath = path.join(tempDir, 'orientation_probe.jpg');
-      let useAmbientFill = false;
-      try {
-        await runFFmpeg([
-          '-y',
-          '-ss', String(Math.min(Math.max(1, Math.floor(duration * 0.1)), Math.max(1, duration - 1))),
-          '-i', localVideoPath,
-          '-frames:v', '1',
-          '-update', '1',
-          '-q:v', '4',
-          sampleFramePath,
-        ]);
-        const dims = await probeImageDimensions(sampleFramePath);
-        if (dims.width > 0 && dims.height > 0) {
-          const aspect = dims.width / dims.height;
-          useAmbientFill = dims.width < dims.height || Math.abs(aspect - (16 / 9)) > 0.08;
-          await logger.log(
-            `📐 ความยาววิดีโอ ${formatDurationShort(duration)} (${dims.width}x${dims.height}${dims.width < dims.height ? ' แนวตั้ง' : ''}) -> สร้าง Sprite Sheet 5x5 (25 เฟรม, ดึงทุก ${stepSec.toFixed(1)}s)...`
-          );
-        } else {
-          await logger.log(`📐 ความยาววิดีโอ ${formatDurationShort(duration)} -> กำลังสกัด Sprite Sheet 5x5 (25 เฟรม, ดึงทุก ${stepSec.toFixed(1)}s)...`);
-        }
-      } catch (_) {
-        await logger.log(`📐 ความยาววิดีโอ ${formatDurationShort(duration)} -> กำลังสกัด Sprite Sheet 5x5 (25 เฟรม, ดึงทุก ${stepSec.toFixed(1)}s)...`);
-      } finally {
-        try { if (fs.existsSync(sampleFramePath)) fs.unlinkSync(sampleFramePath); } catch (_) {}
+      const source = await probeVideoMetadata(localVideoPath);
+      header.duration = source.duration || header.duration;
+      header.fps = source.fps || header.fps;
+      header.sizeBytes = fs.statSync(localVideoPath).size || rawExpectedBytes || header.sizeBytes;
+      const hasDimensions = source.width > 0 && source.height > 0;
+      if (hasDimensions) {
+        header.resolution = `${source.width}×${source.height}`;
       }
+      const duration = header.duration > 0 ? header.duration : 60;
+      const stepSec = Math.max(0.5, duration / 25);
+      const useAmbientFill = hasDimensions && Math.abs(source.width / source.height - (16 / 9)) > 0.08;
+      const dimensionsLabel = hasDimensions ? ` (${header.resolution})` : '';
+      await logger.log(`📐 ความยาววิดีโอ ${formatDurationShort(duration)}${dimensionsLabel} -> สร้าง Sprite Sheet 5x5 (ดึงทุก ${stepSec.toFixed(1)}s)...`);
 
       // High-detail 5x5 grid (320x180 per tile = 1600x900) for Gemini Vision
       // Portrait / non-16:9 clips use blurred ambient edge fill so tiles fill the grid without black pillarbox bars
-      const gridFilter = `[0:v]fps=1/${stepSec.toFixed(4)},setsar=1,split=2[bg_src][fg_src];[bg_src]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,gblur=sigma=18,eq=brightness=-0.22:saturation=0.85[bg];[fg_src]scale=320:180:force_original_aspect_ratio=decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,tile=5x5`;
+      const gridFilter = `[0:V:0]fps=1/${stepSec.toFixed(4)},setsar=1,split=2[bg_src][fg_src];[bg_src]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,gblur=sigma=18,eq=brightness=-0.22:saturation=0.85[bg];[fg_src]scale=320:180:force_original_aspect_ratio=decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,tile=5x5`;
       await runFFmpegWithProgress(
         useAmbientFill
           ? [
@@ -617,15 +588,16 @@ async function main() {
               '-frames:v', '1',
               '-update', '1',
               '-q:v', '2',
-              gridHighPath,
+              framesPath,
             ]
           : [
               '-y', '-i', localVideoPath,
+              '-map', '0:V:0',
               '-vf', `fps=1/${stepSec.toFixed(4)},scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=5x5`,
               '-frames:v', '1',
               '-update', '1',
               '-q:v', '2',
-              gridHighPath,
+              framesPath,
             ],
         {
           durationSec: duration,
@@ -633,19 +605,6 @@ async function main() {
           logger,
         }
       );
-
-      // Sharp compact 16:9 preview (960x540) for full-width UI preview in Upload Studio
-      await runFFmpegWithProgress([
-        '-y', '-i', gridHighPath,
-        '-vf', 'scale=960:540,setsar=1',
-        '-frames:v', '1',
-        '-update', '1',
-        '-q:v', '4',
-        gridCompactPath,
-      ], {
-        stepLabel: 'ย่อ Sprite Preview (960x540)',
-        logger,
-      });
     } else {
       // Fallback if video is already READY and /raw/ was cleaned up: use sprite_hd_001.jpg or sprite_sd_001.jpg from stream folder
       await logger.log('🔎 กำลังค้นหาไฟล์ Sprite Sheet เดิมจากโฟลเดอร์ /streams...');
@@ -659,6 +618,7 @@ async function main() {
         if (spRes.ok) {
           const spData = await spRes.json();
           existingSpriteDl = spData['@microsoft.graph.downloadUrl'];
+          if (!existingSpriteDl) continue;
           matchedSpriteName = candidate;
           break;
         }
@@ -666,20 +626,33 @@ async function main() {
       if (!existingSpriteDl) {
         throw new Error('ไม่พบไฟล์วิดีโอต้นฉบับหรือภาพ Sprite Sheet บน OneDrive');
       }
-      await downloadFileWithProgress(existingSpriteDl, gridHighPath, {
+      const reusedGrid = matchedSpriteName === 'vision_sprite_grid.jpg';
+      const downloadPath = reusedGrid ? path.join(tempDir, 'existing_vision_sprite_grid.jpg') : framesPath;
+      await downloadFileWithProgress(existingSpriteDl, downloadPath, {
         label: `ภาพ Sprite เดิม (${matchedSpriteName})`,
         logger,
       });
+      if (reusedGrid) {
+        await restoreVisionSpriteFrames(downloadPath, framesPath);
+      }
+    }
+
+    let publishedGridPath = gridHighPath;
+    try {
+      await renderVisionSpriteHeader({ framesPath, gridPath: gridHighPath, previewPath: gridCompactPath, ...header });
+    } catch (error) {
+      await logger.log(`⚠️ สร้างหัวข้อมูล Sprite ไม่สำเร็จ จะใช้ภาพเฟรมเดิม: ${error.message}`, { level: 'warn' });
+      publishedGridPath = framesPath;
       await runFFmpegWithProgress(
-        ['-y', '-i', gridHighPath, '-vf', "scale='min(960,iw)':-2,setsar=1", '-frames:v', '1', '-update', '1', '-q:v', '4', gridCompactPath],
+        ['-y', '-i', framesPath, '-vf', "scale='min(960,iw)':-2,setsar=1", '-frames:v', '1', '-update', '1', '-q:v', '4', gridCompactPath],
         { stepLabel: 'ย่อ Sprite Preview (960px)', logger }
       );
     }
 
     // 2. Upload vision_sprite_grid.jpg to OneDrive & save preview data URL in DB
-    const gridStats = fs.statSync(gridHighPath);
+    const gridStats = fs.statSync(publishedGridPath);
     await logger.log(`⬆️ กำลังอัปโหลด vision_sprite_grid.jpg (${Math.round(gridStats.size / 1024)} KB) ขึ้น OneDrive...`);
-    await uploadFileToOneDrive(driveId, streamFolderId, 'vision_sprite_grid.jpg', gridHighPath, 'image/jpeg');
+    await uploadFileToOneDrive(driveId, streamFolderId, 'vision_sprite_grid.jpg', publishedGridPath, 'image/jpeg');
     const previewBase64 = `data:image/jpeg;base64,${(await fs.promises.readFile(gridCompactPath)).toString('base64')}`;
 
     await sql`
@@ -692,7 +665,7 @@ async function main() {
     await logger.log('✅ สร้าง & อัปโหลด Sprite Sheet 5x5 สำเร็จแล้ว กำลังเริ่มตรวจสอบเนื้อหาด้วย AI', { level: 'success' });
 
     // 3. Send Sprite Sheet Grid to Gemini Vision AI for Content Rating Verification
-    const visionResult = await analyzeSpriteWithGeminiVision(gridHighPath, video.title, effectiveUserRating, logger);
+    const visionResult = await analyzeSpriteWithGeminiVision(framesPath, video.title, effectiveUserRating, logger);
 
     const userSeverity = RATING_SEVERITY[effectiveUserRating] ?? -1;
     const aiSeverity = RATING_SEVERITY[visionResult.suggestedRating] ?? 0;

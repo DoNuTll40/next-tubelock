@@ -44,10 +44,20 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Verify FFmpeg
+      - name: Prepare FFmpeg and sprite header fonts
         run: |
-          if ! command -v ffmpeg &> /dev/null; then
-            sudo apt-get update -y && sudo apt-get install -y ffmpeg
+          packages=()
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            packages+=(ffmpeg)
+          fi
+          for package in fonts-noto-core fonts-noto-cjk; do
+            if ! dpkg-query -W -f='${Status}\n' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
+              packages+=("$package")
+            fi
+          done
+          if (( ${#packages[@]} )); then
+            sudo apt-get update -y
+            sudo apt-get install -y "${packages[@]}"
           fi
           ffmpeg -version | head -n 2
 
@@ -56,7 +66,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install Minimal Worker Dependency (@neondatabase/serverless)
+      - name: Install Sprite Worker Dependencies
         run: |
           npm install --no-save --no-audit --no-fund @neondatabase/serverless
 

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { compileFunction } from 'node:vm';
 import { buildDolbyVisionHlsArgs, formatHevcCodec, getDolbyVisionSource, readHevcConfiguration } from '../scripts/dolby-vision.mjs';
 import { resolveClientPlaybackSource } from '../src/lib/playbackResolver.js';
+import { getSourceResolutionLabel } from '../src/lib/transcodeResolution.mjs';
 
 // The worker starts a real transcode on import. Load its functions with isolated I/O.
 const source = readFileSync(new URL('../scripts/transcode-worker.js', import.meta.url), 'utf8');
@@ -22,7 +23,7 @@ function loadWorker(names, dependencies) {
 test('the worker distinguishes eligible Dolby sources, dual-layer Profile 4 and ordinary HDR10', () => {
   const { parseProbeMeta } = loadWorker([
     'parseProbeMeta', 'resolveAudioProfile', 'extractHdr10Metadata', 'parseRatioNum',
-  ], { getDolbyVisionSource });
+  ], { getDolbyVisionSource, getSourceResolutionLabel });
   const video = {
     codec_type: 'video', codec_name: 'hevc', profile: 'Main 10',
     width: 3840, height: 2160, pix_fmt: 'yuv420p10le', r_frame_rate: '24000/1001',
@@ -209,6 +210,7 @@ test('parseProbeMeta detects DD+ JOC Atmos on non-Dolby HEVC and rejects ineligi
     'parseProbeMeta', 'resolveAudioProfile', 'extractHdr10Metadata', 'parseRatioNum',
   ], {
     getDolbyVisionSource,
+    getSourceResolutionLabel,
     LOSSLESS_AUDIO_CODEC_RE: /^(?:pcm_|flac|alac|truehd|mlp|wavpack|ape|tta|tak|dsd_|shorten|wmalossless)/i,
   });
   const hevcVideo = {

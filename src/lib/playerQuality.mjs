@@ -70,6 +70,17 @@ export function isHdrLevel(level) {
   return range === 'PQ' || range === 'HLG';
 }
 
+const HLS_QUALITY_HEIGHTS = new Set([144, 240, 360, 480, 720, 1080, 1440, 2160]);
+
+export function getQualityHeight({ width, height, qualityHeight, attrs }) {
+  const declaredHeight = Number(qualityHeight ?? attrs?.['X-TUBELOCK-QUALITY']);
+  if (HLS_QUALITY_HEIGHTS.has(declaredHeight)) return declaredHeight;
+
+  const frameWidth = Number(width) || 0;
+  const frameHeight = Number(height) || 0;
+  return frameWidth > 0 && frameWidth < frameHeight ? frameWidth : frameHeight;
+}
+
 export function getSdrFallbackLevel(levels, reportedLevelIndex, ...candidateLevelIndexes) {
   const failed = levels[reportedLevelIndex] ?? candidateLevelIndexes
     .map((index) => levels[index])
@@ -77,11 +88,12 @@ export function getSdrFallbackLevel(levels, reportedLevelIndex, ...candidateLeve
   if (!failed || !isHdrLevel(failed)) return null;
 
   const sdr = levels.filter((level) => getHlsVideoRange(level) === 'SDR');
-  const sameHeight = sdr.find((level) => level.height === failed.height);
+  const failedHeight = getQualityHeight(failed);
+  const sameHeight = sdr.find((level) => getQualityHeight(level) === failedHeight);
   if (sameHeight) return sameHeight;
 
-  sdr.sort((a, b) => a.height - b.height);
-  return sdr.findLast((level) => level.height < failed.height) ?? sdr[0] ?? null;
+  sdr.sort((a, b) => getQualityHeight(a) - getQualityHeight(b));
+  return sdr.findLast((level) => getQualityHeight(level) < failedHeight) ?? sdr[0] ?? null;
 }
 
 export function getVisibleQualityLevels(levels, preferHdr) {
@@ -91,19 +103,19 @@ export function getVisibleQualityLevels(levels, preferHdr) {
   };
   const byHeight = new Map();
   for (const level of levels) {
-    const height = Number(level.height);
+    const height = getQualityHeight(level);
     const key = height > 0 ? `height:${height}` : `index:${level.index}`;
     const existing = byHeight.get(key);
     if (!existing || preference(level) > preference(existing)) {
       byHeight.set(key, level);
     }
   }
-  return [...byHeight.values()].sort((a, b) => (b.height || 0) - (a.height || 0));
+  return [...byHeight.values()].sort((a, b) => getQualityHeight(b) - getQualityHeight(a));
 }
 
 export function getSavedQualityLevel(levels, savedHeight, preferHdr) {
   if (!Number.isInteger(savedHeight) || savedHeight <= 0) return null;
-  return getVisibleQualityLevels(levels, preferHdr).find((level) => Number(level.height) === savedHeight) ?? null;
+  return getVisibleQualityLevels(levels, preferHdr).find((level) => getQualityHeight(level) === savedHeight) ?? null;
 }
 
 export function getAudioQualityMenuState({

@@ -2,6 +2,17 @@
  * Video Utilities: Resolution classification, frame rate, aspect ratio, and codec formatting
  */
 
+import { getSourceResolutionLabel } from './transcodeResolution.mjs';
+
+const SOURCE_RESOLUTION_LABELS = {
+  '4K': '4K (2160p)',
+  '2K': '2K (1440p)',
+  '1080p': '1080p (Full HD)',
+  '720p': '720p (HD)',
+  '480p': '480p (SD)',
+  '360p': '360p',
+};
+
 /**
  * Format Aspect Ratio according to YouTube & Engineering Spec:
  * Handles standard aspect ratios (16:9, 4:3, 9:16, 1:1, 21:9)
@@ -26,7 +37,7 @@ export function formatAspectRatio(width, height) {
 
 /**
  * Detect Resolution Label according to Engineering Spec:
- * Uses max(width, height) and handles client-side hardware decode downscale limit
+ * Accounts for orientation and handles client-side hardware decode downscale limits
  * (e.g. 4K AV1/HEVC downscaled to 1920 by HTML5 Video Element).
  */
 export function detectResolutionLabel(width = 0, height = 0, options = {}) {
@@ -46,12 +57,7 @@ export function detectResolutionLabel(width = 0, height = 0, options = {}) {
       return '4K (Source ตรวจพบ)';
     }
 
-    if (w >= 3840 || h >= 2160) return '4K (2160p)';
-    if (w >= 2560 || h >= 1440) return '2K (1440p)';
-    if (w >= 1920 || h >= 1080) return '1080p (Full HD)';
-    if (w >= 1280 || h >= 720) return '720p (HD)';
-    if (w >= 854 || h >= 480) return '480p (SD)';
-    return '360p';
+    return SOURCE_RESOLUTION_LABELS[getSourceResolutionLabel(w, h)];
   }
 
   if (isLargeFile && isModernCodec) {

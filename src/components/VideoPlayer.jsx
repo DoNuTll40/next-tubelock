@@ -10,6 +10,7 @@ import {
   getDolbyVisionBufferController,
   getHlsDolbyVisionCodec,
   getHlsVideoRange,
+  getQualityHeight,
   getSavedQualityLevel,
   getSdrFallbackLevel,
   getVisibleQualityLevels,
@@ -1342,10 +1343,11 @@ export default function VideoPlayer({
             const dolbyCodec = getHlsDolbyVisionCodec(level);
             const isDolbyVision = Boolean(dolbyCodec && supportsDolbyVision(dolbyCodec));
             const isHdr = isDolbyVision || isHdrLevel(level);
-            const formatted = formatQualityLevel(level.height, levelFps, isHdr);
+            const qualityHeight = getQualityHeight(level);
+            const formatted = formatQualityLevel(qualityHeight, levelFps, isHdr);
             const label = isDolbyVision ? formatted.label.replace(/ HDR$/, ' Dolby Vision') : formatted.label;
             return {
-              index, height: level.height, width: level.width, bitrate: level.bitrate,
+              index, height: level.height, width: level.width, qualityHeight, bitrate: level.bitrate,
               isHdr, isDolbyVision, videoRange: getHlsVideoRange(level), label, badge: formatted.badge,
               fullLabel: formatted.badge ? `${label} ${formatted.badge}` : label,
             };
@@ -1455,7 +1457,7 @@ export default function VideoPlayer({
               // Manual selection always clears autoLevelCapping so user can still pick 1440p/2160p anytime.
               let computedAutoCap = -1;
               if (!displaySupportsHdr && parsed.some((l) => l.isHdr) && screenPhysHeight <= 1200) {
-                const underCap = parsed.filter((l) => (l.height || 0) <= 1080);
+                const underCap = parsed.filter((level) => level.qualityHeight <= 1080);
                 if (underCap.length > 0 && underCap.length < parsed.length) {
                   computedAutoCap = underCap[underCap.length - 1].index;
                 }
@@ -1481,17 +1483,16 @@ export default function VideoPlayer({
               if (!appliedSaved) {
                 hls.autoLevelCapping = computedAutoCap;
                 if (parsed.length > 1) {
-                  const sortedByHeight = [...parsed].sort((a, b) => (a.height || 0) - (b.height || 0));
+                  const sortedByQuality = [...parsed].sort((a, b) => a.qualityHeight - b.qualityHeight);
                   // On HDR-capable displays, prefer starting directly on the lowest HDR tier (e.g. 1080p HDR)
                   // so Android Chrome initializes SurfaceFlinger directly in 10-bit HDR mode without getting stuck in SDR!
                   const firstHdrLevel = displaySupportsHdr
                     ? getVisibleQualityLevels(parsed.filter((level) => level.isHdr), true).at(-1)
                     : null;
-                  const fastStart = firstHdrLevel
-                    ? firstHdrLevel
-                    : isMobile
-                      ? sortedByHeight[0]
-                      : sortedByHeight.find((l) => l.height >= 360 && l.height <= 480) || sortedByHeight[0];
+                  const desktopStart = !isMobile && sortedByQuality.find(
+                    (level) => level.qualityHeight >= 360 && level.qualityHeight <= 480
+                  );
+                  const fastStart = firstHdrLevel || desktopStart || sortedByQuality[0];
                   if (fastStart) {
                     // Load only chunk #0 from fast-start level while keeping Auto ABR active for chunk #1+
                     hls.startLevel = fastStart.index;
@@ -1671,8 +1672,7 @@ export default function VideoPlayer({
           setIsCurrentLevelHdr(Boolean(selected.isHdr));
           onHdrStateChange?.(Boolean(selected.isHdr));
           showToast(`ความละเอียด : ${selected.label}`);
-          // ✨ Persist: เก็บ height ไว้ใน localStorage → คลิปต่อไปจะเริ่มที่ quality นี้เลย
-          try { localStorage.setItem('tubelock_quality_height', String(selected.height)); } catch (_) { }
+          try { localStorage.setItem('tubelock_quality_height', String(selected.qualityHeight)); } catch (_) { }
         }
       }
     }
