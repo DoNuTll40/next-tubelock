@@ -7,7 +7,7 @@ import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
 import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 import LightboxSlides, { LightboxErrorGraphic, LightboxImage } from './LightboxSlides';
-import LightboxZoom from './LightboxZoom';
+import LightboxZoom, { LIGHTBOX_MAX_ZOOM } from './LightboxZoom';
 import LightboxDock from './LightboxDock';
 import LightboxInfo from './LightboxInfo';
 import styles from './ImageLightbox.module.css';
@@ -250,7 +250,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
               <>
                 <button type="button" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมออก" title="ซูมออก (-)" disabled={zoom <= 1} onClick={() => zoomRef.current?.zoom(0.8)}><ZoomOut aria-hidden="true" className="size-5" /></button>
                 <button type="button" data-lightbox-zoom-reset="" className="min-h-11 min-w-11 cursor-pointer text-xs text-white/65 tabular-nums focus-visible:outline-2 focus-visible:outline-[#FF963D]" aria-label="คืนขนาดพอดีจอ" title="คืนขนาดพอดีจอ (0)" onClick={() => zoomRef.current?.reset()}>{Math.round(zoom * 100)}%</button>
-                <button type="button" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมเข้า" title="ซูมเข้า (+)" disabled={zoom >= 5} onClick={() => zoomRef.current?.zoom(1.25)}><ZoomIn aria-hidden="true" className="size-5" /></button>
+                <button type="button" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมเข้า" title="ซูมเข้า (+)" disabled={zoom >= LIGHTBOX_MAX_ZOOM} onClick={() => zoomRef.current?.zoom(1.25)}><ZoomIn aria-hidden="true" className="size-5" /></button>
               </>
             )}
             {slideNavigation && (

@@ -4,6 +4,7 @@ import { useEffect, useImperativeHandle, useRef } from 'react';
 import { motion, useMotionValue } from 'framer-motion';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+export const LIGHTBOX_MAX_ZOOM = 8;
 
 export default function LightboxZoom({ ref, children, onChange, onGestureStart }) {
   const host = useRef(null);
@@ -26,7 +27,7 @@ export default function LightboxZoom({ ref, children, onChange, onGestureStart }
     const ratio = image?.naturalWidth / image?.naturalHeight || width / height;
     const fitWidth = Math.min(availableWidth, height * ratio);
     const fitHeight = fitWidth / ratio;
-    const boundedScale = image ? clamp(nextScale, 1, 5) : 1;
+    const boundedScale = image ? clamp(nextScale, 1, LIGHTBOX_MAX_ZOOM) : 1;
     const limitX = Math.max(0, (fitWidth * boundedScale - width) / 2);
     const limitY = Math.max(0, (fitHeight * boundedScale - height) / 2);
     scale.set(boundedScale);
@@ -39,7 +40,7 @@ export default function LightboxZoom({ ref, children, onChange, onGestureStart }
     const bounds = host.current.getBoundingClientRect();
     const focalX = clientX === undefined ? 0 : clientX - bounds.left - bounds.width / 2;
     const focalY = clientY === undefined ? 0 : clientY - bounds.top - bounds.height / 2;
-    const nextScale = clamp(value, 1, 5);
+    const nextScale = clamp(value, 1, LIGHTBOX_MAX_ZOOM);
     const factor = nextScale / scale.get();
     apply(nextScale, focalX - (focalX - x.get()) * factor, focalY - (focalY - y.get()) * factor);
   }
@@ -103,7 +104,7 @@ export default function LightboxZoom({ ref, children, onChange, onGestureStart }
     if (current.pinch && pointers.current.size >= 2) {
       event.stopPropagation();
       const [first, second] = [...pointers.current.values()];
-      const nextScale = clamp(current.scale * Math.hypot(second.x - first.x, second.y - first.y) / current.distance, 1, 5);
+      const nextScale = clamp(current.scale * Math.hypot(second.x - first.x, second.y - first.y) / current.distance, 1, LIGHTBOX_MAX_ZOOM);
       const bounds = host.current.getBoundingClientRect();
       const centerX = (first.x + second.x) / 2;
       const centerY = (first.y + second.y) / 2;
