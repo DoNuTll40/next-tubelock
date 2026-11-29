@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isMatureVideo } from '../src/lib/videoUtils.js';
 import {
   extractContentAdvisory,
   extractWatchMediaCapabilities,
@@ -168,6 +169,21 @@ test('parseMasterStreamCapabilities provides live fallback for Dolby Vision, HLG
     ['dolby-vision', 'hdr', 'uhd', 'dolby-atmos', 'surround'],
   );
   assert.equal(fallback.badges[1].label, 'HLG');
+});
+
+test('18+ violence keeps its poster and Restricted aliases protect theirs', () => {
+  const violentVideo = {
+    content_rating: '18+',
+    category: 'cinema',
+    vision_analysis: { contentWarnings: ['violence', 'gore'] },
+  };
+  assert.equal(isMatureVideo(violentVideo), false);
+  assert.equal(extractContentAdvisory(violentVideo).headerBadge.label, '18+');
+  assert.equal(extractContentAdvisory({ content_rating: '16+' }).headerBadge.label, '16+');
+  for (const content_rating of ['restricted', 'mature', 'nsfw']) {
+    assert.equal(isMatureVideo({ content_rating }), true);
+    assert.equal(extractContentAdvisory({ content_rating }).headerBadge.label, 'R 18+');
+  }
 });
 
 test('structured warnings take precedence over legacy text and expose only recognized labels', () => {

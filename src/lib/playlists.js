@@ -142,7 +142,7 @@ export async function resolveManagedPlaylist(sql, rawId, currentUserId) {
 // Use the same rating/category aliases as isMatureVideo when selecting a cover in SQL.
 const MATURE_VIDEO = `
   (lower(regexp_replace(coalesce(v.content_rating, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))
-    IN ('18+', 'mature', 'restricted')
+    IN ('mature', 'restricted', 'nsfw')
    OR lower(regexp_replace(coalesce(v.category, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))
     IN ('adult', '18+', 'mature'))
 `;

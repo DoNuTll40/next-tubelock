@@ -1,6 +1,7 @@
 export const CONTENT_WARNING_LABELS = Object.freeze({
   nudity: 'ภาพเปลือย',
   sexual_content: 'เนื้อหาทางเพศ',
+  explicit_sexual_content: 'เนื้อหาทางเพศแบบโจ่งแจ้ง',
   mild_violence: 'ฉากต่อสู้หรือความรุนแรงเล็กน้อย',
   violence: 'ความรุนแรง',
   gore: 'ภาพเลือดหรือบาดแผลรุนแรง',

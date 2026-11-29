@@ -122,7 +122,7 @@ export default function UploadPage() {
   const [subtitleTracks, setSubtitleTracks] = useState([]);
 
   // Step 3: Content Rating & Sprite Sheet Vision State
-  const [contentRating, setContentRating] = useState('all'); // 'all' | '13+' | '18+' | 'mature' | 'auto'
+  const [contentRating, setContentRating] = useState('all');
   const [visibility, setVisibility] = useState('public'); // 'public' | 'unlisted' | 'private'
   const [spritePreviewUrl, setSpritePreviewUrl] = useState('');
   const [ratingCheckStatus, setRatingCheckStatus] = useState('pending');

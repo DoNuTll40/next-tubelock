@@ -502,9 +502,9 @@ export function isMatureVideo(video) {
   const rating = String(video.content_rating || '').toLowerCase().trim();
   const cat = String(video.category || '').toLowerCase().trim();
   return (
-    rating === '18+' ||
     rating === 'mature' ||
     rating === 'restricted' ||
+    rating === 'nsfw' ||
     cat === 'adult' ||
     cat === '18+' ||
     cat === 'mature'

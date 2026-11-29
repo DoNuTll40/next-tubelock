@@ -94,7 +94,7 @@ function getStatusMeta(status, progress = 0) {
 
 function getRatingMeta(rating) {
   const r = String(rating || 'all').toLowerCase();
-  if (r === 'mature') {
+  if (['restricted', 'mature', 'nsfw'].includes(r)) {
     return {
       label: 'จำกัดเฉพาะ',
       className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25',
@@ -106,9 +106,9 @@ function getRatingMeta(rating) {
       className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25',
     };
   }
-  if (r === '13+') {
+  if (r === '13+' || r === '16+') {
     return {
-      label: '13+',
+      label: r,
       className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25',
     };
   }

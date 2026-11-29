@@ -163,7 +163,7 @@ function DescriptionBox({
       onClick={handleCardClick}
       style={tint ? { '--desc-tint-light': tint.lightBg, '--desc-tint-dark': tint.darkBg } : undefined}
       className={`rounded-2xl p-3.5 sm:p-4 transition-all duration-200 mt-1 border select-text ${isOpen
-        ? 'bg-[color:var(--desc-tint-light,#00000008)] dark:bg-[color:var(--desc-tint-dark,#ffffff1a)] border-black/10 dark:border-white/10 shadow-xs cursor-default'
+        ? 'bg-[#00000005] dark:bg-white/5 border-black/10 dark:border-white/10 shadow-xs cursor-default'
         : 'bg-[#00000005] dark:bg-white/5 hover:bg-[color:var(--desc-tint-light,#0000000a)] dark:hover:bg-[color:var(--desc-tint-dark,#ffffff1a)] border-black/5 dark:border-white/10 cursor-pointer'
         }`}
     >
