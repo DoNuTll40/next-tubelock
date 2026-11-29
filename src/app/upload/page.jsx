@@ -1545,8 +1545,6 @@ export default function UploadPage() {
                   <StepRatingVision
                     contentRating={contentRating}
                     setContentRating={setContentRating}
-                    visibility={visibility}
-                    setVisibility={setVisibility}
                     isRawUploaded={isRawUploaded}
                     uploadPercent={uploadStats.percent}
                     spriteSheetStatus={spriteSheetStatus}

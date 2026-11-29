@@ -8,7 +8,6 @@ import {
   Loader2,
 } from 'lucide-react';
 import { CONTENT_RATINGS } from '@/lib/videoEditorUtils';
-import { getVisibilityMeta, VISIBILITY_OPTIONS } from '@/lib/videoVisibility';
 
 function formatThaiModerationText(text) {
   if (!text) return '';
@@ -21,8 +20,6 @@ function formatThaiModerationText(text) {
 export default function StepRatingVision({
   contentRating,
   setContentRating,
-  visibility,
-  setVisibility,
   isRawUploaded,
   uploadPercent = 0,
   spriteSheetStatus, // 'waiting' | 'generating' | 'ready' | 'failed'
@@ -41,11 +38,6 @@ export default function StepRatingVision({
   const isVisionAnalyzing =
     isDispatching || spriteSheetStatus === 'generating' || ratingCheckStatus === 'analyzing';
   const canTriggerAiRating = Boolean(isRawUploaded) && !isVisionAnalyzing && !isDispatching;
-
-  const isAiSelected =
-    contentRating === 'auto' || ratingCheckStatus === 'AI_AUTO_SELECTED';
-
-  const selectedManualInfo = CONTENT_RATINGS.find((r) => r.id === contentRating);
 
   // Single AI Rating trigger: lets AI analyze frames & assign rating
   const handleRunAiRating = async () => {
@@ -182,29 +174,6 @@ export default function StepRatingVision({
           })}
         </div>
       </div>
-
-      <label className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 p-3.5 dark:border-white/10">
-        <span className="grid gap-1">
-          <span className="text-sm font-semibold">สิทธิ์เข้าชม</span>
-          <span className="text-xs text-zinc-600 dark:text-zinc-400">{getVisibilityMeta(visibility).description}</span>
-        </span>
-        <select value={visibility} onChange={(event) => setVisibility(event.target.value)}
-          className="max-w-full rounded-lg border border-black/10 bg-white px-3 py-2 text-sm dark:border-white/10 dark:bg-zinc-900">
-          {VISIBILITY_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
-
-      {/* Reassuring Policy Note: Manual pick -> AI checks automatically after HLS splits */}
-      {!isAiSelected && !visionResult && (
-        <div className="p-3.5 rounded-xl bg-[#F4F0E8] dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 text-xs sm:text-[13px] text-[#6C655D] dark:text-[#CCCCCC] leading-relaxed">
-          <strong className="text-[#212529] dark:text-[#F1F1F1]">หากคุณเลือกเรตเอง:</strong>{' '}
-          ไม่จำเป็นต้องกดสแกนตอนนี้ ระบบจะให้ AI ตรวจสอบความถูกต้องกับเรต{' '}
-          <strong className="text-[#212529] dark:text-[#F1F1F1]">
-            &ldquo;{selectedManualInfo?.label || contentRating}&rdquo;
-          </strong>{' '}
-          ให้อัตโนมัติหลังจากหั่นไฟล์ HLS เสร็จเรียบร้อย
-        </div>
-      )}
 
       {contentRating === 'auto' && !visionResult && !isVisionAnalyzing && (
         <div className="p-3.5 rounded-xl bg-[#FF7A00]/10 border border-[#FF7A00]/30 text-xs sm:text-[13px] text-[#212529] dark:text-[#F1F1F1] leading-relaxed">
