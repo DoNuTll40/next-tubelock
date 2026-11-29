@@ -67,7 +67,7 @@ const RATING_SEVERITY = {
   '13+': 1,
   '16+': 2,
   '18+': 3,
-  restricted: 4,
+  mature: 4,
 };
 
 const RATING_LABELS = {
@@ -75,7 +75,7 @@ const RATING_LABELS = {
   '13+': 'วัยรุ่น (13+)',
   '16+': '16 ปีขึ้นไป (16+)',
   '18+': 'ผู้ใหญ่ (18+)',
-  restricted: 'เนื้อหาจำกัดเฉพาะ (Restricted)',
+  mature: 'เนื้อหาสำหรับผู้ใหญ่ (Mature)',
 };
 
 async function ensureSpriteRatingColumns() {
@@ -272,7 +272,7 @@ ${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให�
 - "16+": 16 ปีขึ้นไป - มีฉากต่อสู้หรือยิงกันแบบสมจริง เห็นเลือดได้บ้าง แต่ไม่เน้นภาพบาดแผลสยดสยอง
 - "18+": ผู้ใหญ่ (18+) - มีเนื้อหาสำหรับผู้ใหญ่ การแต่งกายวาบหวาม วับๆ แวมๆ บิกินี่ ฉากวาบหวามในอ่างน้ำ ความรุนแรง หรือพฤติกรรมเสี่ยง
   สำหรับความรุนแรง ให้ใช้ "18+" เมื่อเห็นเลือดมาก ภาพบาดแผลรุนแรง หรือภาพสยดสยองชัดเจน
-- "restricted": จำกัดเฉพาะ (Restricted) - พบภาพเปลือยที่เห็นอวัยวะสงวนชัดเจน หรือกิจกรรมทางเพศแบบโจ่งแจ้ง แม้พบเพียงเฟรมเดียว ให้ระบุ nudity หรือ explicit_sexual_content ตามหลักฐาน
+- "mature": สำหรับผู้ใหญ่ (Mature) - พบภาพเปลือยที่เห็นอวัยวะสงวนชัดเจน หรือกิจกรรมทางเพศแบบโจ่งแจ้ง แม้พบเพียงเฟรมเดียว ให้ระบุ nudity หรือ explicit_sexual_content ตามหลักฐาน
 - ฉากรุนแรงหรือเลือดอย่างเดียวให้จัดตามเกณฑ์ 13+, 16+ หรือ 18+ ตามระดับ ฉากล่อแหลมหรือเครื่องแต่งกายเปิดเผยที่ไม่มีภาพเปลือยชัดเจนให้ประเมินเป็น 18+ ตามความเหมาะสม
 
 กรุณาตรวจสอบทั้ง 25 เฟรมอย่างละเอียด แล้วตอบกลับเป็น JSON เท่านั้น (ห้ามครอบด้วย markdown):
@@ -280,7 +280,7 @@ contentWarnings คือรายการรหัสคำเตือนส�
 รหัสที่ใช้ได้: ${Object.entries(CONTENT_WARNING_LABELS).map(([code, label]) => `${code} (${label})`).join(', ')}
 เลือก mild_violence หรือ violence ตามความรุนแรงอย่างใดอย่างหนึ่ง ภาพนิ่งยืนยันความถี่ของแสงกะพริบไม่ได้ ใช้ flashing_lights เฉพาะเมื่อมีข้อความเตือนเรื่องแสงในเฟรม และใช้ profanity เมื่อมีคำหยาบที่อ่านได้ในเฟรม
 {
-  "suggestedRating": "all" | "13+" | "16+" | "18+" | "restricted",
+  "suggestedRating": "all" | "13+" | "16+" | "18+" | "mature",
   "safetyScores": [
     { "name": "Sexual Content", "status": "SAFE (Negligible)" | "LOW" | "MEDIUM" | "HIGH" },
     { "name": "Violence / Gore", "status": "SAFE (Negligible)" | "LOW" | "MEDIUM" | "HIGH" },
@@ -403,8 +403,8 @@ contentWarnings คือรายการรหัสคำเตือนส�
   if (isSexualHigh) {
     console.warn(`🚨 [Sexually Explicit Detected by AI Safety Engine]: finishReason=${finishReason}, sexualRating=${JSON.stringify(sexualRating)}`);
     return {
-      suggestedRating: 'restricted',
-      suggestedRatingLabel: RATING_LABELS['restricted'],
+      suggestedRating: 'mature',
+      suggestedRatingLabel: RATING_LABELS['mature'],
       safetyScores: [
         { name: 'Sexual Content', status: 'HIGH (Sexually Explicit Detected by AI Safety)' },
       ],
@@ -433,13 +433,13 @@ contentWarnings คือรายการรหัสคำเตือนส�
   const contentWarnings = normalizeContentWarnings(parsed.contentWarnings);
   const hasRestrictedWarning = contentWarnings.includes('nudity') ||
     contentWarnings.includes('explicit_sexual_content');
-  const suggestedRating = parsed.suggestedRating === 'mature' ? 'restricted' : parsed.suggestedRating;
+  const suggestedRating = parsed.suggestedRating === 'restricted' ? 'mature' : parsed.suggestedRating;
   let normalizedRating = Object.hasOwn(RATING_SEVERITY, suggestedRating) ? suggestedRating : userRating;
   if (!Object.hasOwn(RATING_SEVERITY, normalizedRating)) {
     throw new Error('Vision response did not contain a valid content rating');
   }
   if (hasRestrictedWarning) {
-    normalizedRating = 'restricted';
+    normalizedRating = 'mature';
   } else if (/HIGH|MEDIUM/.test(parsedSexualStatus) && RATING_SEVERITY[normalizedRating] < RATING_SEVERITY['18+']) {
     normalizedRating = '18+';
   }
@@ -453,8 +453,8 @@ contentWarnings คือรายการรหัสคำเตือนส�
       { name: 'Hate Speech', status: 'NONE' },
       { name: 'Dangerous Content', status: 'SAFE' },
     ],
-    recommendedCategory: normalizedRating === 'restricted' && (!parsed.recommendedCategory || parsed.recommendedCategory === 'general') ? 'adult' : (parsed.recommendedCategory || 'general'),
-    recommendedTags: Array.isArray(parsed.recommendedTags) && parsed.recommendedTags.length > 0 ? parsed.recommendedTags : (normalizedRating === 'restricted' ? ['18+', 'NSFW', 'Mature'] : []),
+    recommendedCategory: normalizedRating === 'mature' && (!parsed.recommendedCategory || parsed.recommendedCategory === 'general') ? 'adult' : (parsed.recommendedCategory || 'general'),
+    recommendedTags: Array.isArray(parsed.recommendedTags) && parsed.recommendedTags.length > 0 ? parsed.recommendedTags : (normalizedRating === 'mature' ? ['18+', 'NSFW', 'Mature'] : []),
     ...(Array.isArray(parsed.contentWarnings) && {
       contentWarnings,
     }),
@@ -488,7 +488,7 @@ async function main() {
       USER_RATING && USER_RATING !== 'auto'
         ? USER_RATING
         : video.user_selected_rating || video.content_rating || 'auto';
-    const effectiveUserRating = ['mature', 'nsfw'].includes(selectedRating) ? 'restricted' : selectedRating;
+    const effectiveUserRating = ['restricted', 'nsfw'].includes(selectedRating) ? 'mature' : selectedRating;
 
     const claimedRating = await sql`
       UPDATE videos

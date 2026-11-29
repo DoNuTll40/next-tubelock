@@ -312,10 +312,10 @@ function getSafetyLevel(scores, pattern) {
  */
 export function extractContentAdvisory(video) {
   const rawRating = String(video?.content_rating || 'all').trim().toLowerCase();
-  const effectiveRating = isMatureVideo(video) ? 'restricted' : rawRating;
+  const effectiveRating = isMatureVideo(video) ? 'mature' : rawRating;
 
   const ratingBadge = (() => {
-    if (effectiveRating === 'mature' || effectiveRating === 'restricted' || effectiveRating === 'nsfw') {
+    if (effectiveRating === 'mature') {
       return {
         code: 'mature',
         label: 'R 18+',

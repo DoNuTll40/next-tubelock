@@ -96,7 +96,7 @@ function getRatingMeta(rating) {
   const r = String(rating || 'all').toLowerCase();
   if (['restricted', 'mature', 'nsfw'].includes(r)) {
     return {
-      label: 'จำกัดเฉพาะ',
+      label: 'Mature',
       className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25',
     };
   }
