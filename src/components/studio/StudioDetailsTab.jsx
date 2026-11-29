@@ -511,7 +511,7 @@ export default function StudioDetailsTab({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {CONTENT_RATINGS.map((item) => {
+          {CONTENT_RATINGS.filter((item) => item.id !== '16+' || contentRating === '16+').map((item) => {
             const isSelected = contentRating === item.id;
             return (
               <button

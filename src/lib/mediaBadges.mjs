@@ -323,28 +323,12 @@ export function extractContentAdvisory(video) {
         tooltip: 'เรตเนื้อหาจำกัดเฉพาะผู้ชมอายุ 18 ปีขึ้นไป (Restricted / Mature)',
       };
     }
-    if (effectiveRating === '18+') {
+    if (['13+', '15+', '16+', '18+', '20+'].includes(effectiveRating)) {
       return {
-        code: '18+',
-        label: '18+',
-        tone: 'rose',
-        tooltip: 'เรตเนื้อหาสำหรับผู้ชมอายุ 18 ปีขึ้นไป',
-      };
-    }
-    if (effectiveRating === '16+') {
-      return {
-        code: '16+',
-        label: '16+',
-        tone: 'amber',
-        tooltip: 'เรตเนื้อหาสำหรับผู้ชมอายุ 16 ปีขึ้นไป',
-      };
-    }
-    if (effectiveRating === '13+') {
-      return {
-        code: '13+',
-        label: '13+',
-        tone: 'amber',
-        tooltip: 'เรตเนื้อหาสำหรับผู้ชมอายุ 13 ปีขึ้นไป',
+        code: effectiveRating,
+        label: effectiveRating,
+        tone: ['18+', '20+'].includes(effectiveRating) ? 'rose' : 'amber',
+        tooltip: `เรตเนื้อหาสำหรับผู้ชมอายุ ${effectiveRating.slice(0, -1)} ปีขึ้นไป`,
       };
     }
     return {
@@ -412,8 +396,10 @@ export function extractContentAdvisory(video) {
   if (warningCodes === null && descriptors.length === 0 && ratingBadge.code !== 'all') {
     const fallbackByCode = {
       mature: 'เนื้อหาสำหรับผู้ใหญ่ จำกัดเฉพาะผู้ชมที่มีอายุ 18 ปีขึ้นไป',
+      '20+': 'เนื้อหาเหมาะสำหรับผู้ชมที่มีอายุ 20 ปีขึ้นไป',
       '18+': 'เนื้อหาเหมาะสำหรับผู้ชมที่มีอายุ 18 ปีขึ้นไป',
       '16+': 'เนื้อหาเหมาะสำหรับผู้ชมที่มีอายุ 16 ปีขึ้นไป',
+      '15+': 'เนื้อหาเหมาะสำหรับผู้ชมที่มีอายุ 15 ปีขึ้นไป',
       '13+': 'เนื้อหาเหมาะสำหรับผู้ชมที่มีอายุ 13 ปีขึ้นไป',
     };
     addDescriptor(fallbackByCode[ratingBadge.code]);

@@ -8,6 +8,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { CONTENT_RATINGS } from '@/lib/videoEditorUtils';
+import { getVisibilityMeta, VISIBILITY_OPTIONS } from '@/lib/videoVisibility';
 
 function formatThaiModerationText(text) {
   if (!text) return '';
@@ -20,6 +21,8 @@ function formatThaiModerationText(text) {
 export default function StepRatingVision({
   contentRating,
   setContentRating,
+  visibility,
+  setVisibility,
   isRawUploaded,
   uploadPercent = 0,
   spriteSheetStatus, // 'waiting' | 'generating' | 'ready' | 'failed'
@@ -143,12 +146,13 @@ export default function StepRatingVision({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {CONTENT_RATINGS.map((item) => {
+          {CONTENT_RATINGS.filter((item) => item.id !== '16+' || contentRating === '16+').map((item) => {
             const isSelected = contentRating === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => setContentRating(item.id)}
                 className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
                   isSelected
@@ -178,6 +182,17 @@ export default function StepRatingVision({
           })}
         </div>
       </div>
+
+      <label className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 p-3.5 dark:border-white/10">
+        <span className="grid gap-1">
+          <span className="text-sm font-semibold">สิทธิ์เข้าชม</span>
+          <span className="text-xs text-zinc-600 dark:text-zinc-400">{getVisibilityMeta(visibility).description}</span>
+        </span>
+        <select value={visibility} onChange={(event) => setVisibility(event.target.value)}
+          className="max-w-full rounded-lg border border-black/10 bg-white px-3 py-2 text-sm dark:border-white/10 dark:bg-zinc-900">
+          {VISIBILITY_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
 
       {/* Reassuring Policy Note: Manual pick -> AI checks automatically after HLS splits */}
       {!isAiSelected && !visionResult && (

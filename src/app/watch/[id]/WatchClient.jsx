@@ -383,7 +383,7 @@ export default function WatchClient({
                     {video.visibility === 'private' ? (
                       <>
                         <Lock className="w-3 h-3" />
-                        <span>ส่วนตัว</span>
+                        <span>Restricted</span>
                       </>
                     ) : (
                       <>

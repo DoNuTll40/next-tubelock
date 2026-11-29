@@ -15,9 +15,9 @@ export const VISIBILITY_OPTIONS = [
   },
   {
     value: 'private',
-    label: 'ส่วนตัว',
-    shortLabel: 'ส่วนตัว',
-    description: 'เฉพาะคุณเท่านั้นที่สามารถเปิดดูวิดีโอนี้ได้',
+    label: 'Restricted · จำกัดสิทธิ์เข้าชม',
+    shortLabel: 'Restricted',
+    description: 'เฉพาะเจ้าของวิดีโอและผู้ดูแลระบบที่มีสิทธิ์เปิดดู',
   },
 ];
 

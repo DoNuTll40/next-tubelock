@@ -498,6 +498,7 @@ export default function UploadPage() {
         selectedPlaylistIdsRef.current = restoredPlaylistIds;
         setSelectedPlaylistIds(restoredPlaylistIds);
         setContentRating(draft?.contentRating ?? job.userSelectedRating ?? job.contentRating);
+        setVisibility(draft?.visibility ?? job.visibility ?? 'public');
         setActiveStep(job.status === 'UPLOADING' ? draft?.activeStep ?? 1 : 4);
         setSubtitleMode(draft?.subtitleMode === 'requested-ai' || draft?.subtitleMode === 'manual' ? draft.subtitleMode : 'auto');
         setManualSubtitleFile(draft?.manualSubtitleFile ?? null);
@@ -575,12 +576,12 @@ export default function UploadPage() {
     if (!activeVideoId || isRestoring) return;
     try {
       localStorage.setItem(`tubelock_upload_${activeVideoId}`, JSON.stringify({
-        title, description, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, activeStep,
+        title, description, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, visibility, activeStep,
         subtitleMode, manualSubtitleFile, customPrompt,
         thumbnailUrl, thumbnailOptions,
       }));
     } catch {}
-  }, [activeVideoId, isRestoring, title, description, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, activeStep,
+  }, [activeVideoId, isRestoring, title, description, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, visibility, activeStep,
     subtitleMode, manualSubtitleFile, customPrompt, thumbnailUrl, thumbnailOptions]);
 
   // Immediate Upload to OneDrive as soon as a video file is selected
@@ -824,6 +825,7 @@ export default function UploadPage() {
     setSubtitleStatus('waiting');
     setGeneratedSubtitleSrt('');
     setContentRating('all');
+    setVisibility('public');
     setSpritePreviewUrl('');
     setRatingCheckStatus('pending');
     setVisionResult(null);
@@ -1543,6 +1545,8 @@ export default function UploadPage() {
                   <StepRatingVision
                     contentRating={contentRating}
                     setContentRating={setContentRating}
+                    visibility={visibility}
+                    setVisibility={setVisibility}
                     isRawUploaded={isRawUploaded}
                     uploadPercent={uploadStats.percent}
                     spriteSheetStatus={spriteSheetStatus}

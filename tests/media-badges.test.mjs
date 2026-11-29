@@ -180,6 +180,10 @@ test('18+ violence keeps its poster and Restricted aliases protect theirs', () =
   assert.equal(isMatureVideo(violentVideo), false);
   assert.equal(extractContentAdvisory(violentVideo).headerBadge.label, '18+');
   assert.equal(extractContentAdvisory({ content_rating: '16+' }).headerBadge.label, '16+');
+  for (const content_rating of ['15+', '20+']) {
+    assert.equal(extractContentAdvisory({ content_rating }).headerBadge.label, content_rating);
+    assert.equal(isMatureVideo({ content_rating }), false);
+  }
   for (const content_rating of ['restricted', 'mature', 'nsfw']) {
     assert.equal(isMatureVideo({ content_rating }), true);
     assert.equal(extractContentAdvisory({ content_rating }).headerBadge.label, 'R 18+');

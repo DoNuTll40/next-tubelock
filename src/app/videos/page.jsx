@@ -100,13 +100,13 @@ function getRatingMeta(rating) {
       className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25',
     };
   }
-  if (r === '18+') {
+  if (r === '18+' || r === '20+') {
     return {
-      label: '18+',
+      label: r,
       className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25',
     };
   }
-  if (r === '13+' || r === '16+') {
+  if (r === '13+' || r === '15+' || r === '16+') {
     return {
       label: r,
       className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25',
