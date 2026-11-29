@@ -291,8 +291,8 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
           }}
         >
           {useSlides
-            ? <LightboxSlides ref={slidesRef} images={images} index={activeIndex} onSelect={setIndex} zoomRef={zoomRef} onZoomChange={setZoom} original={zoom >= 1.5} />
-            : slideNavigation ? <LightboxZoom key={image.src} ref={zoomRef} onChange={setZoom}><LightboxImage image={image} original={zoom >= 1.5} /></LightboxZoom>
+            ? <LightboxSlides ref={slidesRef} images={images} index={activeIndex} onSelect={setIndex} zoomRef={zoomRef} onZoomChange={setZoom} />
+            : slideNavigation ? <LightboxZoom key={image.src} ref={zoomRef} onChange={setZoom}><LightboxImage image={image} /></LightboxZoom>
               : <LightboxImage key={image.src} image={image} />}
           {hasMultiple && (
             <>

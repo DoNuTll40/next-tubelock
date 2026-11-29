@@ -21,17 +21,18 @@ export function LightboxErrorGraphic({ className }) {
   );
 }
 
-export function LightboxImage({ image, fade = true, original = false, adjacent = false }) {
+export function LightboxImage({ image, fade = true, adjacent = false }) {
   const preview = descriptionImagePreviewSrc(image.src);
   const src = !adjacent && image.src.endsWith('.gif') ? image.src : preview;
-  return <LightboxFrame key={src} image={image} src={src} fade={fade} adjacent={adjacent} original={original && src !== image.src} />;
+  return <LightboxFrame key={src} image={image} src={src} fade={fade} adjacent={adjacent} original={!adjacent && src !== image.src} />;
 }
 
 function LightboxFrame({ image, src, fade, adjacent, original }) {
   const [failed, setFailed] = useState(false);
   const [originalLoaded, setOriginalLoaded] = useState(false);
+  const [originalFailed, setOriginalFailed] = useState(false);
 
-  if (failed) {
+  if (failed && (!original || originalFailed)) {
     return (
       <div data-lightbox-error="" role="status" className="flex h-full w-full flex-col items-center justify-center gap-3 px-4 text-center text-sm text-white/70">
         <div data-lightbox-error-panel="" className="flex max-w-full flex-col items-center gap-3 rounded-2xl px-6 py-5">
@@ -45,25 +46,27 @@ function LightboxFrame({ image, src, fade, adjacent, original }) {
 
   return (
     <>
-      <BrowserMediaImage
+      {!failed && <BrowserMediaImage
         src={src}
         alt={image.alt}
         decoding="async"
         fetchPriority={adjacent ? 'low' : 'high'}
         referrerPolicy="no-referrer"
         draggable={false}
+          aria-hidden={originalLoaded || undefined}
         onError={() => setFailed(true)}
-        className={`h-full min-h-0 w-full min-w-0 object-contain ${fade ? 'motion-safe:[animation:fadein_0.18s_ease-out]' : ''}`}
-      />
+          className={`h-full min-h-0 w-full min-w-0 object-contain ${originalLoaded ? 'opacity-0' : ''} ${fade ? 'motion-safe:[animation:fadein_0.18s_ease-out]' : ''}`}
+      />}
       {original && (
         <BrowserMediaImage
           src={image.src}
-          alt=""
-          aria-hidden="true"
+          alt={image.alt}
+          aria-hidden={!originalLoaded || undefined}
           decoding="async"
           referrerPolicy="no-referrer"
           draggable={false}
           onLoad={() => setOriginalLoaded(true)}
+          onError={() => setOriginalFailed(true)}
           className={`absolute inset-0 h-full w-full object-contain ${originalLoaded ? 'opacity-100' : 'opacity-0'}`}
         />
       )}
@@ -71,7 +74,7 @@ function LightboxFrame({ image, src, fade, adjacent, original }) {
   );
 }
 
-export default function LightboxSlides({ ref, images, index, onSelect, zoomRef, onZoomChange, original }) {
+export default function LightboxSlides({ ref, images, index, onSelect, zoomRef, onZoomChange }) {
   const trackRef = useRef(null);
   const dragRef = useRef(null);
   const movingRef = useRef(false);
@@ -195,7 +198,7 @@ export default function LightboxSlides({ ref, images, index, onSelect, zoomRef, 
                 dragRef.current = null;
                 position.jump(0);
               }}>
-                <LightboxImage image={images[frame]} fade={false} original={original} />
+                <LightboxImage image={images[frame]} fade={false} />
               </LightboxZoom>
             ) : <LightboxImage key={images[frame].src} image={images[frame]} fade={false} adjacent />}
           </div>
