@@ -19,6 +19,15 @@ function revealThumbnail(filmstripRef, reduceMotion) {
     const strip = filmstripRef.current;
     const thumbnail = strip?.querySelector('[aria-current="true"]');
     if (!thumbnail?.isConnected || strip.closest('[inert]')) return;
+    if (strip.hasAttribute('data-filmstrip-grid')) {
+      strip.style.paddingLeft = '';
+      strip.style.paddingRight = '';
+      const bounds = strip.getBoundingClientRect();
+      const target = thumbnail.getBoundingClientRect();
+      if (target.top < bounds.top) strip.scrollTop += target.top - bounds.top - 4;
+      else if (target.bottom > bounds.bottom) strip.scrollTop += target.bottom - bounds.bottom + 6;
+      return;
+    }
     const buttons = [...strip.querySelectorAll('button')];
     const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
     const contentWidth = buttons.reduce((width, button) => width + button.offsetWidth, 0) + gap * (buttons.length - 1);
@@ -59,6 +68,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
   const [fullscreenError, setFullscreenError] = useState('');
   const [zoom, setZoom] = useState(1);
   const [filmstripOpen, setFilmstripOpen] = useState(true);
+  const [filmstripGrid, setFilmstripGrid] = useState(false);
   const filmstripId = useId();
   const reduceMotion = useReducedMotion();
   const dockTransition = reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 360, damping: 32, mass: 0.8 };
@@ -144,7 +154,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
     if (slideNavigation && !filmstripOpen) return;
     const frame = revealThumbnail(filmstripRef, reduceMotion);
     return () => cancelAnimationFrame(frame);
-  }, [activeIndex, filmstripOpen, reduceMotion, slideNavigation]);
+  }, [activeIndex, filmstripGrid, filmstripOpen, reduceMotion, slideNavigation]);
 
   useEffect(() => {
     const strip = filmstripRef.current;
@@ -155,9 +165,17 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
       frame = revealThumbnail(filmstripRef, reduceMotion);
     });
     observer.observe(strip);
+    const scrollHorizontally = (event) => {
+      if (strip.hasAttribute('data-filmstrip-grid') || event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || strip.scrollWidth <= strip.clientWidth) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? strip.clientWidth : 1;
+      strip.scrollLeft += event.deltaY * unit;
+    };
+    strip.addEventListener('wheel', scrollHorizontally, { passive: false });
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      strip.removeEventListener('wheel', scrollHorizontally);
     };
   }, [hasMultiple, reduceMotion]);
 
@@ -248,9 +266,9 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
           <div data-lightbox-actions="" className="flex shrink-0 items-center gap-1">
             {slideNavigation && (
               <>
-                <button type="button" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมออก" title="ซูมออก (-)" disabled={zoom <= 1} onClick={() => zoomRef.current?.zoom(0.8)}><ZoomOut aria-hidden="true" className="size-5" /></button>
+                <button type="button" data-lightbox-zoom-step="" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมออก" title="ซูมออก (-)" disabled={zoom <= 1} onClick={() => zoomRef.current?.zoom(0.8)}><ZoomOut aria-hidden="true" className="size-5" /></button>
                 <button type="button" data-lightbox-zoom-reset="" className="min-h-11 min-w-11 cursor-pointer text-xs text-white/65 tabular-nums focus-visible:outline-2 focus-visible:outline-[#FF963D]" aria-label="คืนขนาดพอดีจอ" title="คืนขนาดพอดีจอ (0)" onClick={() => zoomRef.current?.reset()}>{Math.round(zoom * 100)}%</button>
-                <button type="button" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมเข้า" title="ซูมเข้า (+)" disabled={zoom >= LIGHTBOX_MAX_ZOOM} onClick={() => zoomRef.current?.zoom(1.25)}><ZoomIn aria-hidden="true" className="size-5" /></button>
+                <button type="button" data-lightbox-zoom-step="" className={`${controlClass} disabled:opacity-30`} aria-label="ซูมเข้า" title="ซูมเข้า (+)" disabled={zoom >= LIGHTBOX_MAX_ZOOM} onClick={() => zoomRef.current?.zoom(1.25)}><ZoomIn aria-hidden="true" className="size-5" /></button>
               </>
             )}
             {slideNavigation && (
@@ -308,7 +326,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
           )}
         </div>
 
-        {showDock && <LightboxDock enabled={slideNavigation && hasMultiple} open={filmstripOpen} onToggle={() => setFilmstripOpen((open) => !open)} controlsId={filmstripId} className="min-w-0 border-t border-white/10 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-2.5" caption={hasCaption || !slideNavigation ?
+        {showDock && <LightboxDock enabled={slideNavigation && hasMultiple} open={filmstripOpen} onToggle={() => setFilmstripOpen((open) => !open)} expanded={filmstripGrid} onExpand={setFilmstripGrid} controlsId={filmstripId} className="min-w-0 border-t border-white/10 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-2.5" caption={hasCaption || !slideNavigation ?
           <div data-lightbox-caption="" className="flex min-h-5 items-start justify-between gap-3 text-sm">
             <p className="line-clamp-2 break-words text-white/90">{image.alt}</p>
             <span aria-live="polite" aria-atomic="true" className="shrink-0 text-xs font-semibold text-white/65 tabular-nums">
@@ -318,7 +336,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
         : null}>
           {hasMultiple && (
             <LayoutGroup id={filmstripId}>
-            <motion.div ref={filmstripRef} layoutScroll id={filmstripId} data-lightbox-filmstrip="" role="group" aria-label="เลือกรูปภาพ" className="mt-2 flex gap-1 overflow-x-auto overscroll-x-contain py-1 no-scrollbar">
+            <motion.div ref={filmstripRef} layoutScroll id={filmstripId} data-lightbox-filmstrip="" data-filmstrip-grid={filmstripGrid || undefined} role="group" aria-label="เลือกรูปภาพ" className="mt-2 flex gap-1 overflow-x-auto overscroll-contain py-1 no-scrollbar">
               {images.map(({ src, alt }, itemIndex) => (
                 <motion.button
                   key={`${src}-${itemIndex}`}

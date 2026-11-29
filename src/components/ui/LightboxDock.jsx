@@ -2,13 +2,14 @@
 
 import { useLayoutEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, GripHorizontal } from 'lucide-react';
 
 const spring = { type: 'spring', stiffness: 420, damping: 38, mass: 0.8 };
 
-export default function LightboxDock({ enabled, open, onToggle, controlsId, className, caption, children }) {
+export default function LightboxDock({ enabled, open, onToggle, expanded, onExpand, controlsId, className, caption, children }) {
   const footerRef = useRef(null);
   const contentRef = useRef(null);
+  const gripDrag = useRef(null);
   const [size, setSize] = useState({ width: 640, height: 64 });
   const reduceMotion = useReducedMotion();
 
@@ -28,7 +29,7 @@ export default function LightboxDock({ enabled, open, onToggle, controlsId, clas
       const naturalWidth = buttons.reduce((total, button) => total + button.offsetWidth, 0)
         + gap * Math.max(0, buttons.length - 1) + stripInset
         + (parseFloat(padding.paddingLeft) || 0) + (parseFloat(padding.paddingRight) || 0);
-      const width = Math.ceil(Math.min(Math.max(44, naturalWidth), 640, Math.max(44, stage.clientWidth - reserve)));
+      const width = Math.ceil(Math.min(expanded ? 640 : Math.max(44, naturalWidth), 640, Math.max(44, stage.clientWidth - reserve)));
       const height = Math.ceil(content.getBoundingClientRect().height);
       setSize((current) => current.width === width && current.height === height ? current : { width, height });
     };
@@ -55,7 +56,7 @@ export default function LightboxDock({ enabled, open, onToggle, controlsId, clas
       mutations.disconnect();
       content.removeEventListener('load', scheduleMeasure, true);
     };
-  }, [enabled]);
+  }, [enabled, expanded]);
 
   if (!enabled) return <footer className={className}>{caption}{children}</footer>;
 
@@ -70,6 +71,34 @@ export default function LightboxDock({ enabled, open, onToggle, controlsId, clas
       transition={transition}
       className={className}
     >
+      {open && (
+        <button
+          type="button"
+          data-lightbox-dock-grip=""
+          aria-label={expanded ? 'แสดงภาพย่อแถวเดียว' : 'ขยายแถบภาพย่อเป็นหลายแถว'}
+          aria-expanded={expanded}
+          aria-controls={controlsId}
+          title={expanded ? 'ลากลงเพื่อย่อแถบภาพ' : 'ลากขึ้นเพื่อดูภาพหลายแถว'}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            gripDrag.current = event.clientY;
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerUp={(event) => {
+            if (gripDrag.current === null) return;
+            const travel = event.clientY - gripDrag.current;
+            gripDrag.current = Math.abs(travel) >= 20 ? travel : null;
+          }}
+          onPointerCancel={() => { gripDrag.current = null; }}
+          onClick={(event) => {
+            const travel = event.detail === 0 ? null : gripDrag.current;
+            gripDrag.current = null;
+            onExpand(travel === null ? !expanded : travel < 0);
+          }}
+        >
+          <GripHorizontal aria-hidden="true" className="size-4" />
+        </button>
+      )}
       <motion.button
         type="button"
         data-lightbox-filmstrip-toggle=""
