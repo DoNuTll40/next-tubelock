@@ -63,7 +63,6 @@ export default function UploadPage() {
   const categoryRef = useRef('general');
   const tagsRef = useRef(['HLS', 'stream']);
   const selectedPlaylistIdsRef = useRef([]);
-  const logEndRef = useRef(null);
   const pollingTimerRef = useRef(null);
 
   // Refs for immediate OneDrive upload & cancellation
@@ -231,12 +230,6 @@ export default function UploadPage() {
       setLogs((prev) => [...prev, ...nextEntries].slice(-200));
     }
   }, []);
-
-  useEffect(() => {
-    if (logEndRef.current) {
-      logEndRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [logs]);
 
   // Status Poller for all 3 GitHub Actions (Audio/Subtitles, Sprite/Rating, HLS Transcode)
   const startPollingStatus = useCallback(
@@ -1645,7 +1638,6 @@ export default function UploadPage() {
                 {/* Collapsible System Activity Logs */}
                 <UploadLogs
                   logs={logs}
-                  logEndRef={logEndRef}
                   onClearLogs={() => setLogs([])}
                 />
               </div>

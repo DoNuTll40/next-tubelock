@@ -1,11 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, Check, Trash2 } from 'lucide-react';
 
-export default function UploadLogs({ logs = [], logEndRef, onClearLogs }) {
+export default function UploadLogs({ logs = [], onClearLogs }) {
   const [showLogs, setShowLogs] = useState(true);
   const [copied, setCopied] = useState(false);
+  const logBodyRef = useRef(null);
+  const followLatestRef = useRef(true);
+
+  useLayoutEffect(() => {
+    const body = logBodyRef.current;
+    if (body && followLatestRef.current) body.scrollTop = body.scrollHeight;
+  }, [logs, showLogs]);
+
+  const handleLogScroll = ({ currentTarget: body }) => {
+    followLatestRef.current = body.scrollHeight - body.clientHeight - body.scrollTop <= 24;
+  };
 
   const latestLog = logs.length > 0 ? logs[logs.length - 1] : '';
 
@@ -28,7 +39,10 @@ export default function UploadLogs({ logs = [], logEndRef, onClearLogs }) {
     <div className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl overflow-hidden shadow-xs">
       {/* Header bar */}
       <div
-        onClick={() => setShowLogs(!showLogs)}
+        onClick={() => {
+          followLatestRef.current = true;
+          setShowLogs(!showLogs);
+        }}
         className="flex items-center justify-between px-4 py-3 hover:bg-[#F4F0E8]/60 dark:hover:bg-[#222222]/60 cursor-pointer transition select-none gap-2"
       >
         <div className="flex items-center gap-2.5 min-w-0">
@@ -82,7 +96,11 @@ export default function UploadLogs({ logs = [], logEndRef, onClearLogs }) {
 
       {/* Log Console Body */}
       {showLogs && (
-        <div className="p-4 bg-[#FBF9F5] dark:bg-[#0F0F0F] border-t border-[#EFECE6] dark:border-white/10 max-h-56 overflow-y-auto font-mono text-xs text-[#6C655D] dark:text-[#9A9A9A] space-y-1.5 leading-relaxed">
+        <div
+          ref={logBodyRef}
+          onScroll={handleLogScroll}
+          className="p-4 bg-[#FBF9F5] dark:bg-[#0F0F0F] border-t border-[#EFECE6] dark:border-white/10 max-h-56 overflow-y-auto font-mono text-xs text-[#6C655D] dark:text-[#9A9A9A] space-y-1.5 leading-relaxed"
+        >
           {logs.length === 0 ? (
             <div className="text-center py-4 text-[#8C857B]">ยังไม่มีบันทึกกิจกรรมในขณะนี้</div>
           ) : (
@@ -92,7 +110,6 @@ export default function UploadLogs({ logs = [], logEndRef, onClearLogs }) {
               </div>
             ))
           )}
-          <div ref={logEndRef} />
         </div>
       )}
     </div>
