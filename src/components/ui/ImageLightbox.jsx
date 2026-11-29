@@ -162,7 +162,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
     let frame;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
-      frame = revealThumbnail(filmstripRef, reduceMotion);
+      frame = revealThumbnail(filmstripRef, true);
     });
     observer.observe(strip);
     const scrollHorizontally = (event) => {
@@ -352,7 +352,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
                 >
                   <LightboxThumbnail key={src} src={descriptionImagePreviewSrc(src, 'strip')} />
                   {slideNavigation && activeIndex === itemIndex && (
-                    <motion.span data-lightbox-thumbnail-indicator="" layoutId="selected-thumbnail" initial={false} transition={dockTransition} aria-hidden="true" />
+                    <motion.span data-lightbox-thumbnail-indicator="" layoutId={filmstripGrid ? 'selected-grid-thumbnail' : 'selected-thumbnail'} initial={false} transition={dockTransition} aria-hidden="true" />
                   )}
                 </motion.button>
               ))}

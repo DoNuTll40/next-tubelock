@@ -286,38 +286,41 @@
   overflow: hidden;
 }
 
-.lightbox [data-lightbox-animated-dock] [data-lightbox-filmstrip-toggle] {
+.lightbox [data-lightbox-dock-controls] {
   position: absolute;
   top: 0;
-  left: 50%;
+  inset-inline: 0;
+  display: flex;
+  justify-content: center;
+  gap: 0.125rem;
   height: 2rem;
-  translate: -50% 0;
-  border-radius: var(--gallery-dock-radius);
+}
+
+.lightbox [data-lightbox-dock-controls] button {
+  height: 2rem;
 }
 
 .lightbox [data-lightbox-dock-grip] {
-  position: absolute;
-  top: 0;
-  right: 0.375rem;
-  display: grid;
-  width: 2.5rem;
-  height: 2rem;
-  place-items: center;
-  border-radius: 0.5rem;
-  color: rgb(255 255 255 / 65%);
-  cursor: ns-resize;
   touch-action: none;
 }
 
-.lightbox [data-lightbox-dock-grip]:hover,
-.lightbox [data-lightbox-dock-grip]:focus-visible {
+.lightbox [data-lightbox-dock-controls] button:hover,
+.lightbox [data-lightbox-dock-controls] button:focus-visible {
   background: rgb(255 255 255 / 10%);
   color: white;
 }
 
-.lightbox [data-lightbox-dock-content] {
+.lightbox [data-lightbox-dock-viewport] {
   position: absolute;
   top: 2rem;
+  inset-inline: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+
+.lightbox [data-lightbox-dock-content] {
+  position: absolute;
+  bottom: 0;
   left: 50%;
   translate: -50% 0;
   padding: 0 0.5rem 0.25rem;
@@ -681,8 +684,8 @@
 }
 
 @keyframes lightboxDockIn {
-  from { opacity: 0; filter: blur(3px); }
-  to { opacity: 1; filter: blur(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
