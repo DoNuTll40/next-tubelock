@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight, Check, CornerDownLeft, Eye, GripVertical, Image 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
 import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import DescriptionRichTextEditor from '@/components/ui/DescriptionRichTextEditor';
-import { DESCRIPTION_ALBUM_IMAGE_LIMIT } from '@/lib/descriptionDocument.mjs';
+import { DESCRIPTION_ALBUM_IMAGE_LIMIT, descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 import { appendDescriptionImage, parseDescriptionImages } from '@/lib/descriptionImages.mjs';
 import UploadDescriptionPreview from './UploadDescriptionPreview';
 import styles from './UploadDescriptionEditor.module.css';
@@ -42,7 +42,7 @@ async function createThumbnail(file) {
 const Photo = memo(function Photo({ photo, index, count, albumId, onRemove, onMove, onCaption, onDragStart, onDrop }) {
   return <li data-upload-photo="" draggable onDragStart={event => onDragStart(event, albumId, photo.id)} onDragOver={event => event.preventDefault()} onDrop={event => onDrop(event, albumId, photo.id)}>
     <div data-upload-photo-image="">
-      <BrowserMediaImage src={photo.thumbSrc || photo.src} alt={photo.alt || `ภาพที่ ${index + 1}`} loading="lazy" decoding="async" draggable={false} />
+      <BrowserMediaImage src={photo.thumbSrc || descriptionImagePreviewSrc(photo.src)} alt={photo.alt || `ภาพที่ ${index + 1}`} loading="lazy" decoding="async" draggable={false} />
       <span data-upload-grip=""><GripVertical size={14} aria-hidden="true" /></span>
       <button type="button" data-upload-remove="" aria-label={`ลบภาพที่ ${index + 1}`} onClick={() => onRemove(albumId, photo)}><X size={14} /></button>
       {index === 0 && count > 1 && <span data-upload-cover="">ปกอัลบั้ม</span>}
@@ -406,7 +406,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     <section data-upload-summary="" aria-label="สรุปคำอธิบายวิดีโอ">
       <div data-upload-summary-heading=""><h2>คำอธิบายวิดีโอ</h2><button ref={editButton} type="button" aria-haspopup="dialog" onClick={openEditor}><Pencil size={15} aria-hidden="true" />แก้ไขคำอธิบาย</button></div>
       <p data-upload-summary-text="">{description.trim() || 'เพิ่มคำอธิบายเพื่อบอกเล่าเรื่องราวของวิดีโอนี้'}</p>
-      <div data-upload-summary-footer=""><Images size={16} aria-hidden="true" /><span>{attachmentSummary}</span><div data-upload-summary-covers="">{readyAlbums.slice(0, 3).map(album => <BrowserMediaImage key={album.id} src={album.images[0].src} alt="" loading="lazy" />)}</div></div>
+      <div data-upload-summary-footer=""><Images size={16} aria-hidden="true" /><span>{attachmentSummary}</span><div data-upload-summary-covers="">{readyAlbums.slice(0, 3).map(album => <BrowserMediaImage key={album.id} src={descriptionImagePreviewSrc(album.images[0].src)} alt="" loading="lazy" decoding="async" />)}</div></div>
     </section>
     <dialog ref={dialog} data-upload-dialog="" aria-labelledby={dialogTitleId} aria-describedby={dialogHelpId} onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); void closeEditor(); }} onClose={handleClose} onPointerDown={event => { backdropPressed.current = event.target === event.currentTarget; }} onClick={event => { if (backdropPressed.current && event.target === event.currentTarget) void closeEditor(); }}>
       <div data-upload-dialog-layout="">

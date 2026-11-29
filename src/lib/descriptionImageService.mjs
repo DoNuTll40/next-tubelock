@@ -140,7 +140,20 @@ export function createDescriptionImageHandlers(deps) {
       const token = await getGraphToken();
       const driveId = await getUserDriveId(token);
       const path = `${descriptionImageFolder(id)}/${assetId}`;
-      const response = await graphFetch(`https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(driveId)}/root:${path}:/content`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const itemUrl = `https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(driveId)}/root:${path}:`;
+      const options = { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: request.signal };
+      const size = new URL(request.url).searchParams.get('size');
+      const thumbnailSize = size === 'strip' ? 'medium' : size === 'preview' ? 'large' : null;
+      if (thumbnailSize) {
+        const thumbnail = await graphFetch(`${itemUrl}/thumbnails/0/${thumbnailSize}/content`, options);
+        const type = thumbnail.headers.get('Content-Type')?.split(';')[0];
+        if (thumbnail.ok && thumbnail.body && Object.values(mimeTypes).includes(type)) {
+          return new Response(thumbnail.body, { headers: { ...headers, 'Content-Type': type, 'Content-Security-Policy': "default-src 'none'; sandbox" } });
+        }
+        if (!thumbnail.ok && ![400, 404, 415, 501].includes(thumbnail.status)) return verificationError(thumbnail);
+        void thumbnail.body?.cancel().catch(() => {});
+      }
+      const response = await graphFetch(itemUrl + '/content', options);
       if (!response.ok || !response.body) return error(404, 'Image not found');
       // Stream bytes instead of redirecting: an expiring OneDrive URL would bypass video permissions.
       return new Response(response.body, { headers: { ...headers, 'Content-Type': mimeTypes[assetId.split('.').pop()], 'Content-Security-Policy': "default-src 'none'; sandbox" } });

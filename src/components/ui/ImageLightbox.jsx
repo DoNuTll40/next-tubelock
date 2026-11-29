@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Images, Maximize, Minimize, ZoomIn, ZoomOut, X } from 'lucide-react';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 import LightboxSlides, { LightboxErrorGraphic, LightboxImage } from './LightboxSlides';
 import LightboxZoom from './LightboxZoom';
 import LightboxDock from './LightboxDock';
@@ -290,8 +291,8 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
           }}
         >
           {useSlides
-            ? <LightboxSlides ref={slidesRef} images={images} index={activeIndex} onSelect={setIndex} zoomRef={zoomRef} onZoomChange={setZoom} />
-            : slideNavigation ? <LightboxZoom key={image.src} ref={zoomRef} onChange={setZoom}><LightboxImage image={image} /></LightboxZoom>
+            ? <LightboxSlides ref={slidesRef} images={images} index={activeIndex} onSelect={setIndex} zoomRef={zoomRef} onZoomChange={setZoom} original={zoom >= 1.5} />
+            : slideNavigation ? <LightboxZoom key={image.src} ref={zoomRef} onChange={setZoom}><LightboxImage image={image} original={zoom >= 1.5} /></LightboxZoom>
               : <LightboxImage key={image.src} image={image} />}
           {hasMultiple && (
             <>
@@ -317,7 +318,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
         : null}>
           {hasMultiple && (
             <LayoutGroup id={filmstripId}>
-            <motion.div ref={filmstripRef} layoutScroll onLoadCapture={() => revealThumbnail(filmstripRef, reduceMotion)} id={filmstripId} data-lightbox-filmstrip="" role="group" aria-label="เลือกรูปภาพ" className="mt-2 flex gap-1 overflow-x-auto overscroll-x-contain py-1 no-scrollbar">
+            <motion.div ref={filmstripRef} layoutScroll id={filmstripId} data-lightbox-filmstrip="" role="group" aria-label="เลือกรูปภาพ" className="mt-2 flex gap-1 overflow-x-auto overscroll-x-contain py-1 no-scrollbar">
               {images.map(({ src, alt }, itemIndex) => (
                 <motion.button
                   key={`${src}-${itemIndex}`}
@@ -331,7 +332,7 @@ export default function ImageLightbox({ images, title, startIndex = 0, onClose, 
                   className={`h-10 w-16 shrink-0 cursor-pointer overflow-hidden rounded-lg bg-white/10 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF963D] sm:h-12 sm:w-20 ${activeIndex === itemIndex ? 'ring-2 ring-inset ring-[#FF963D]' : 'opacity-65 hover:opacity-100'
                     }`}
                 >
-                  <LightboxThumbnail key={src} src={src} />
+                  <LightboxThumbnail key={src} src={descriptionImagePreviewSrc(src, 'strip')} />
                   {slideNavigation && activeIndex === itemIndex && (
                     <motion.span data-lightbox-thumbnail-indicator="" layoutId="selected-thumbnail" initial={false} transition={dockTransition} aria-hidden="true" />
                   )}

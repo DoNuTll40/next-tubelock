@@ -167,7 +167,7 @@ test('allows 50 images in each album and rejects the 51st before uploading', asy
 
 const downloadUrl = 'https://fixture.invalid/download';
 
-function service({ userId = 7, visibility = 'private', status = 'READY', description = serializeDescriptionDocument(fixtureDescription()), upstreamStatus = 200, storedSize = jpeg.length, storedBytes = jpeg, downloadViaRedirect = false } = {}) {
+function service({ userId = 7, visibility = 'private', status = 'READY', description = serializeDescriptionDocument(fixtureDescription()), upstreamStatus = 200, storedSize = jpeg.length, storedBytes = jpeg, downloadViaRedirect = false, thumbnailStatus = 200 } = {}) {
   const calls = [];
   const sessions = [];
   let tokens = 0;
@@ -185,6 +185,10 @@ function service({ userId = 7, visibility = 'private', status = 'READY', descrip
     rateLimitResponse: async () => null,
     fetch: async (url, options) => {
       calls.push({ url, ...options });
+      if (url.includes('/thumbnails/0/')) return new Response(jpeg, {
+        status: thumbnailStatus,
+        headers: { 'Content-Type': 'image/jpeg' },
+      });
       if (url.endsWith('?$select=size,file,@microsoft.graph.downloadUrl')) {
         return Response.json({
           size: storedSize,
@@ -199,6 +203,28 @@ function service({ userId = 7, visibility = 'private', status = 'READY', descrip
   return { ...handlers, calls, sessions, tokens: () => tokens };
 }
 const context = (extra = {}) => ({ params: Promise.resolve({ id: '25', ...extra }) });
+
+test('preview and filmstrip use bounded OneDrive thumbnail variants behind video access checks', async () => {
+  const assetId = 'a'.repeat(64) + '.jpg';
+  for (const [size, variant] of [['preview', 'large'], ['strip', 'medium']]) {
+    const request = new Request('https://fixture.invalid/image?size=' + size);
+    const owner = service();
+    const response = await owner.GET(request, context({ assetId }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/jpeg');
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.equal(owner.calls.length, 1);
+    assert.ok(owner.calls[0].url.endsWith('/thumbnails/0/' + variant + '/content'));
+    const stranger = service({ userId: 8 });
+    assert.equal((await stranger.GET(request, context({ assetId }))).status, 404);
+    assert.equal(stranger.calls.length, 0);
+  }
+  const missing = service({ thumbnailStatus: 404 });
+  const response = await missing.GET(new Request('https://fixture.invalid/image?size=preview'), context({ assetId }));
+  assert.equal(response.status, 200);
+  assert.equal(missing.calls.length, 2);
+  assert.ok(missing.calls[1].url.endsWith('.jpg:/content'));
+});
 function uploadRequest(body = {}) {
   return new Request('https://fixture.invalid/api/videos/25/description-images', {
     method: 'POST',

@@ -8,6 +8,10 @@ export const DESCRIPTION_TEXT_LIMIT = 50000;
 export const DESCRIPTION_ALBUM_IMAGE_LIMIT = 50;
 export const DESCRIPTION_ASSET_PATTERN = /^\/api\/videos\/([1-9]\d*)\/description-images\/([a-f0-9]{64}\.(?:jpg|png|webp|gif))$/;
 
+export function descriptionImagePreviewSrc(src, size = 'preview') {
+  return DESCRIPTION_ASSET_PATTERN.test(src) ? `${src}?size=${size}` : src;
+}
+
 function fail(message) { throw new Error(message); }
 export function safeDescriptionImageSource(value) {
   if (typeof value !== 'string' || value.length > 4096) return null;

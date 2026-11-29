@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 
 function AlbumImage({ src }) {
   const [failed, setFailed] = useState(false);
@@ -11,7 +12,7 @@ function AlbumImage({ src }) {
 
   return (
     <BrowserMediaImage
-      src={src}
+      src={descriptionImagePreviewSrc(src)}
       alt=""
       loading="lazy"
       decoding="async"

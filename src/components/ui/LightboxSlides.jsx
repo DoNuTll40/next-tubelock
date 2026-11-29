@@ -3,6 +3,7 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { animate, motion, useMotionTemplate, useMotionValue, useReducedMotion } from 'framer-motion';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 import LightboxZoom from './LightboxZoom';
 
 export function LightboxErrorGraphic({ className }) {
@@ -20,8 +21,15 @@ export function LightboxErrorGraphic({ className }) {
   );
 }
 
-export function LightboxImage({ image, fade = true }) {
+export function LightboxImage({ image, fade = true, original = false, adjacent = false }) {
+  const preview = descriptionImagePreviewSrc(image.src);
+  const src = !adjacent && image.src.endsWith('.gif') ? image.src : preview;
+  return <LightboxFrame key={src} image={image} src={src} fade={fade} adjacent={adjacent} original={original && src !== image.src} />;
+}
+
+function LightboxFrame({ image, src, fade, adjacent, original }) {
   const [failed, setFailed] = useState(false);
+  const [originalLoaded, setOriginalLoaded] = useState(false);
 
   if (failed) {
     return (
@@ -36,19 +44,34 @@ export function LightboxImage({ image, fade = true }) {
   }
 
   return (
-    <BrowserMediaImage
-      src={image.src}
-      alt={image.alt}
-      decoding="async"
-      referrerPolicy="no-referrer"
-      draggable={false}
-      onError={() => setFailed(true)}
-      className={`h-full min-h-0 w-full min-w-0 object-contain ${fade ? 'motion-safe:[animation:fadein_0.18s_ease-out]' : ''}`}
-    />
+    <>
+      <BrowserMediaImage
+        src={src}
+        alt={image.alt}
+        decoding="async"
+        fetchPriority={adjacent ? 'low' : 'high'}
+        referrerPolicy="no-referrer"
+        draggable={false}
+        onError={() => setFailed(true)}
+        className={`h-full min-h-0 w-full min-w-0 object-contain ${fade ? 'motion-safe:[animation:fadein_0.18s_ease-out]' : ''}`}
+      />
+      {original && (
+        <BrowserMediaImage
+          src={image.src}
+          alt=""
+          aria-hidden="true"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onLoad={() => setOriginalLoaded(true)}
+          className={`absolute inset-0 h-full w-full object-contain ${originalLoaded ? 'opacity-100' : 'opacity-0'}`}
+        />
+      )}
+    </>
   );
 }
 
-export default function LightboxSlides({ ref, images, index, onSelect, zoomRef, onZoomChange }) {
+export default function LightboxSlides({ ref, images, index, onSelect, zoomRef, onZoomChange, original }) {
   const trackRef = useRef(null);
   const dragRef = useRef(null);
   const movingRef = useRef(false);
@@ -172,9 +195,9 @@ export default function LightboxSlides({ ref, images, index, onSelect, zoomRef, 
                 dragRef.current = null;
                 position.jump(0);
               }}>
-                <LightboxImage image={images[frame]} fade={false} />
+                <LightboxImage image={images[frame]} fade={false} original={original} />
               </LightboxZoom>
-            ) : <LightboxImage key={images[frame].src} image={images[frame]} fade={false} />}
+            ) : <LightboxImage key={images[frame].src} image={images[frame]} fade={false} adjacent />}
           </div>
         ))}
       </motion.div>

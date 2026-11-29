@@ -8,6 +8,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown } from '@tiptap/markdown';
 import { Bold, Code2, GripVertical, Heading2, Images, Italic, Link2, List, ListOrdered, Quote, Redo2, Strikethrough, Underline, Undo2, X } from 'lucide-react';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 
 const AlbumContext = createContext(null);
 const TIMESTAMP_LINES = ['ไทม์แสตมป์:', '00:00 บทนำ', '00:30 จุดเด่น', '01:00 สรุป'];
@@ -20,7 +21,7 @@ function AlbumBlock({ node, selected }) {
   const canManage = album && onManageAlbum;
   return <NodeViewWrapper data-rich-album="" data-attachment-kind={single ? 'image' : 'album'} data-album-id={node.attrs.albumId} data-drag-handle="" draggable data-selected={selected || undefined} contentEditable={false}>
     <span data-rich-album-handle="" data-drag-handle="" title="ลากเพื่อย้ายตำแหน่งอัลบั้ม"><GripVertical size={17} aria-hidden="true" /></span>
-    <span data-rich-album-cover="">{album?.images[0] ? <BrowserMediaImage src={album.images[0].src} alt="" draggable={false} /> : <Images size={21} />}</span>
+    <span data-rich-album-cover="">{album?.images[0] ? <BrowserMediaImage src={descriptionImagePreviewSrc(album.images[0].src)} alt="" loading="lazy" decoding="async" draggable={false} /> : <Images size={21} />}</span>
     <span><strong>{title}</strong><small>{album ? single ? 'ภาพเดี่ยว' : `${album.images.length} รูป` : 'แทรกภาพหรืออัลบั้มใหม่จากรายการด้านล่าง'}</small></span>
     {canManage ? (
       <button type="button" data-rich-album-manage="" aria-label={`จัดการภาพ ${title}`} onClick={() => onManageAlbum(album.id)}>จัดการภาพ</button>
