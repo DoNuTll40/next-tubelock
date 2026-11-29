@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef } from 'react';
+import { extractContentAdvisory } from '@/lib/mediaBadges.mjs';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -29,6 +30,7 @@ export default function StepRatingVision({
   onApplyRecommendation,
   workerDetail = '',
 }) {
+  const warningText = extractContentAdvisory({ vision_analysis: visionResult }).descriptorText;
   const [isDispatching, setIsDispatching] = useState(false);
   const isDispatchingRef = useRef(false);
 
@@ -285,12 +287,12 @@ export default function StepRatingVision({
                 </div>
               )}
 
-              {visionResult.summary && (
+              {warningText && (
                 <p
                   lang="th"
                   className="text-xs leading-relaxed text-[#6C655D] dark:text-[#CCCCCC] bg-white dark:bg-[#181818] p-3 rounded-lg border border-[#EFECE6] dark:border-white/10 [word-break:normal] [overflow-wrap:break-word]"
                 >
-                  {formatThaiModerationText(visionResult.summary)}
+                  คำเตือนเนื้อหา · {warningText}
                 </p>
               )}
             </div>

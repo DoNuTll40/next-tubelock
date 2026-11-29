@@ -207,7 +207,8 @@ export function WatchContentAdvisory({ video }) {
   if (!advisory.shouldShowExpanded) return null;
 
   return (
-    <div className="flex flex-col gap-2 pb-2.5 border-b border-black/5 dark:border-white/10">
+    <section className="flex flex-col gap-2 rounded-xl border border-black/10 bg-black/[0.03] p-3 dark:border-white/15 dark:bg-black/15">
+      <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">คำเตือนเนื้อหา</h3>
       <div className="flex flex-wrap items-center gap-1.5 select-none">
         <MediaBadgePill
           badge={{
@@ -234,6 +235,6 @@ export function WatchContentAdvisory({ video }) {
           {advisory.descriptorText}
         </p>
       )}
-    </div>
+    </section>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef } from 'react';
+import { extractContentAdvisory } from '@/lib/mediaBadges.mjs';
 import {
   X,
   Plus,
@@ -36,14 +37,6 @@ import {
   resizeThumbnailFile,
 } from '@/lib/videoEditorUtils';
 
-function formatModerationText(text) {
-  if (!text) return '';
-  return String(text)
-    .replace(/กิจรรม/g, 'กิจกรรม')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
-
 export default function StudioDetailsTab({
   videoId,
   title,
@@ -77,6 +70,7 @@ export default function StudioDetailsTab({
   isDispatchingThumbs = false,
   isDispatchingRating = false,
 }) {
+  const warningText = extractContentAdvisory({ vision_analysis: visionResult }).descriptorText;
   const [tagInputValue, setTagInputValue] = useState('');
   const [thumbError, setThumbError] = useState('');
   const [isProcessingThumb, setIsProcessingThumb] = useState(false);
@@ -583,9 +577,9 @@ export default function StudioDetailsTab({
                 </button>
               )}
             </div>
-            {visionResult.summary && (
+            {warningText && (
               <p className="text-xs text-[#6C655D] dark:text-[#CCCCCC] leading-relaxed [word-break:normal] [overflow-wrap:break-word]">
-                {formatModerationText(visionResult.summary)}
+                คำเตือนเนื้อหา · {warningText}
               </p>
             )}
           </div>

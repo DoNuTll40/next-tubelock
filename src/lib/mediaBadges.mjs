@@ -1,4 +1,5 @@
 import { classifyResolution, isMatureVideo } from './videoUtils.js';
+import { CONTENT_WARNING_LABELS, normalizeContentWarnings } from './contentWarnings.mjs';
 
 function safeJsonParse(raw) {
   if (typeof raw !== 'string') return null;
@@ -359,50 +360,56 @@ export function extractContentAdvisory(video) {
     ? safeJsonParse(rawVision)
     : (rawVision && typeof rawVision === 'object' ? rawVision : null);
 
-  const descriptors = [];
+  const warningCodes = Array.isArray(vision?.contentWarnings)
+    ? normalizeContentWarnings(vision.contentWarnings)
+    : null;
+  let hasFlashingWarning = warningCodes?.includes('flashing_lights') ?? false;
+  const descriptors = warningCodes?.map((code) => CONTENT_WARNING_LABELS[code]) ?? [];
   const addDescriptor = (text) => {
     if (text && !descriptors.includes(text)) descriptors.push(text);
   };
 
-  const scores = vision?.safetyScores;
-  const sexLevel = getSafetyLevel(scores, /sex|adult|nud/i);
-  if (sexLevel === 'HIGH') addDescriptor('ภาพเปลือยหรือเนื้อหาทางเพศชัดเจน');
-  else if (sexLevel === 'MEDIUM' || sexLevel === 'LOW') addDescriptor('เนื้อหาหรือการแต่งกายล่อแหลม');
+  if (warningCodes === null) {
+    const scores = vision?.safetyScores;
+    const sexLevel = getSafetyLevel(scores, /sex|adult|nud/i);
+    if (sexLevel === 'HIGH') addDescriptor('ภาพเปลือยหรือเนื้อหาทางเพศชัดเจน');
+    else if (sexLevel === 'MEDIUM' || sexLevel === 'LOW') addDescriptor('เนื้อหาหรือการแต่งกายล่อแหลม');
 
-  const violenceLevel = getSafetyLevel(scores, /violence|gore/i);
-  if (violenceLevel === 'HIGH' || violenceLevel === 'MEDIUM') addDescriptor('ความรุนแรง');
-  else if (violenceLevel === 'LOW') addDescriptor('ฉากต่อสู้หรือความรุนแรงเล็กน้อย');
+    const violenceLevel = getSafetyLevel(scores, /violence|gore/i);
+    if (violenceLevel === 'HIGH' || violenceLevel === 'MEDIUM') addDescriptor('ความรุนแรง');
+    else if (violenceLevel === 'LOW') addDescriptor('ฉากต่อสู้หรือความรุนแรงเล็กน้อย');
 
-  const hateLevel = getSafetyLevel(scores, /hate/i);
-  const hasHate = hateLevel === 'HIGH' || hateLevel === 'MEDIUM' || hateLevel === 'LOW';
-  if (hasHate) addDescriptor('ถ้อยคำรุนแรงหรือภาษาหยาบคาย');
+    const hateLevel = getSafetyLevel(scores, /hate/i);
+    const hasHate = hateLevel === 'HIGH' || hateLevel === 'MEDIUM' || hateLevel === 'LOW';
+    if (hasHate) addDescriptor('ถ้อยคำรุนแรงหรือภาษาหยาบคาย');
 
-  const dangerLevel = getSafetyLevel(scores, /danger/i);
-  if (dangerLevel === 'HIGH' || dangerLevel === 'MEDIUM' || dangerLevel === 'CAUTION') {
-    addDescriptor('พฤติกรรมเสี่ยงหรือเป็นอันตราย');
+    const dangerLevel = getSafetyLevel(scores, /danger/i);
+    if (dangerLevel === 'HIGH' || dangerLevel === 'MEDIUM' || dangerLevel === 'CAUTION') {
+      addDescriptor('พฤติกรรมเสี่ยงหรือเป็นอันตราย');
+    }
+
+    const textCorpus = [
+      vision?.summary || '',
+      ...(Array.isArray(vision?.recommendedTags) ? vision.recommendedTags : []),
+    ].join(' ');
+
+    if (/แอลกอฮอล์|สุรา|เหล้า|เบียร์|ดื่มไวน์|\balcohol\b/i.test(textCorpus)) {
+      addDescriptor('มีการดื่มแอลกอฮอล์');
+    }
+    if (/สูบบุหรี่|บุหรี่|ควันบุหรี่|ซิการ์|\bsmok(?:e|ing)\b/i.test(textCorpus)) {
+      addDescriptor('มีการสูบบุหรี่');
+    }
+    if (!hasHate && /คำหยาบ|ภาษาหยาบคาย|ด่าทอ|\bprofanit/i.test(textCorpus)) {
+      addDescriptor('ภาษาหยาบคาย');
+    }
+
+    hasFlashingWarning = /ไฟกะพริบ|แสงกะพริบ|แสงแฟลช|สโตรบ|\bstrobe\b|\bflashing\s+light|\bphotosensitiv/i.test(textCorpus);
+    if (hasFlashingWarning) {
+      addDescriptor('ไฟกะพริบและรูปแบบการสโตรบิงอาจส่งผลต่อผู้ดูที่ไวแสงได้');
+    }
   }
 
-  const textCorpus = [
-    vision?.summary || '',
-    ...(Array.isArray(vision?.recommendedTags) ? vision.recommendedTags : []),
-  ].join(' ');
-
-  if (/แอลกอฮอล์|สุรา|เหล้า|เบียร์|ดื่มไวน์|\balcohol\b/i.test(textCorpus)) {
-    addDescriptor('มีการดื่มแอลกอฮอล์');
-  }
-  if (/สูบบุหรี่|บุหรี่|ควันบุหรี่|ซิการ์|\bsmok(?:e|ing)\b/i.test(textCorpus)) {
-    addDescriptor('มีการสูบบุหรี่');
-  }
-  if (!hasHate && /คำหยาบ|ภาษาหยาบคาย|ด่าทอ|\bprofanit/i.test(textCorpus)) {
-    addDescriptor('ภาษาหยาบคาย');
-  }
-
-  const hasFlashingWarning = /ไฟกะพริบ|แสงกะพริบ|แสงแฟลช|สโตรบ|\bstrobe\b|\bflashing\s+light|\bphotosensitiv/i.test(textCorpus);
-  if (hasFlashingWarning) {
-    addDescriptor('ไฟกะพริบและรูปแบบการสโตรบิงอาจส่งผลต่อผู้ดูที่ไวแสงได้');
-  }
-
-  if (descriptors.length === 0 && ratingBadge.code !== 'all') {
+  if (warningCodes === null && descriptors.length === 0 && ratingBadge.code !== 'all') {
     const fallbackByCode = {
       mature: 'เนื้อหาสำหรับผู้ใหญ่ จำกัดเฉพาะผู้ชมที่มีอายุ 18 ปีขึ้นไป',
       '18+': 'เนื้อหาเหมาะสำหรับผู้ชมที่มีอายุ 18 ปีขึ้นไป',

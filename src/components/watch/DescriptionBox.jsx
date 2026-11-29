@@ -1,12 +1,13 @@
 'use client';
 
-import { memo, useState, useMemo } from 'react';
+import { memo, useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
 import { ChevronDown, ChevronUp, Cpu, Film, HardDrive, Images } from 'lucide-react';
 import { parseDescriptionImages } from '@/lib/descriptionImages.mjs';
 import { parseRichDescription } from '@/lib/descriptionDocument.mjs';
 import RichDescription from './RichDescription';
 import { isMatureVideo } from '@/lib/videoUtils';
+import { extractDominantColor } from '@/lib/colorExtractor';
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import DescriptionGallery from './DescriptionGallery';
 import DescriptionLinkChip, { parseDescriptionLink } from './DescriptionLinkChip';
@@ -99,6 +100,7 @@ function DescriptionBox({
   initialShowAdultPosters = false,
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [posterTint, setPosterTint] = useState(null);
 
   const rawDescription = video?.description || '';
   const richDescription = useMemo(() => parseRichDescription(rawDescription), [rawDescription]);
@@ -106,8 +108,25 @@ function DescriptionBox({
   const showAttachmentSummary = !isOpen && images.length > 0;
   const showRichDescription = richDescription && !showAttachmentSummary;
   const descriptionText = (showAttachmentSummary ? text.trim() : text) || (video && images.length === 0 ? 'ไม่มีคำอธิบายสำหรับวิดีโอนี้' : '');
-  const hideImagesByDefault = images.length > 0 && isMatureVideo(video);
-  const showAdultImages = usePosterPreference(hideImagesByDefault, initialShowAdultPosters);
+  const isMature = isMatureVideo(video);
+  const hideImagesByDefault = images.length > 0 && isMature;
+  const showAdultImages = usePosterPreference(isMature, initialShowAdultPosters);
+  const posterUrl = !isMature || showAdultImages
+    ? activeVersion?.thumbnailUrl || video?.thumbnail_url || (video?.id ? `/streams/stream_vid_${video.id}/poster.jpg` : null)
+    : null;
+  const tint = posterTint?.url === posterUrl ? posterTint.color : null;
+
+  useEffect(() => {
+    if (!posterUrl) return;
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.onload = () => {
+      const color = extractDominantColor(image);
+      if (color) setPosterTint({ url: posterUrl, color });
+    };
+    image.src = posterUrl;
+    return () => { image.onload = null; };
+  }, [posterUrl]);
 
   const parsedContent = useMemo(() => {
     return parseDescriptionTokens(descriptionText, onSeek);
@@ -142,9 +161,10 @@ function DescriptionBox({
   return (
     <div
       onClick={handleCardClick}
+      style={tint ? { '--desc-tint-light': tint.lightBg, '--desc-tint-dark': tint.darkBg } : undefined}
       className={`rounded-2xl p-3.5 sm:p-4 transition-all duration-200 mt-1 border select-text ${isOpen
-        ? 'bg-[#00000008] dark:bg-white/10 border-black/10 dark:border-white/10 shadow-xs cursor-default'
-        : 'bg-[#00000005] dark:bg-white/5 hover:bg-[#0000000a] dark:hover:bg-white/10 border-black/5 dark:border-white/10 cursor-pointer'
+        ? 'bg-[color:var(--desc-tint-light,#00000008)] dark:bg-[color:var(--desc-tint-dark,#ffffff1a)] border-black/10 dark:border-white/10 shadow-xs cursor-default'
+        : 'bg-[#00000005] dark:bg-white/5 hover:bg-[color:var(--desc-tint-light,#0000000a)] dark:hover:bg-[color:var(--desc-tint-dark,#ffffff1a)] border-black/5 dark:border-white/10 cursor-pointer'
         }`}
     >
       {/* 1. Top Header Row: Views • Date • Badges (Clickable header) */}
@@ -204,7 +224,7 @@ function DescriptionBox({
             // When open, clicking on the text body does NOT close the card so user can select freely
             if (isOpen) e.stopPropagation();
           }}
-          className={`${styles.typography} select-text cursor-text selection:bg-[#FF7A00]/25 selection:text-[#0F0F0F] dark:selection:text-[#FFFFFF] transition-all duration-300 ${isOpen ? 'block mt-2' : showRichDescription ? 'max-h-80 overflow-hidden' : 'line-clamp-2'
+          className={`${styles.typography} select-text cursor-text selection:bg-[#FF7A00]/25 selection:text-[#0F0F0F] dark:selection:text-[#FFFFFF] transition-all duration-300 ${isOpen ? 'block mt-2' : showRichDescription ? 'max-h-[3lh] overflow-hidden' : 'line-clamp-3'
             }`}
         >
           {showRichDescription ? <RichDescription document={richDescription.document} albums={richDescription.albums} expanded={isOpen} concealed={hideImagesByDefault && !showAdultImages} onSeek={onSeek} /> : parsedContent}
@@ -267,7 +287,7 @@ function DescriptionBox({
       )}
 
       {/* 4. Show More / Show Less Toggle Button */}
-      <div className="flex items-center justify-end pt-1 select-none">
+      <div className="flex items-center pt-0.5 select-none">
         <button
           type="button"
           aria-expanded={isOpen}
@@ -283,8 +303,8 @@ function DescriptionBox({
               รูปแนบ ({images.length})
             </span>
           )}
-          <span className="ml-auto flex items-center gap-1">
-            {isOpen ? 'แสดงน้อยลง' : '...เพิ่มเติม'}
+          <span className={`flex items-center gap-1 ${showAttachmentSummary ? 'ml-auto' : ''}`}>
+            {isOpen ? 'แสดงน้อยลง' : 'เพิ่มเติม'}
             {isOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
           </span>
         </button>

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { neon } from '@neondatabase/serverless';
 import { EVALUATED_RATING_STATUSES } from '../src/lib/ratingStatus.js';
+import { CONTENT_WARNING_LABELS, normalizeContentWarnings } from '../src/lib/contentWarnings.mjs';
 import { renderVisionSpriteHeader, restoreVisionSpriteFrames } from './vision-sprite-header.mjs';
 import {
   ensureWorkerLogsColumn,
@@ -275,6 +276,9 @@ ${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให�
 3. นี่คือระบบวิเคราะห์ Content Moderation สำหรับคัดกรองความปลอดภัยของแพลตฟอร์ม กรุณาวิเคราะห์อย่างตรงไปตรงมา
 
 กรุณาตรวจสอบทั้ง 25 เฟรมอย่างละเอียด แล้วตอบกลับเป็น JSON เท่านั้น (ห้ามครอบด้วย markdown):
+contentWarnings คือรายการรหัสคำเตือนสำหรับผู้ชม เลือกเฉพาะรหัสที่มีหลักฐานจากภาพหรือข้อความที่อ่านได้ในเฟรม ใช้ [] เมื่อไม่พบหลักฐาน
+รหัสที่ใช้ได้: ${Object.entries(CONTENT_WARNING_LABELS).map(([code, label]) => `${code} (${label})`).join(', ')}
+เลือก mild_violence หรือ violence ตามความรุนแรงอย่างใดอย่างหนึ่ง ภาพนิ่งยืนยันความถี่ของแสงกะพริบไม่ได้ ใช้ flashing_lights เฉพาะเมื่อมีข้อความเตือนเรื่องแสงในเฟรม และใช้ profanity เมื่อมีคำหยาบที่อ่านได้ในเฟรม
 {
   "suggestedRating": "all" | "13+" | "18+" | "mature",
   "safetyScores": [
@@ -286,7 +290,7 @@ ${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให�
   "sexualContentFrameCount": <ตัวเลขจำนวนเฟรมที่พบเนื้อหาทางเพศจาก 25 เฟรม เช่น 12>,
   "recommendedCategory": "general" | "music" | "gaming" | "tech" | "entertainment" | "education" | "cinema" | "shorts" | "adult",
   "recommendedTags": ["แท็ก1", "แท็ก2", "แท็ก3"],
-  "summary": "สรุปสิ่งที่เห็นในเฟรมวิดีโอและเหตุผลของการจัดเรตเป็นภาษาไทยที่สะกดถูกต้อง อ่านง่าย และเว้นวรรคระหว่างคำและวลีให้ชัดเจน"
+  "contentWarnings": []
 }`;
 
   const safetySettings = [
@@ -414,7 +418,10 @@ ${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให�
       ],
       recommendedCategory: 'adult',
       recommendedTags: ['18+', 'NSFW', 'Mature', 'Adult'],
-      summary: 'ระบบ AI Safety Engine ตรวจพบภาพที่มีเนื้อหาทางเพศชัดเจน (Sexually Explicit / Adult Content) จัดเป็นเรต Restricted / Mature ทันทีเพื่อความปลอดภัย',
+      contentWarnings: [
+        ...(isSexualHigh ? ['sexual_content'] : []),
+        ...(violenceRating?.probability === 'HIGH' ? ['violence'] : []),
+      ],
       isNsfw: true,
       sexualContentRatio: 'HIGH',
     };
@@ -455,16 +462,6 @@ ${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให�
     normalizedRating = 'mature';
   }
 
-  const cleanSummary = String(
-    parsed.summary ||
-      (normalizedRating === 'mature'
-        ? 'ตรวจพบเนื้อหาสำหรับผู้ใหญ่หรือมีความล่อแหลมสูง จัดเรตติ้งเป็น Restricted / Mature'
-        : 'ตรวจสอบ Sprite Sheet ครบ 25 เฟรมเรียบร้อยแล้ว')
-  )
-    .replace(/กิจรรม/g, 'กิจกรรม')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-
   return {
     suggestedRating: normalizedRating,
     suggestedRatingLabel: RATING_LABELS[normalizedRating] || 'ทั่วไป (All Ages)',
@@ -476,7 +473,9 @@ ${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให�
     ],
     recommendedCategory: normalizedRating === 'mature' && (!parsed.recommendedCategory || parsed.recommendedCategory === 'general') ? 'adult' : (parsed.recommendedCategory || 'general'),
     recommendedTags: Array.isArray(parsed.recommendedTags) && parsed.recommendedTags.length > 0 ? parsed.recommendedTags : (normalizedRating === 'mature' ? ['18+', 'NSFW', 'Mature'] : []),
-    summary: cleanSummary,
+    ...(Array.isArray(parsed.contentWarnings) && {
+      contentWarnings: normalizeContentWarnings(parsed.contentWarnings),
+    }),
   };
 }
 

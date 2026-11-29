@@ -170,6 +170,26 @@ test('parseMasterStreamCapabilities provides live fallback for Dolby Vision, HLG
   assert.equal(fallback.badges[1].label, 'HLG');
 });
 
+test('structured warnings take precedence over legacy text and expose only recognized labels', () => {
+  const vision = {
+    contentWarnings: ['mild_violence', 'flashing_lights', 'mild_violence', 'constructor'],
+    summary: 'มีการสูบบุหรี่',
+  };
+  const advisory = extractContentAdvisory({
+    content_rating: '13+',
+    vision_analysis: JSON.stringify(vision),
+  });
+  assert.equal(advisory.ratingBadge.label, '13+');
+  assert.equal(advisory.hasFlashingWarning, true);
+  assert.deepEqual(advisory.descriptors, [
+    'ฉากต่อสู้หรือความรุนแรงเล็กน้อย',
+    'แสงกะพริบอาจส่งผลต่อผู้ชมที่ไวต่อแสง',
+  ]);
+  assert.equal(extractContentAdvisory({
+    vision_analysis: { ...vision, contentWarnings: [] },
+  }).shouldShowExpanded, false);
+});
+
 test('extractContentAdvisory maps age rating, AI safety scores, and flashing-lights warning accurately', () => {
   const advisory18 = extractContentAdvisory({
     content_rating: '18+',
