@@ -1,4 +1,4 @@
-name: "Transcode HLS Multi-bitrate (Parallel Lanes + Sharded 4K Dedicated)"
+name: "Transcode HLS Multi-bitrate (Parallel Lanes + Sharded 2K/4K Dedicated)"
 
 on:
   workflow_dispatch:
@@ -22,7 +22,7 @@ on:
         type: string
         default: ''
       only_lane:
-        description: 'Optional: run only one lane (e.g. "uhd" to run Sharded 4K only and merge into existing qualities)'
+        description: 'Optional: run specific lane(s) only, e.g. "uhd", "qhd", or "qhd,uhd" (2k,4k) and merge into existing qualities'
         required: false
         type: string
         default: ''
@@ -35,7 +35,7 @@ concurrency:
 jobs:
   lane-fast-sd:
     name: "Lane 1/5 (Fast 144p + Storyboard + 360p/480p + Hi-Res) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || inputs.only_lane == 'fast_sd' }}
+    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'fast_sd') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
@@ -85,7 +85,7 @@ jobs:
 
   lane-hd:
     name: "Lane 2/5 (720p HD) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || inputs.only_lane == 'hd' }}
+    if: ${{ inputs.only_lane == '' || inputs.only_lane == 'hd' || contains(format(',{0},', inputs.only_lane), ',hd,') || contains(format(',{0},', inputs.only_lane), ' hd,') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
@@ -135,7 +135,7 @@ jobs:
 
   lane-fhd:
     name: "Lane 3/5 (1080p Full HD) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || inputs.only_lane == 'fhd' }}
+    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'fhd') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
@@ -183,11 +183,68 @@ jobs:
         run: |
           node scripts/transcode-worker.js
 
+  plan-qhd:
+    name: "Plan 2K Shards #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
+    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'qhd') || contains(inputs.only_lane, '2k') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      needs_qhd: ${{ steps.plan.outputs.needs_qhd }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      is_hdr: ${{ steps.plan.outputs.is_hdr }}
+
+    steps:
+      - name: Checkout Worker Script
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify ffprobe
+        run: |
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -y && sudo apt-get install -y ffmpeg
+          fi
+          ffprobe -version | head -n 1
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Minimal Worker Dependency (@neondatabase/serverless)
+        run: |
+          npm install --no-save --no-audit --no-fund @neondatabase/serverless
+
+      - name: Plan Parallel 2K Shards
+        id: plan
+        env:
+          NODE_OPTIONS: "--max-old-space-size=2048"
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ONEDRIVE_USER_ID: ${{ secrets.ONEDRIVE_USER_ID }}
+          VIDEO_ID: ${{ inputs.video_id }}
+          VERSION_ID: ${{ inputs.version_id }}
+          RAW_FILE_NAME: ${{ inputs.raw_file_name }}
+          VIDEO_TITLE: ${{ inputs.title }}
+          TRANSCODE_LANE: "plan_qhd"
+          ONLY_LANE: ${{ inputs.only_lane }}
+          TRANSCODE_RUN_ID: "${{ github.run_id }}"
+        run: |
+          node scripts/transcode-worker.js
+
   lane-qhd:
-    name: "Lane 4/5 (1440p 2K Dedicated) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || inputs.only_lane == 'qhd' }}
+    name: "Lane 4/5 (1440p 2K Shard ${{ matrix.shard.label }}) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
+    needs: [plan-qhd]
+    if: ${{ needs.plan-qhd.outputs.needs_qhd == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan-qhd.outputs.shard_matrix || '[{"index":0,"count":1,"label":"skip","startSec":0,"endSecStr":""}]') }}
 
     steps:
       - name: Checkout Worker Script
@@ -215,7 +272,7 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund @neondatabase/serverless
 
-      - name: Run HLS Lane 4 (1440p 2K Dedicated)
+      - name: Run HLS Lane 4 (1440p 2K Shard ${{ matrix.shard.label }})
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -230,12 +287,57 @@ jobs:
           TRANSCODE_LANE: "qhd"
           ONLY_LANE: ${{ inputs.only_lane }}
           TRANSCODE_RUN_ID: "${{ github.run_id }}"
+          SHARD_INDEX: "${{ matrix.shard.index }}"
+          SHARD_COUNT: "${{ matrix.shard.count }}"
+          SHARD_START: "${{ matrix.shard.startSec }}"
+          SHARD_END: "${{ matrix.shard.endSecStr }}"
+        run: |
+          node scripts/transcode-worker.js
+
+  merge-qhd:
+    name: "Merge 2K Shards (${{ needs.plan-qhd.outputs.shard_count }}x) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
+    needs: [plan-qhd, lane-qhd]
+    if: ${{ needs.plan-qhd.outputs.needs_qhd == 'true' && needs.plan-qhd.outputs.shard_count != '1' && needs.lane-qhd.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout Worker Script
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Minimal Worker Dependency (@neondatabase/serverless)
+        run: |
+          npm install --no-save --no-audit --no-fund @neondatabase/serverless
+
+      - name: Merge 2K Shard Playlists & Publish Master
+        env:
+          NODE_OPTIONS: "--max-old-space-size=2048"
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ONEDRIVE_USER_ID: ${{ secrets.ONEDRIVE_USER_ID }}
+          VIDEO_ID: ${{ inputs.video_id }}
+          VERSION_ID: ${{ inputs.version_id }}
+          RAW_FILE_NAME: ${{ inputs.raw_file_name }}
+          VIDEO_TITLE: ${{ inputs.title }}
+          TRANSCODE_LANE: "merge_qhd"
+          ONLY_LANE: ${{ inputs.only_lane }}
+          TRANSCODE_RUN_ID: "${{ github.run_id }}"
+          SHARD_COUNT: "${{ needs.plan-qhd.outputs.shard_count }}"
         run: |
           node scripts/transcode-worker.js
 
   plan-uhd:
     name: "Plan 4K Shards #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || inputs.only_lane == 'uhd' }}
+    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'uhd') || contains(inputs.only_lane, '4k') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -387,7 +489,7 @@ jobs:
 
   finalize:
     name: "Finalize HLS & Cleanup #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    needs: [lane-fast-sd, lane-hd, lane-fhd, lane-qhd, plan-uhd, lane-uhd, merge-uhd]
+    needs: [lane-fast-sd, lane-hd, lane-fhd, plan-qhd, lane-qhd, merge-qhd, plan-uhd, lane-uhd, merge-uhd]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -425,7 +527,9 @@ jobs:
           LANE_FAST_SD_RESULT: ${{ needs.lane-fast-sd.result }}
           LANE_HD_RESULT: ${{ needs.lane-hd.result }}
           LANE_FHD_RESULT: ${{ needs.lane-fhd.result }}
+          LANE_PLAN_QHD_RESULT: ${{ needs.plan-qhd.result }}
           LANE_QHD_RESULT: ${{ needs.lane-qhd.result }}
+          LANE_MERGE_QHD_RESULT: ${{ needs.merge-qhd.result }}
           LANE_PLAN_UHD_RESULT: ${{ needs.plan-uhd.result }}
           LANE_UHD_RESULT: ${{ needs.lane-uhd.result }}
           LANE_MERGE_UHD_RESULT: ${{ needs.merge-uhd.result }}

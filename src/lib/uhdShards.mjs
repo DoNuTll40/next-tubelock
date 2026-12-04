@@ -1,37 +1,95 @@
 /**
- * Sharded Parallel 4K (2160p) HLS Planner & Seamless Playlist Merger
+ * Sharded Parallel High-Resolution (1440p 2K QHD & 2160p 4K UHD) HLS Planner & Seamless Playlist Merger
  *
- * Splits long 4K videos across multiple parallel GitHub Actions runners along exact
- * 4-second HLS segment boundaries so full high-sharpness encoding (`-preset fast` SDR
- * and `libx265` True HDR10) always finishes well within the 6-hour runner timeout.
+ * Splits long 2K/4K videos (including 60fps sources) across multiple parallel GitHub Actions
+ * runners along exact 4-second HLS segment boundaries so full high-sharpness encoding
+ * (`-preset fast` SDR and `libx265` True HDR10) always finishes well within the 6-hour runner timeout.
  */
 
 export const DEFAULT_HLS_SEGMENT_SEC = 4;
+export const DEFAULT_MAX_QHD_SHARDS = 6;
 export const DEFAULT_MAX_UHD_SHARDS = 8;
 
+const LANE_SHARD_PROFILES = {
+  qhd: {
+    defaultMaxShards: DEFAULT_MAX_QHD_SHARDS,
+    sdr: { singleThresholdSec: 50 * 60, targetPerShardSec: 35 * 60 },
+    sdrHighFps: { singleThresholdSec: 38 * 60, targetPerShardSec: 28 * 60 },
+    hdr: { singleThresholdSec: 25 * 60, targetPerShardSec: 18 * 60 },
+    hdrHighFps: { singleThresholdSec: 20 * 60, targetPerShardSec: 15 * 60 },
+  },
+  uhd: {
+    defaultMaxShards: DEFAULT_MAX_UHD_SHARDS,
+    sdr: { singleThresholdSec: 35 * 60, targetPerShardSec: 25 * 60 },
+    sdrHighFps: { singleThresholdSec: 25 * 60, targetPerShardSec: 18 * 60 },
+    hdr: { singleThresholdSec: 18 * 60, targetPerShardSec: 14 * 60 },
+    hdrHighFps: { singleThresholdSec: 14 * 60, targetPerShardSec: 11 * 60 },
+  },
+};
+
+const ONLY_LANE_ALIASES = {
+  fast_sd: 'fast_sd',
+  sd: 'fast_sd',
+  hd: 'hd',
+  '720p': 'hd',
+  fhd: 'fhd',
+  '1080p': 'fhd',
+  qhd: 'qhd',
+  '2k': 'qhd',
+  '1440p': 'qhd',
+  uhd: 'uhd',
+  '4k': 'uhd',
+  '2160p': 'uhd',
+};
+
 /**
- * Computes optimal 4-second-aligned shards for 2160p 4K transcoding.
- * - SDR <= 35 min or HDR <= 18 min -> 1 shard (no sharding overhead).
- * - Longer videos -> ceil(duration / targetPerShard), capped at maxShards (default 8).
- *   Target: ~25 min/shard for SDR (~2.2h at 0.17x), ~14 min/shard for Dual-Range HDR (~2.4h).
+ * Parses comma/plus/space-separated `only_lane` strings (e.g. "uhd", "qhd,uhd", "2k, 4k")
+ * into canonical lane names. Empty input returns an empty array (meaning all lanes).
  */
-export function computeUhdShardPlan({
+export function parseOnlyLanes(rawInput) {
+  const cleaned = String(rawInput || '').trim().toLowerCase();
+  if (!cleaned) return [];
+  const tokens = cleaned.split(/[,+\s]+/).map((t) => t.trim()).filter(Boolean);
+  const resolved = [];
+  for (const token of tokens) {
+    const canonical = ONLY_LANE_ALIASES[token];
+    if (canonical && !resolved.includes(canonical)) {
+      resolved.push(canonical);
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Computes optimal 4-second-aligned shards for 1440p 2K (`qhd`) or 2160p 4K (`uhd`) transcoding.
+ * Adjusts shard targets automatically for Dual-Range HDR and high-framerate (>= 48 fps) sources.
+ */
+export function computeLaneShardPlan({
+  lane = 'uhd',
   durationSec,
   isHdr = false,
-  maxShards = DEFAULT_MAX_UHD_SHARDS,
+  fps = 30,
+  maxShards,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
 } = {}) {
+  const normalizedLane = String(lane || 'uhd').trim().toLowerCase() === 'qhd' ? 'qhd' : 'uhd';
+  const profile = LANE_SHARD_PROFILES[normalizedLane];
   const duration = Math.max(0, Number(durationSec) || 0);
   const segDur = Math.max(1, Math.round(Number(segmentDurationSec) || DEFAULT_HLS_SEGMENT_SEC));
-  const cap = Math.max(1, Math.min(12, Math.floor(Number(maxShards) || DEFAULT_MAX_UHD_SHARDS)));
+  const cap = Math.max(1, Math.min(12, Math.floor(Number(maxShards) || profile.defaultMaxShards)));
+  const isHighFps = Number(fps) >= 48;
 
-  const singleThresholdSec = isHdr ? 18 * 60 : 35 * 60;
-  const targetPerShardSec = isHdr ? 14 * 60 : 25 * 60;
+  const timing = isHdr
+    ? (isHighFps ? profile.hdrHighFps : profile.hdr)
+    : (isHighFps ? profile.sdrHighFps : profile.sdr);
+  const { singleThresholdSec, targetPerShardSec } = timing;
 
   if (duration <= 0 || duration <= singleThresholdSec || cap === 1) {
     return {
+      lane: normalizedLane,
       shardCount: 1,
       isSharded: false,
+      isHighFps,
       shards: [
         {
           index: 0,
@@ -74,10 +132,26 @@ export function computeUhdShardPlan({
   });
 
   return {
+    lane: normalizedLane,
     shardCount: actualCount,
     isSharded: actualCount > 1,
+    isHighFps,
     shards,
   };
+}
+
+/**
+ * Computes optimal 4-second-aligned shards for 2160p 4K transcoding.
+ */
+export function computeUhdShardPlan(options = {}) {
+  return computeLaneShardPlan({ ...options, lane: 'uhd' });
+}
+
+/**
+ * Computes optimal 4-second-aligned shards for 1440p 2K QHD transcoding.
+ */
+export function computeQhdShardPlan(options = {}) {
+  return computeLaneShardPlan({ ...options, lane: 'qhd' });
 }
 
 export function getShardSegmentPrefix(qualityName, shardIndex) {

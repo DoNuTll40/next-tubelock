@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  computeQhdShardPlan,
   computeUhdShardPlan,
   getShardInitFileName,
   getShardManifestFileName,
   getShardSegmentPrefix,
   mergeHlsShardManifests,
   parseHlsShardManifest,
+  parseOnlyLanes,
 } from '../src/lib/uhdShards.mjs';
 
 test('computeUhdShardPlan keeps short 4K clips single-runner and shards long videos on 4s boundaries', () => {
@@ -40,6 +42,40 @@ test('computeUhdShardPlan keeps short 4K clips single-runner and shards long vid
   // 4-hour 4K movie caps cleanly at maxShards (default 8)
   const epic = computeUhdShardPlan({ durationSec: 4 * 3600, isHdr: false });
   assert.equal(epic.shardCount, 8);
+});
+
+test('computeQhdShardPlan & 60fps awareness shard long 2K/4K 60fps videos (like #927) safely under 6h', () => {
+  // Short 45m 30fps 2K stays 1 runner
+  const short2k = computeQhdShardPlan({ durationSec: 45 * 60, isHdr: false, fps: 30 });
+  assert.equal(short2k.shardCount, 1);
+  assert.equal(short2k.isSharded, false);
+
+  // 92m 30fps 2K (like #924) -> 3 parallel shards (~31m each)
+  const qhd92 = computeQhdShardPlan({ durationSec: 5541, isHdr: false, fps: 30 });
+  assert.equal(qhd92.shardCount, 3);
+  assert.equal(qhd92.isSharded, true);
+
+  // 102m 30s 60fps (like #927: 6150s 4K60fps) -> 4 parallel shards for 2K (~25.6m each) & 6 parallel shards for 4K (~17m each)
+  const qhd60 = computeQhdShardPlan({ durationSec: 6150, isHdr: false, fps: 60 });
+  assert.equal(qhd60.lane, 'qhd');
+  assert.equal(qhd60.isHighFps, true);
+  assert.equal(qhd60.shardCount, 4);
+  for (let i = 1; i < qhd60.shards.length; i++) {
+    assert.equal(qhd60.shards[i].startSec % 4, 0);
+    assert.equal(qhd60.shards[i].startSec, qhd60.shards[i - 1].endSec);
+  }
+
+  const uhd60 = computeUhdShardPlan({ durationSec: 6150, isHdr: false, fps: 60 });
+  assert.equal(uhd60.lane, 'uhd');
+  assert.equal(uhd60.isHighFps, true);
+  assert.equal(uhd60.shardCount, 6);
+
+  // Multi-lane `only_lane` parsing supports aliases & combined 2K+4K recovery
+  assert.deepEqual(parseOnlyLanes(''), []);
+  assert.deepEqual(parseOnlyLanes('uhd'), ['uhd']);
+  assert.deepEqual(parseOnlyLanes('qhd,uhd'), ['qhd', 'uhd']);
+  assert.deepEqual(parseOnlyLanes('2k, 4k'), ['qhd', 'uhd']);
+  assert.deepEqual(parseOnlyLanes('1440p+2160p'), ['qhd', 'uhd']);
 });
 
 test('shard helper names use .json for intermediate manifests to keep *.m3u8 scanners clean', () => {

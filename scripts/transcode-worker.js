@@ -20,7 +20,7 @@ import { neon } from '@neondatabase/serverless';
 import { getRenditionDimensions, getSourceResolutionLabel, supportsRendition } from '../src/lib/transcodeResolution.mjs';
 import { computePreviewDimensions, computePreviewReelPlan, PREVIEW_FILE_NAME, PREVIEW_FPS } from '../src/lib/previewReel.mjs';
 import {
-    computeUhdShardPlan,
+    computeLaneShardPlan,
     getShardInitFileName,
     getShardManifestFileName,
     getShardSegmentPrefix,
@@ -43,10 +43,32 @@ const RAW_FILE_NAME = process.env.RAW_FILE_NAME || process.argv[3];
 const VIDEO_TITLE = process.env.VIDEO_TITLE || process.argv[4] || 'Untitled Video';
 const VERSION_ID = (process.env.VERSION_ID || '').trim();
 
-const VALID_LANES = new Set(['all', 'fast_sd', 'hd', 'fhd', 'qhd', 'uhd', 'plan_uhd', 'merge_uhd', 'finalize']);
+const VALID_LANES = new Set([
+    'all',
+    'fast_sd',
+    'hd',
+    'fhd',
+    'qhd',
+    'uhd',
+    'plan_qhd',
+    'merge_qhd',
+    'plan_uhd',
+    'merge_uhd',
+    'finalize',
+]);
 const RAW_LANE = (process.env.TRANSCODE_LANE || 'all').trim().toLowerCase();
 const TRANSCODE_LANE = VALID_LANES.has(RAW_LANE) ? RAW_LANE : 'all';
-const IS_PARALLEL_LANE = ['fast_sd', 'hd', 'fhd', 'qhd', 'uhd', 'plan_uhd', 'merge_uhd'].includes(TRANSCODE_LANE);
+const IS_PARALLEL_LANE = [
+    'fast_sd',
+    'hd',
+    'fhd',
+    'qhd',
+    'uhd',
+    'plan_qhd',
+    'merge_qhd',
+    'plan_uhd',
+    'merge_uhd',
+].includes(TRANSCODE_LANE);
 const TRANSCODE_RUN_ID = (
     process.env.TRANSCODE_RUN_ID ||
     process.env.GITHUB_RUN_ID ||
@@ -57,45 +79,53 @@ const MERGE_EXISTING_QUALITIES =
     String(process.env.MERGE_EXISTING_QUALITIES || '').trim().toLowerCase() === 'true' ||
     Boolean(ONLY_LANE);
 
-// Optional 4K sharding coordinates (populated by GitHub Actions matrix from `plan_uhd`)
-const UHD_SHARD_INDEX =
-    process.env.UHD_SHARD_INDEX !== undefined && process.env.UHD_SHARD_INDEX !== ''
-        ? Math.max(0, Number(process.env.UHD_SHARD_INDEX) || 0)
+// Optional 2K/4K sharding coordinates (populated by GitHub Actions matrix from `plan_qhd` / `plan_uhd`)
+const RAW_SHARD_INDEX = process.env.SHARD_INDEX ?? process.env.UHD_SHARD_INDEX;
+const RAW_SHARD_COUNT = process.env.SHARD_COUNT ?? process.env.UHD_SHARD_COUNT;
+const RAW_SHARD_START = process.env.SHARD_START ?? process.env.UHD_SHARD_START;
+const RAW_SHARD_END = process.env.SHARD_END ?? process.env.UHD_SHARD_END;
+const SHARD_INDEX =
+    RAW_SHARD_INDEX !== undefined && RAW_SHARD_INDEX !== ''
+        ? Math.max(0, Number(RAW_SHARD_INDEX) || 0)
         : 0;
-const UHD_SHARD_COUNT =
-    process.env.UHD_SHARD_COUNT !== undefined && process.env.UHD_SHARD_COUNT !== ''
-        ? Math.max(1, Number(process.env.UHD_SHARD_COUNT) || 1)
+const SHARD_COUNT =
+    RAW_SHARD_COUNT !== undefined && RAW_SHARD_COUNT !== ''
+        ? Math.max(1, Number(RAW_SHARD_COUNT) || 1)
         : 1;
-const UHD_SHARD_START =
-    process.env.UHD_SHARD_START !== undefined && process.env.UHD_SHARD_START !== ''
-        ? Math.max(0, Number(process.env.UHD_SHARD_START) || 0)
+const SHARD_START =
+    RAW_SHARD_START !== undefined && RAW_SHARD_START !== ''
+        ? Math.max(0, Number(RAW_SHARD_START) || 0)
         : 0;
-const UHD_SHARD_END =
-    process.env.UHD_SHARD_END !== undefined && process.env.UHD_SHARD_END !== ''
-        ? Number(process.env.UHD_SHARD_END)
+const SHARD_END =
+    RAW_SHARD_END !== undefined && RAW_SHARD_END !== ''
+        ? Number(RAW_SHARD_END)
         : null;
-const ACTIVE_UHD_SHARD =
-    TRANSCODE_LANE === 'uhd' && UHD_SHARD_COUNT > 1
+const ACTIVE_SHARD =
+    (TRANSCODE_LANE === 'qhd' || TRANSCODE_LANE === 'uhd') && SHARD_COUNT > 1
         ? {
-            index: UHD_SHARD_INDEX,
-            count: UHD_SHARD_COUNT,
-            label: `${UHD_SHARD_INDEX + 1}/${UHD_SHARD_COUNT}`,
-            startSec: UHD_SHARD_START,
-            endSec: Number.isFinite(UHD_SHARD_END) && UHD_SHARD_END > UHD_SHARD_START ? UHD_SHARD_END : null,
+            index: SHARD_INDEX,
+            count: SHARD_COUNT,
+            label: `${SHARD_INDEX + 1}/${SHARD_COUNT}`,
+            startSec: SHARD_START,
+            endSec: Number.isFinite(SHARD_END) && SHARD_END > SHARD_START ? SHARD_END : null,
         }
         : null;
 
-// โหมดขนานหลายเครื่องจำกัดต่อเครื่อง (2 เมื่อแบ่ง 4K shard, 3 สำหรับ lane ปกติ) ป้องกัน Microsoft Graph 429 Throttle
-const UPLOAD_CONCURRENCY = ACTIVE_UHD_SHARD ? 2 : IS_PARALLEL_LANE ? 3 : 8;
+// โหมดขนานหลายเครื่องจำกัดต่อเครื่อง (2 เมื่อแบ่ง 2K/4K shard, 3 สำหรับ lane ปกติ) ป้องกัน Microsoft Graph 429 Throttle
+const UPLOAD_CONCURRENCY = ACTIVE_SHARD ? 2 : IS_PARALLEL_LANE ? 3 : 8;
 
 const LANE_DISPLAY_LABELS = {
     fast_sd: 'HLS Lane 1 (SD + Hi-Res)',
     hd: 'HLS Lane 2 (720p HD)',
     fhd: 'HLS Lane 3 (1080p FHD)',
-    qhd: 'HLS Lane 4 (1440p 2K)',
-    uhd: ACTIVE_UHD_SHARD
-        ? `HLS Lane 5 (4K Shard ${ACTIVE_UHD_SHARD.label})`
+    qhd: ACTIVE_SHARD && TRANSCODE_LANE === 'qhd'
+        ? `HLS Lane 4 (2K Shard ${ACTIVE_SHARD.label})`
+        : 'HLS Lane 4 (1440p 2K)',
+    uhd: ACTIVE_SHARD && TRANSCODE_LANE === 'uhd'
+        ? `HLS Lane 5 (4K Shard ${ACTIVE_SHARD.label})`
         : 'HLS Lane 5 (2160p 4K)',
+    plan_qhd: 'HLS 2K Planner',
+    merge_qhd: 'HLS 2K Merger',
     plan_uhd: 'HLS 4K Planner',
     merge_uhd: 'HLS 4K Merger',
     finalize: 'HLS Finalize',
@@ -110,7 +140,7 @@ const AZURE_CLIENT_SECRET = (process.env.AZURE_CLIENT_SECRET || '').replace(/['"
 let ONEDRIVE_USER_ID = (process.env.ONEDRIVE_USER_ID || '').replace(/['"]/g, '').trim();
 ONEDRIVE_USER_ID = ONEDRIVE_USER_ID.replace('@donuttll40.', '@donutll40.');
 
-if (!VIDEO_ID || (!RAW_FILE_NAME && !['finalize', 'merge_uhd'].includes(TRANSCODE_LANE))) {
+if (!VIDEO_ID || (!RAW_FILE_NAME && !['finalize', 'merge_qhd', 'merge_uhd'].includes(TRANSCODE_LANE))) {
     console.error('❌ Missing required parameters: VIDEO_ID and RAW_FILE_NAME must be provided.');
     process.exit(1);
 }
@@ -2905,6 +2935,7 @@ async function runLaneQhd({
         return;
     }
 
+    const shard = typeof ACTIVE_SHARD !== 'undefined' && TRANSCODE_LANE === 'qhd' ? ACTIVE_SHARD : null;
     await runDualRangeLanePass({
         lane: 'qhd',
         passLabel: 'Pass 6: 1440p 2K',
@@ -2923,6 +2954,7 @@ async function runLaneQhd({
         masterPlaylistPath,
         meta,
         stagePrefix: '⚡ กำลังหั่น 2K Quad HD (1440p)',
+        shard,
     });
 }
 
@@ -2951,7 +2983,7 @@ async function runLaneUhd({
         return;
     }
 
-    const shard = typeof ACTIVE_UHD_SHARD !== 'undefined' ? ACTIVE_UHD_SHARD : null;
+    const shard = typeof ACTIVE_SHARD !== 'undefined' && TRANSCODE_LANE === 'uhd' ? ACTIVE_SHARD : null;
     await runDualRangeLanePass({
         lane: 'uhd',
         passLabel: 'Pass 7: 2160p 4K',
@@ -2991,6 +3023,7 @@ async function saveProbeMetaToDb(meta) {
             srcWidth: meta.srcWidth,
             srcHeight: meta.srcHeight,
             duration: meta.duration,
+            fps: Number(meta.fps) || 0,
             isHdr: Boolean(meta.isHdr),
             hdrType: meta.hdrType || null,
             resolutionLabel: meta.resolutionLabel || null,
@@ -3022,12 +3055,17 @@ async function saveProbeMetaToDb(meta) {
 }
 
 /**
- * PLANNER JOB (`plan_uhd`):
- * Lightweight (~5-15s) planner that checks whether the source qualifies for 2160p 4K
- * and emits an optimal 4-second-aligned parallel shard matrix for `lane-uhd` without
- * downloading multi-GB raw files.
+ * PLANNER JOB (`plan_qhd` / `plan_uhd`):
+ * Lightweight (~5-15s) planner that checks whether the source qualifies for 1440p 2K / 2160p 4K
+ * and emits an optimal 4-second-aligned parallel shard matrix without downloading multi-GB raw files.
  */
-async function runPlanUhd({ driveId }) {
+async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
+    const isQhd = targetLane === 'qhd';
+    const tier = isQhd ? LANE_TIERS.qhd : LANE_TIERS.uhd;
+    const shortRes = isQhd ? '2K' : '4K';
+    const laneTitle = isQhd ? 'Lane 4 (1440p 2K)' : 'Lane 5 (2160p 4K)';
+    const outputFlagKey = isQhd ? 'needs_qhd' : 'needs_uhd';
+
     await ensureDbSchemaOnce();
     const token = await getGraphToken();
     const rawSource = await locateRawSourceOnOneDrive(token, driveId, RAW_FILE_NAME);
@@ -3038,6 +3076,7 @@ async function runPlanUhd({ driveId }) {
     let srcWidth = 0;
     let srcHeight = 0;
     let durationSec = 0;
+    let fps = 30;
     let isHdr = false;
     let resolvedVia = '';
 
@@ -3050,6 +3089,7 @@ async function runPlanUhd({ driveId }) {
                 srcWidth = remoteMeta.srcWidth;
                 srcHeight = remoteMeta.srcHeight;
                 durationSec = remoteMeta.duration;
+                fps = Number(remoteMeta.fps) || 30;
                 isHdr = Boolean(remoteMeta.isHdr);
                 resolvedVia = 'remote-ffprobe';
             }
@@ -3058,8 +3098,8 @@ async function runPlanUhd({ driveId }) {
 
     const readDbHints = async () => {
         const rows = versionNum
-            ? await sql`SELECT duration, resolution, codec, ready_qualities, lane_progress FROM video_versions WHERE id = ${versionNum} AND video_id = ${vidNum} LIMIT 1;`
-            : await sql`SELECT duration, resolution, codec, ready_qualities, lane_progress FROM videos WHERE id = ${vidNum} LIMIT 1;`;
+            ? await sql`SELECT duration, resolution, fps, codec, ready_qualities, lane_progress FROM video_versions WHERE id = ${versionNum} AND video_id = ${vidNum} LIMIT 1;`
+            : await sql`SELECT duration, resolution, fps, codec, ready_qualities, lane_progress FROM videos WHERE id = ${vidNum} LIMIT 1;`;
         return rows?.[0] || null;
     };
 
@@ -3074,6 +3114,7 @@ async function runPlanUhd({ driveId }) {
                 srcWidth = Number(pm.srcWidth);
                 srcHeight = Number(pm.srcHeight);
                 durationSec = Number(pm.duration) || Number(row.duration) || 0;
+                fps = Number(pm.fps) || Number(row?.fps) || 30;
                 isHdr = Boolean(pm.isHdr);
                 resolvedVia = 'db-probe-meta';
                 break;
@@ -3082,45 +3123,49 @@ async function runPlanUhd({ driveId }) {
             const dbRes = String(row?.resolution || '').toLowerCase();
             if (dbDur > 0 && dbRes) {
                 const looks4k = /4k|2160/.test(dbRes);
-                srcWidth = looks4k ? 3840 : 1920;
-                srcHeight = looks4k ? 2160 : 1080;
+                const looks2k = /2k|1440/.test(dbRes);
+                srcWidth = looks4k ? 3840 : looks2k ? 2560 : 1920;
+                srcHeight = looks4k ? 2160 : looks2k ? 1440 : 1080;
                 durationSec = dbDur;
+                fps = Number(row?.fps) || 30;
                 const rq = Array.isArray(row?.ready_qualities) ? row.ready_qualities : [];
                 isHdr = rq.some((q) => Boolean(q?.is_hdr));
                 resolvedVia = 'db-metadata';
                 break;
             }
             if (Date.now() + 5000 > deadline) break;
-            console.log('⏳ [plan_uhd] รอ Lane 1 วิเคราะห์สเปกวิดีโอ (Multi-Part) ใน DB...');
+            console.log(`⏳ [plan_${targetLane}] รอ Lane 1 วิเคราะห์สเปกวิดีโอ (Multi-Part) ใน DB...`);
             await new Promise((r) => setTimeout(r, 5000));
         }
     }
 
     // 3. Fallback if dimensions still unavailable (e.g. standalone multi-part run before Lane 1)
     if (!srcWidth || !srcHeight) {
-        srcWidth = 3840;
-        srcHeight = 2160;
+        srcWidth = isQhd ? 2560 : 3840;
+        srcHeight = isQhd ? 1440 : 2160;
         const gb = (rawSource.totalBytes || 0) / (1024 ** 3);
         durationSec = gb >= 8 ? 5400 : gb >= 4 ? 3000 : 1200;
         resolvedVia = 'size-fallback';
     }
 
-    if (!supportsRendition(srcWidth, srcHeight, LANE_TIERS.uhd)) {
+    if (!supportsRendition(srcWidth, srcHeight, tier)) {
         await logger.log(
-            `⏭️ [4K Planner] ข้าม Lane 5 (2160p 4K) เนื่องจากต้นฉบับ ${srcWidth}x${srcHeight} ต่ำกว่า 2160p (${resolvedVia})`
+            `⏭️ [${shortRes} Planner] ข้าม ${laneTitle} เนื่องจากต้นฉบับ ${srcWidth}x${srcHeight} ต่ำกว่า ${tier}p (${resolvedVia})`
         );
-        await updateLaneProgress({ lane: 'uhd', lanePct: 100, status: 'PROCESSING', stageDetail: null });
+        await updateLaneProgress({ lane: targetLane, lanePct: 100, status: 'PROCESSING', stageDetail: null });
         writeGithubOutput({
-            needs_uhd: 'false',
+            [outputFlagKey]: 'false',
+            needs_lane: 'false',
             shard_count: '0',
             // Non-empty placeholder prevents GitHub Actions empty-matrix evaluation error while job `if:` skips execution
             shard_matrix: '[{"index":0,"count":1,"label":"skip","startSec":0,"endSecStr":"","durationSec":0}]',
             is_hdr: String(isHdr),
+            fps: String(Math.round(fps || 30)),
         });
         return;
     }
 
-    const plan = computeUhdShardPlan({ durationSec, isHdr });
+    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps });
     const matrix = plan.shards.map((s) => ({
         index: s.index,
         count: s.count,
@@ -3130,16 +3175,21 @@ async function runPlanUhd({ driveId }) {
         durationSec: s.durationSec,
     }));
 
+    const fpsTag = Math.round(fps || 30) > 0 ? ` ${Math.round(fps)}fps` : '';
     const modeDesc = plan.isSharded
-        ? `แบ่งหั่น 4K ขนาน ${plan.shardCount} เครื่อง (${plan.shards.map((s) => `${formatTime(s.startSec)}–${s.endSec != null ? formatTime(s.endSec) : formatTime(durationSec)}`).join(', ')})`
-        : `ใช้ 4K 1 เครื่องเดียว (คลิปสั้น ${formatTime(durationSec)} นาที)`;
-    await logger.log(`🧩 [4K Planner] ${modeDesc} • ${srcWidth}x${srcHeight}${isHdr ? ' HDR' : ' SDR'} (${resolvedVia})`);
+        ? `แบ่งหั่น ${shortRes} ขนาน ${plan.shardCount} เครื่อง (${plan.shards.map((s) => `${formatTime(s.startSec)}–${s.endSec != null ? formatTime(s.endSec) : formatTime(durationSec)}`).join(', ')})`
+        : `ใช้ ${shortRes} 1 เครื่องเดียว (คลิปสั้น ${formatTime(durationSec)} นาที)`;
+    await logger.log(
+        `🧩 [${shortRes} Planner] ${modeDesc} • ${srcWidth}x${srcHeight}${fpsTag}${isHdr ? ' HDR' : ' SDR'} (${resolvedVia})`
+    );
 
     writeGithubOutput({
-        needs_uhd: 'true',
+        [outputFlagKey]: 'true',
+        needs_lane: 'true',
         shard_count: String(plan.shardCount),
         shard_matrix: JSON.stringify(matrix),
         is_hdr: String(isHdr),
+        fps: String(Math.round(fps || 30)),
     });
 }
 
@@ -3161,15 +3211,21 @@ async function fetchStreamJsonFile(driveId, streamFolderId, fileName) {
 }
 
 /**
- * MERGE JOB (`merge_uhd`):
- * Runs in ~15 seconds after all parallel 4K shards succeed.
- * Stitches `shard_2160p_s0.json ... shard_2160p_s{N-1}.json` (and `2160p_hdr` if HDR) into
- * seamless VOD `2160p.m3u8` / `2160p_hdr.m3u8`, updates `master.m3u8`, and deletes temp shard JSONs.
+ * MERGE JOB (`merge_qhd` / `merge_uhd`):
+ * Runs in ~15 seconds after all parallel 2K/4K shards succeed.
+ * Stitches `shard_{tier}_s0.json ... shard_{tier}_s{N-1}.json` (and `_hdr` if HDR) into
+ * seamless VOD `.m3u8`, updates `master.m3u8`, and deletes temp shard JSONs.
  */
-async function runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, tempDir }) {
+async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane = 'uhd' }) {
+    const isQhd = targetLane === 'qhd';
+    const baseQuality = isQhd ? '1440p' : '2160p';
+    const candidateQualities = isQhd ? ['1440p', '1440p_hdr'] : ['2160p', '2160p_hdr'];
+    const shortRes = isQhd ? '2K' : '4K';
+    const displayRes = isQhd ? '2K QHD' : '4K UHD';
+
     await ensureDbSchemaOnce();
-    if (UHD_SHARD_COUNT <= 1) {
-        await logger.log('ℹ️ [4K Merger] รันแบบ 1 เครื่องเดียว (เผยแพร่ 2160p.m3u8 ไปแล้ว) — ข้ามขั้นตอนรวม Shard');
+    if (SHARD_COUNT <= 1) {
+        await logger.log(`ℹ️ [${shortRes} Merger] รันแบบ 1 เครื่องเดียว (เผยแพร่ ${baseQuality}.m3u8 ไปแล้ว) — ข้ามขั้นตอนรวม Shard`);
         return;
     }
 
@@ -3182,7 +3238,6 @@ async function runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, temp
     const hlsOutputDir = path.join(tempDir, 'hls');
     fs.mkdirSync(hlsOutputDir, { recursive: true });
 
-    const candidateQualities = ['2160p', '2160p_hdr'];
     const qualitiesToRegister = [];
     const tempItemIdsToDelete = [];
     let latestVideoMeta = null;
@@ -3190,19 +3245,19 @@ async function runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, temp
 
     for (const qualityName of candidateQualities) {
         const fetched = await Promise.all(
-            Array.from({ length: UHD_SHARD_COUNT }, (_, idx) =>
+            Array.from({ length: SHARD_COUNT }, (_, idx) =>
                 fetchStreamJsonFile(driveId, streamFolderId, getShardManifestFileName(qualityName, idx))
             )
         );
         const present = fetched.filter(Boolean);
         if (present.length === 0) {
-            if (qualityName === '2160p') {
-                throw new Error(`ไม่พบไฟล์ shard manifest สำหรับ 2160p บน OneDrive (คาดหวัง ${UHD_SHARD_COUNT} ส่วน)`);
+            if (qualityName === baseQuality) {
+                throw new Error(`ไม่พบไฟล์ shard manifest สำหรับ ${baseQuality} บน OneDrive (คาดหวัง ${SHARD_COUNT} ส่วน)`);
             }
             continue;
         }
-        if (present.length !== UHD_SHARD_COUNT) {
-            throw new Error(`Shard ของ ${qualityName} ไม่ครบ: พบ ${present.length}/${UHD_SHARD_COUNT} ส่วน`);
+        if (present.length !== SHARD_COUNT) {
+            throw new Error(`Shard ของ ${qualityName} ไม่ครบ: พบ ${present.length}/${SHARD_COUNT} ส่วน`);
         }
 
         const manifests = present.map((p) => p.data);
@@ -3224,7 +3279,7 @@ async function runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, temp
     }
 
     if (qualitiesToRegister.length === 0) {
-        throw new Error('ไม่สามารถรวมความละเอียด 2160p จาก shards ได้');
+        throw new Error(`ไม่สามารถรวมความละเอียด ${baseQuality} จาก shards ได้`);
     }
 
     const merged = await registerQualitiesAndPublishMaster(
@@ -3247,10 +3302,10 @@ async function runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, temp
 
     const readyNames = merged.map((q) => q.name).join(', ');
     await updateLaneProgress({
-        lane: 'uhd',
+        lane: targetLane,
         lanePct: 100,
         status: 'READY',
-        stageDetail: `⚡ รวม 4K UHD (${UHD_SHARD_COUNT} Shards) สำเร็จ! พร้อมรับชม (${readyNames})`,
+        stageDetail: `⚡ รวม ${displayRes} (${SHARD_COUNT} Shards) สำเร็จ! พร้อมรับชม (${readyNames})`,
         invalidateCache: true,
         extra: {
             onedrive_folder_id: streamFolderId,
@@ -3260,7 +3315,7 @@ async function runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, temp
         },
     });
     await logger.log(
-        `🎉 [4K Merger] รวม ${mergedSummaryParts.join(' + ')} จาก ${UHD_SHARD_COUNT} Shards และอัปเดต master.m3u8 เรียบร้อย (พร้อมแล้ว: ${readyNames})`,
+        `🎉 [${shortRes} Merger] รวม ${mergedSummaryParts.join(' + ')} จาก ${SHARD_COUNT} Shards และอัปเดต master.m3u8 เรียบร้อย (พร้อมแล้ว: ${readyNames})`,
         { level: 'success' }
     );
 }
@@ -3278,7 +3333,9 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
         fast_sd: (process.env.LANE_FAST_SD_RESULT || 'success').trim().toLowerCase(),
         hd: (process.env.LANE_HD_RESULT || 'success').trim().toLowerCase(),
         fhd: (process.env.LANE_FHD_RESULT || 'success').trim().toLowerCase(),
+        plan_qhd: (process.env.LANE_PLAN_QHD_RESULT || 'success').trim().toLowerCase(),
         qhd: (process.env.LANE_QHD_RESULT || 'success').trim().toLowerCase(),
+        merge_qhd: (process.env.LANE_MERGE_QHD_RESULT || 'success').trim().toLowerCase(),
         plan_uhd: (process.env.LANE_PLAN_UHD_RESULT || 'success').trim().toLowerCase(),
         uhd: (process.env.LANE_UHD_RESULT || 'success').trim().toLowerCase(),
         merge_uhd: (process.env.LANE_MERGE_UHD_RESULT || 'success').trim().toLowerCase(),
@@ -3410,8 +3467,8 @@ async function main() {
     const streamFolderName = versionNum ? `stream_vid_${vidNum}_v${versionNum}` : `stream_vid_${vidNum}`;
     const masterPlaylistPath = `/streams/${streamFolderName}/master.m3u8`;
     const laneWorkTag =
-        typeof ACTIVE_UHD_SHARD !== 'undefined' && ACTIVE_UHD_SHARD
-            ? `${TRANSCODE_LANE}_s${ACTIVE_UHD_SHARD.index}`
+        typeof ACTIVE_SHARD !== 'undefined' && ACTIVE_SHARD
+            ? `${TRANSCODE_LANE}_s${ACTIVE_SHARD.index}`
             : TRANSCODE_LANE;
     let tempDir = path.resolve('./temp_transcode', `${streamWorkKey}_${laneWorkTag}`);
 
@@ -3425,13 +3482,22 @@ async function main() {
             await runFinalize({ driveId, streamFolderName, masterPlaylistPath, tempDir });
             return;
         }
+        if (TRANSCODE_LANE === 'plan_qhd') {
+            await runPlanShardedLane({ driveId, targetLane: 'qhd' });
+            return;
+        }
+        if (TRANSCODE_LANE === 'merge_qhd') {
+            fs.mkdirSync(tempDir, { recursive: true });
+            await runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane: 'qhd' });
+            return;
+        }
         if (TRANSCODE_LANE === 'plan_uhd') {
-            await runPlanUhd({ driveId });
+            await runPlanShardedLane({ driveId, targetLane: 'uhd' });
             return;
         }
         if (TRANSCODE_LANE === 'merge_uhd') {
             fs.mkdirSync(tempDir, { recursive: true });
-            await runMergeUhd({ driveId, streamFolderName, masterPlaylistPath, tempDir });
+            await runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane: 'uhd' });
             return;
         }
 
