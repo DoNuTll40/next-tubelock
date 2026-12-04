@@ -575,10 +575,9 @@ export default function StudioSubtitlesTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onRegenerateSubtitles && (
+            {onRegenerateSubtitles && !isAiRunning && !['paused_quota', 'failed', 'cancelled'].includes(subtitleStatus) && (
               <button
                 type="button"
-                disabled={isAiRunning}
                 onClick={() => handleDispatchSubtitleRun('resume')}
                 className="px-3 py-1.5 rounded-xl border bg-[#FF7A00]/10 hover:bg-[#FF7A00]/18 border-[#FF7A00]/30 text-[#FF7A00] text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
