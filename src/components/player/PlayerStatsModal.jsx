@@ -1,17 +1,51 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Activity, Copy, X, AlertTriangle, Zap } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo, useId } from 'react';
+import { createPortal } from 'react-dom';
+import { Activity, AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { getMediaBufferAhead } from '@/lib/hiResAudio.mjs';
 import { getHlsTrackColorInfo, isHdrLevel } from '@/lib/playerQuality.mjs';
 import { encodeVideoSlug } from '@/lib/videoUtils';
+import styles from './PlayerStatsModal.module.css';
+
+const HISTORY_SECONDS = 28;
+const GRAPH_HEIGHT = 16;
+const BAR_STEP = 4;
+
+function SignalHistory({ values, metric, label }) {
+  const peak = Math.max(1, ...values);
+  const firstSlot = HISTORY_SECONDS - values.length;
+
+  return (
+    <svg
+      className={styles.graph}
+      data-history={metric}
+      viewBox={`0 0 ${HISTORY_SECONDS * BAR_STEP} ${GRAPH_HEIGHT}`}
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={`${label} ย้อนหลัง ${HISTORY_SECONDS} วินาที`}
+    >
+      <title>{`${label} · 1 แท่งต่อวินาที`}</title>
+      {values.map((value, index) => {
+        if (value == null) return null;
+        const height = Math.max(1, value / peak * GRAPH_HEIGHT);
+        const slot = firstSlot + index;
+        return <rect key={slot} x={slot * BAR_STEP} y={GRAPH_HEIGHT - height} width={BAR_STEP - 1} height={height} />;
+      })}
+    </svg>
+  );
+}
 
 export default function PlayerStatsModal({
   showStats,
   setShowStats,
   video,
   hlsRef,
+  hlsNetworkActivityRef,
   containerRef,
+  hasTopBar = false,
+  isMobileView = false,
+  displayBelow = false,
   videoRatio = 1.777,
   aspectMode = 'fit',
   isPlaying,
@@ -29,6 +63,7 @@ export default function PlayerStatsModal({
   src = '',
   showToast,
 }) {
+  const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [realtimeFps, setRealtimeFps] = useState('0.0');
   const [stats, setStats] = useState({
@@ -47,10 +82,10 @@ export default function PlayerStatsModal({
     isAtmosTrack: false,
     isHdr: false,
     isHeavyCodec: false,
-    connectionSpeedKbps: 52000,
+    connectionSpeedKbps: null,
     streamBitrateKbps: 4500,
-    networkActivityKB: 0,
-    isNetworkActive: false,
+    networkHistory: [],
+    history: [],
     volumeNormalized: '100% / 100%',
     sCPN: '',
     date: '',
@@ -60,9 +95,24 @@ export default function PlayerStatsModal({
   const rvfcIdRef = useRef(null);
   const frameCountRef = useRef(0);
   const lastFpsTimeRef = useRef(0);
-  const lastChunkBitrateRef = useRef(0);
-  const networkActivityTimeoutRef = useRef(null);
-  const currentNetworkKBRef = useRef(0);
+  const copyTimeoutRef = useRef(null);
+  const scrollBodyRef = useRef(null);
+  const rowsRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
+
+  useEffect(() => {
+    const body = scrollBodyRef.current;
+    const rows = rowsRef.current;
+    if (!isMobileView || !showStats || !body || !rows || typeof ResizeObserver === 'undefined') return;
+
+    const updateScrollable = () => body.toggleAttribute('data-scrollable', body.scrollHeight > body.clientHeight);
+    const observer = new ResizeObserver(updateScrollable);
+    observer.observe(body);
+    observer.observe(rows);
+    updateScrollable();
+    return () => observer.disconnect();
+  }, [isMobileView, showStats, stats.isHeavyCodec]);
 
   // 1. ISOLATED FPS TELEMETRY (Only re-renders PlayerStatsModal, ZERO VideoPlayer re-renders!)
   useEffect(() => {
@@ -104,87 +154,7 @@ export default function PlayerStatsModal({
     };
   }, [showStats, isPlaying, video]);
 
-  // 2. LIVE HLS NETWORK ACTIVITY & REAL-TIME VBR BITRATE LISTENER
-  useEffect(() => {
-    if (!showStats) return;
-    const hls = hlsRef?.current;
-    if (!hls) return;
-
-    let HlsEvents = null;
-    try {
-      // Access HLS events from global or constructor if available
-      HlsEvents = hls.constructor?.Events || {
-        FRAG_LOADING: 'hlsFragLoading',
-        FRAG_LOAD_PROGRESS: 'hlsFragLoadProgress',
-        FRAG_LOADED: 'hlsFragLoaded',
-      };
-    } catch {
-      return;
-    }
-
-    const onFragLoading = () => {
-      setStats((prev) => ({ ...prev, isNetworkActive: true }));
-    };
-
-    const onFragLoadProgress = (event, data) => {
-      if (data?.stats?.loaded) {
-        const kb = Math.round(data.stats.loaded / 1024);
-        currentNetworkKBRef.current = kb;
-        setStats((prev) => ({
-          ...prev,
-          networkActivityKB: kb,
-          isNetworkActive: true,
-        }));
-      }
-    };
-
-    const onFragLoaded = (event, data) => {
-      if (data?.stats?.total) {
-        const kb = Math.round(data.stats.total / 1024);
-        currentNetworkKBRef.current = kb;
-
-        // Calculate actual instantaneous VBR chunk bitrate: (bytes * 8) / (duration * 1000)
-        const durationSec = data.frag?.duration || 2.0;
-        if (durationSec > 0) {
-          const vbrKbps = Math.round((data.stats.total * 8) / (durationSec * 1000));
-          if (vbrKbps > 500) {
-            lastChunkBitrateRef.current = vbrKbps;
-          }
-        }
-
-        setStats((prev) => ({
-          ...prev,
-          networkActivityKB: kb,
-          streamBitrateKbps: lastChunkBitrateRef.current || prev.streamBitrateKbps,
-          isNetworkActive: true,
-        }));
-
-        // After chunk finishes downloading and buffer is idle, smoothly reset activity to 0 KB
-        if (networkActivityTimeoutRef.current) clearTimeout(networkActivityTimeoutRef.current);
-        networkActivityTimeoutRef.current = setTimeout(() => {
-          currentNetworkKBRef.current = 0;
-          setStats((prev) => ({
-            ...prev,
-            networkActivityKB: 0,
-            isNetworkActive: false,
-          }));
-        }, 1800);
-      }
-    };
-
-    if (HlsEvents?.FRAG_LOADING) hls.on(HlsEvents.FRAG_LOADING, onFragLoading);
-    if (HlsEvents?.FRAG_LOAD_PROGRESS) hls.on(HlsEvents.FRAG_LOAD_PROGRESS, onFragLoadProgress);
-    if (HlsEvents?.FRAG_LOADED) hls.on(HlsEvents.FRAG_LOADED, onFragLoaded);
-
-    return () => {
-      if (HlsEvents?.FRAG_LOADING) hls.off(HlsEvents.FRAG_LOADING, onFragLoading);
-      if (HlsEvents?.FRAG_LOAD_PROGRESS) hls.off(HlsEvents.FRAG_LOAD_PROGRESS, onFragLoadProgress);
-      if (HlsEvents?.FRAG_LOADED) hls.off(HlsEvents.FRAG_LOADED, onFragLoaded);
-      if (networkActivityTimeoutRef.current) clearTimeout(networkActivityTimeoutRef.current);
-    };
-  }, [showStats, hlsRef]);
-
-  // 3. ISOLATED TELEMETRY POLLING INTERVAL (1s)
+  // 2. ISOLATED TELEMETRY POLLING INTERVAL (1s)
   useEffect(() => {
     if (!showStats) return;
 
@@ -199,6 +169,9 @@ export default function PlayerStatsModal({
       const c = containerRef?.current;
       const hls = hlsRef?.current;
       if (!v || !c) return;
+
+      const monitor = hlsNetworkActivityRef?.current;
+      const activity = monitor?.hls === hls ? monitor?.collector.read() : null;
 
       const audio = hiResAudioRef?.current;
       const bufferHealth = getMediaBufferAhead(v, v.currentTime);
@@ -235,13 +208,12 @@ export default function PlayerStatsModal({
         bandwidthBps = hls.bandwidthEstimate;
       } else if (typeof navigator !== 'undefined' && navigator.connection?.downlink) {
         bandwidthBps = navigator.connection.downlink * 1000 * 1000;
-      } else {
-        bandwidthBps = 54000000;
       }
-      const connectionSpeedKbps = Math.round(bandwidthBps / 1000);
+      const connectionSpeedKbps = bandwidthBps > 0 ? Math.round(bandwidthBps / 1000) : null;
+      const sample = { connectionSpeedKbps, bufferHealth };
 
       // Stream Bitrate: Live VBR from latest fragment if available, else current level bitrate
-      let streamBitrate = lastChunkBitrateRef.current;
+      let streamBitrate = activity?.bitrateKbps || 0;
       if (!streamBitrate && hls?.levels && hls.currentLevel >= 0) {
         const lvl = hls.levels[hls.currentLevel];
         if (lvl?.bitrate) streamBitrate = Math.round(lvl.bitrate / 1000);
@@ -272,6 +244,8 @@ export default function PlayerStatsModal({
         isHdr: isHdrLevel(currentLevel),
         isHeavyCodec: isAv1or4K,
         connectionSpeedKbps,
+        networkHistory: activity?.history ?? [],
+        history: [...prev.history.slice(-(HISTORY_SECONDS - 1)), sample],
         streamBitrateKbps: streamBitrate,
         volumeNormalized: `${volPct}% / ${volPct}%`,
         sCPN: scpnRef.current,
@@ -280,7 +254,7 @@ export default function PlayerStatsModal({
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [showStats, video, hlsRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef]);
+  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef]);
 
   const displayVideoId = useMemo(() => {
     if (videoSlug && videoSlug !== 'undefined' && videoSlug !== 'null') return videoSlug;
@@ -338,8 +312,12 @@ export default function PlayerStatsModal({
 
   const currentFpsNumber = parseFloat(realtimeFps) || 0;
   const targetFpsNumber = parseFloat(fps) || 30;
+  const connectionLabel = stats.connectionSpeedKbps == null ? '—' : `${stats.connectionSpeedKbps.toLocaleString()} Kbps`;
+  const latestActivity = stats.networkHistory.at(-1);
+  const activityLabel = latestActivity == null ? '—' : `${latestActivity.toLocaleString(undefined, { maximumFractionDigits: 1 })} KB`;
+  const aspectLabel = `${videoRatio?.toFixed?.(3) || '1.778'}:1 / ${aspectMode.toUpperCase()}`;
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     const text = [
       `Video ID / sCPN: ${displayVideoId || 'N/A'} / ${stats.sCPN || 'N/A'}`,
       `Viewport / Frames: ${stats.viewport}*${stats.dpr} / ${stats.droppedFrames} dropped of ${stats.totalFrames} (${stats.dropRate})`,
@@ -348,276 +326,149 @@ export default function PlayerStatsModal({
       `Codecs: ${stats.activeCodec || codec} (${stats.protocol})`,
       `Audio: ${audioDisplay.text}`,
       `Color: ${stats.colorInfo}`,
-      `Connection Speed: ${stats.connectionSpeedKbps.toLocaleString()} Kbps`,
+      `Aspect Ratio / Fit: ${aspectLabel}`,
+      `Connection Speed: ${connectionLabel}`,
       `Stream Bitrate: ${stats.streamBitrateKbps.toLocaleString()} Kbps (VBR)`,
-      `Network Activity: ${stats.networkActivityKB} KB`,
+      `Network Activity: ${activityLabel}`,
       `Buffer Health (Video): ${stats.bufferHealth.toFixed(2)} s`,
       ...(isHiResActive ? [`Hi-Res Buffer: ${stats.hiResBufferHealth.toFixed(2)} s`] : []),
       `Live FPS: ${isPlaying ? realtimeFps : '0.0'} / ${fps || 30} fps`,
       `Date: ${stats.date || new Date().toString()}`,
     ].join('\n');
 
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(text).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       showToast?.('คัดลอกข้อมูลสถิติแล้ว');
-      setTimeout(() => setCopied(false), 2000);
+      clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      showToast?.('คัดลอกข้อมูลสถิติไม่สำเร็จ');
     }
   };
 
-  return (
-    <div
-      className="absolute top-3 left-3 sm:top-4 sm:left-4 z-40 bg-black/50 border border-white/15 rounded-2xl p-3.5 sm:p-4 text-[10.5px] sm:text-[11px] font-mono text-zinc-200 shadow-2xl backdrop-blur-md w-[92%] sm:w-[390px] md:w-[420px] max-h-[85%] overflow-y-auto select-text scrollbar-none"
-      onClick={(e) => e.stopPropagation()}
-    >
-      {/* HUD Header */}
-      <div className="flex items-center justify-between border-b border-white/10 pb-2.5 mb-2.5 font-sans">
-        <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-[#FF7A00]" />
-          <h4 className="text-xs font-bold text-white leading-none">สถิติสำหรับเด็กเนิร์ด</h4>
-          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-white/10 text-emerald-400 font-mono font-medium flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Live
-          </span>
-        </div>
+  const hasSample = Boolean(stats.date);
+  const fpsTone = isPlaying && currentFpsNumber > 0 && currentFpsNumber < targetFpsNumber - 4 ? 'low' : undefined;
+  const viewportLabel = `${stats.viewport.replace('x', '×')}@${stats.dpr}×`;
+  const droppedLabel = `${stats.droppedFrames}/${stats.totalFrames} (${stats.dropRate})`;
+  const droppedTone = stats.droppedFrames > 10 ? 'low' : undefined;
+  const audioLabel = audioDisplay.text.replace(' Surround', '').replace(' (Lossless)', '');
+  const currentResolution = `${stats.currentRes}@${targetFpsNumber}`;
+  const optimalResolution = `${stats.optimalRes}@${targetFpsNumber}`;
+  const resolutionLabel = `${currentResolution} / ${optimalResolution}`;
+  const protocolLabel = isMobileView ? stats.protocol.replace('HLS Adaptive Bitrate', 'HLS ABR').replace('Direct MP4 Stream', 'Direct MP4') : stats.protocol;
+  const bitrateLabel = hasSample ? `${stats.streamBitrateKbps.toLocaleString()} Kbps · VBR` : '—';
+  const idRow = ['Video ID / sCPN', `${displayVideoId} / ${stats.sCPN || '—'}`];
+  const fpsRow = ['Live FPS', `${isPlaying ? realtimeFps : '0.0'} / ${targetFpsNumber} fps`, fpsTone];
+  const codecRow = ['Codecs', hasSample ? `${stats.activeCodec.toUpperCase()} · ${protocolLabel}` : '—'];
+  const audioRow = ['Audio', audioLabel, audioDisplay.isHiRes ? 'amber' : audioDisplay.isSurround ? 'cyan' : undefined];
+  const colorRow = ['Color', stats.colorInfo, stats.isHdr ? 'amber' : undefined];
+  const hiResRows = isHiResActive ? [['Hi-Res Buffer', `${stats.hiResBufferHealth.toFixed(2)} s`]] : [];
+  const dateRow = ['Date', stats.date.replace(/ \([^)]+\)$/, '') || '—'];
+  const signalRows = [
+    ['Connection Speed', connectionLabel, 'blue', 'connectionSpeedKbps'],
+    ['Network Activity', activityLabel, 'cyan', 'networkActivityKB'],
+    ['Buffer Health', hasSample ? stats.bufferHealth.toFixed(2) + ' s' : '—', 'amber', 'bufferHealth'],
+  ];
+  const rows = isMobileView ? [
+    idRow,
+    ['Viewport', hasSample ? viewportLabel : '—'],
+    ['Dropped', hasSample ? droppedLabel : '—', droppedTone],
+    ['Res / Target', hasSample ? (currentResolution === optimalResolution ? currentResolution : resolutionLabel) : '—'],
+    fpsRow,
+    ...signalRows,
+    ['Volume', stats.volumeNormalized],
+    codecRow,
+    colorRow,
+    ['Aspect / Fit', aspectLabel],
+    ['Bitrate', bitrateLabel],
+    ...hiResRows,
+    audioRow,
+    dateRow,
+  ] : [
+    idRow,
+    ['Viewport / Dropped', hasSample ? `${viewportLabel} · ${droppedLabel}` : '—', droppedTone],
+    ['Current / Optimal Res', hasSample ? resolutionLabel : '—'],
+    fpsRow,
+    ['Volume / Normalized', stats.volumeNormalized],
+    codecRow,
+    audioRow,
+    colorRow,
+    ['Aspect Ratio / Fit', aspectLabel],
+    ['Stream Bitrate', bitrateLabel],
+    ...signalRows,
+    ...hiResRows,
+    dateRow,
+  ];
+  const av1Warning = 'AV1 อาจกระตุกบนอุปกรณ์ที่ต้องถอดรหัสด้วย CPU';
 
-        <div className="flex items-center gap-1.5">
+  const belowSlot = displayBelow && typeof document !== 'undefined' ? document.getElementById('player-stats-slot') : null;
+  const panel = (
+    <section
+      className={styles.panel}
+      data-top-bar={hasTopBar || undefined}
+      data-mobile={isMobileView || undefined}
+      data-below={Boolean(belowSlot) || undefined}
+      aria-labelledby={titleId}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) {
+          event.stopPropagation();
+        }
+      }}
+    >
+      <header className={styles.header}>
+        <h4 id={titleId}><Activity aria-hidden="true" />สถิติสำหรับเด็กเนิร์ด</h4>
+        <div className={styles.actions}>
+          {isMobileView && stats.isHeavyCodec && (
+            <span className={styles.compactWarning} aria-label={av1Warning} title={av1Warning}>
+              <AlertTriangle aria-hidden="true" /> AV1 · CPU
+            </span>
+          )}
           <button
             type="button"
+            data-copied={copied || undefined}
+            aria-label={copied ? 'คัดลอกแล้ว' : 'คัดลอกข้อมูลสถิติ'}
+            title={copied ? 'คัดลอกแล้ว' : 'คัดลอกข้อมูลสถิติ'}
             onClick={handleCopy}
-            className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 border border-white/10 text-zinc-200 text-[10px] font-sans flex items-center gap-1.5 transition cursor-pointer"
-            title="คัดลอกข้อมูลสถิติเพื่อการวิเคราะห์"
           >
-            <Copy className="w-3 h-3 text-[#FF7A00]" />
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
             <span>{copied ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setShowStats?.(false)}
-            className="p-1 rounded-lg hover:bg-white/15 text-zinc-400 hover:text-white transition cursor-pointer"
-            aria-label="ปิด"
-          >
-            <X className="w-4 h-4" />
+          <button type="button" aria-label="ปิดสถิติ" title="ปิดสถิติ" onClick={() => setShowStats?.(false)}>
+            <X aria-hidden="true" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Heavy Codec Warning */}
-      {stats.isHeavyCodec && (
-        <div className="mb-2 p-2 bg-amber-500/10 border border-amber-500/25 rounded-xl text-[10px] text-amber-200 flex items-start gap-1.5 font-sans">
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-          <div className="leading-snug">
-            <span className="font-bold text-amber-300">แจ้งเตือนโหลดสูง (4K AV1):</span> อุปกรณ์ที่ไม่มีชิปฮาร์ดแวร์ AV1 จะถอดรหัสด้วย CPU อาจทำให้กระตุกได้
-          </div>
-        </div>
-      )}
+      <div className={styles.scrollBody} ref={scrollBodyRef}>
+        <dl className={styles.rows} ref={rowsRef}>
+          {rows.map(([label, value, tone, metric]) => (
+            <div key={label} data-wide={Boolean(metric) || label === 'Video ID / sCPN' || label === 'Audio' || label === 'Date' || undefined}>
+              <dt>{label}</dt>
+              <dd data-tone={tone} className={metric ? styles.graphCell : undefined}>
+                {metric && (
+                  <SignalHistory
+                    values={metric === 'networkActivityKB' ? stats.networkHistory : stats.history.map((sample) => sample[metric])}
+                    metric={metric}
+                    label={label}
+                  />
+                )}
+                <span>{value}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
 
-      {/* Telemetry Metrics Table */}
-      <div className="flex flex-col gap-1.5 leading-tight">
-        {/* Video ID / sCPN */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Video ID / sCPN</span>
-          <span className="text-zinc-100 font-medium truncate ml-3 max-w-[210px] sm:max-w-[240px]">
-            {displayVideoId || 'N/A'} / {stats.sCPN}
-          </span>
-        </div>
-
-        {/* Viewport / Frames */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Viewport / Frames</span>
-          <span className="text-zinc-100">
-            {stats.viewport}*{stats.dpr} /{' '}
-            <span className={stats.droppedFrames > 10 ? 'text-rose-400 font-bold' : 'text-zinc-200'}>
-              {stats.droppedFrames} dropped of {stats.totalFrames}
-            </span>
-          </span>
-        </div>
-
-        {/* Current / Optimal Res */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Current / Optimal Res</span>
-          <span className="text-zinc-100 font-medium">
-            <span className="text-[#FF7A00]">{stats.currentRes}@{fps || 30}</span>
-            <span className="text-zinc-400"> / {stats.optimalRes}@{fps || 30}</span>
-          </span>
-        </div>
-
-        {/* Volume / Normalized */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Volume / Normalized</span>
-          <span className="text-zinc-200">{stats.volumeNormalized}</span>
-        </div>
-
-        {/* Codecs & Stream Protocol */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Codecs</span>
-          <span className="text-zinc-100 font-medium">
-            <span className="uppercase text-amber-300">{stats.activeCodec || codec}</span>
-            <span className="text-zinc-400 text-[10px]"> ({stats.protocol})</span>
-          </span>
-        </div>
-
-        {/* Audio Format & Channels */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Audio</span>
-          <span
-            className={`font-mono text-right ml-2 ${
-              audioDisplay.isHiRes
-                ? 'text-amber-300 font-semibold'
-                : audioDisplay.isSurround
-                ? 'text-sky-300 font-semibold'
-                : 'text-zinc-300'
-            }`}
-          >
-            {audioDisplay.text}
-          </span>
-        </div>
-
-        {/* Color Space */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Color</span>
-          <span className={`font-mono ${stats.isHdr ? 'text-[#FF7A00] font-semibold' : 'text-zinc-300'}`}>
-            {stats.colorInfo}
-          </span>
-        </div>
-
-        {/* Aspect Ratio / Fit */}
-        <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-          <span className="text-zinc-400">Aspect Ratio / Fit</span>
-          <span className="text-zinc-200">
-            {videoRatio?.toFixed?.(3) || '1.778'}:1{' '}
-            <span className="text-[#FF7A00] font-semibold uppercase">({aspectMode})</span>
-          </span>
-        </div>
-
-        {/* Live Playback FPS */}
-        <div className="flex justify-between items-center bg-white/5 px-2.5 py-1 rounded-xl my-0.5 border border-white/5">
-          <span className="text-zinc-300 flex items-center gap-1">
-            <Zap className="w-3 h-3 text-emerald-400" /> Live FPS (จริง / เป้าหมาย):
-          </span>
-          <span className="font-bold font-mono">
-            <span
-              className={
-                !isPlaying
-                  ? 'text-zinc-400'
-                  : currentFpsNumber > 0 && currentFpsNumber < targetFpsNumber - 4
-                  ? 'text-rose-400'
-                  : 'text-emerald-400'
-              }
-            >
-              {isPlaying ? realtimeFps : '0.0'}
-            </span>
-            <span className="text-zinc-400 font-normal"> / {fps || 30} fps</span>
-          </span>
-        </div>
-
-        {/* Connection Speed (YouTube-Style with Blue Bar) */}
-        <div className="flex flex-col gap-1 py-1 border-t border-white/5">
-          <div className="flex justify-between items-center">
-            <span className="text-zinc-400 flex items-center gap-1.5">
-              Connection Speed
-              <span className="text-[9px] text-zinc-500 font-sans">(เน็ตเวิร์ก)</span>
-            </span>
-            <span className="text-sky-400 font-bold font-mono">
-              {stats.connectionSpeedKbps.toLocaleString()} Kbps
-            </span>
-          </div>
-          <div className="w-full h-2 bg-black/40 rounded-full overflow-hidden border border-white/10">
-            <div
-              className="h-full bg-gradient-to-r from-blue-600 via-sky-500 to-sky-400 transition-all duration-300 rounded-full"
-              style={{
-                width: `${Math.min(Math.max((stats.connectionSpeedKbps / 80000) * 100, 3), 100)}%`,
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Real-time Stream Bitrate (Live Dynamic VBR) */}
-        <div className="flex justify-between items-center py-1 border-t border-white/5">
-          <span className="text-zinc-400 flex items-center gap-1">
-            Stream Bitrate
-            <span className="text-[9px] text-emerald-400 font-sans px-1 py-0.2 rounded bg-emerald-500/10">
-              VBR
-            </span>
-          </span>
-          <span className="text-emerald-400 font-bold font-mono">
-            {stats.streamBitrateKbps.toLocaleString()} Kbps
-          </span>
-        </div>
-
-        {/* Network Activity (YouTube-Style Live Pulse) */}
-        <div className="flex flex-col gap-1 py-1 border-t border-white/5">
-          <div className="flex justify-between items-center">
-            <span className="text-zinc-400 flex items-center gap-1">
-              Network Activity
-              {stats.isNetworkActive && (
-                <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping" />
-              )}
-            </span>
-            <span className="text-zinc-300 font-mono">
-              {stats.networkActivityKB > 0 ? (
-                <span className="text-sky-300 font-semibold">{stats.networkActivityKB.toLocaleString()} KB</span>
-              ) : (
-                <span className="text-zinc-500">0 KB (พักบัฟเฟอร์)</span>
-              )}
-            </span>
-          </div>
-          <div className="w-full h-2 bg-black/40 rounded-full overflow-hidden border border-white/10">
-            <div
-              className={`h-full transition-all duration-200 rounded-full ${
-                stats.isNetworkActive ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.5)]' : 'bg-zinc-600'
-              }`}
-              style={{
-                width: `${Math.min(Math.max((stats.networkActivityKB / 3000) * 100, stats.isNetworkActive ? 15 : 0), 100)}%`,
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Buffer Health (YouTube-Style with Countdown & Refill) */}
-        <div className="flex flex-col gap-1 py-1 border-t border-white/5">
-          <div className="flex justify-between items-center">
-            <span className="text-zinc-400">Buffer Health (Video)</span>
-            <span
-              className={`font-bold font-mono ${
-                stats.bufferHealth > 15
-                  ? 'text-[#FFA726]'
-                  : stats.bufferHealth > 5
-                  ? 'text-amber-400'
-                  : 'text-rose-400'
-              }`}
-            >
-              {stats.bufferHealth.toFixed(2)} s
-            </span>
-          </div>
-          <div className="w-full h-2 bg-black/40 rounded-full overflow-hidden border border-white/10">
-            <div
-              className="h-full transition-all duration-300 rounded-full"
-              style={{
-                backgroundColor:
-                  stats.bufferHealth > 15
-                    ? '#FFA726'
-                    : stats.bufferHealth > 5
-                    ? '#FBBF24'
-                    : '#F43F5E',
-                width: `${Math.min((stats.bufferHealth / 40) * 100, 100)}%`,
-              }}
-            />
-          </div>
-        </div>
-
-        {isHiResActive && (
-          <div className="flex justify-between items-center py-1 border-t border-white/5">
-            <span className="text-zinc-400">Hi-Res Buffer</span>
-            <span className="font-bold text-amber-300">{stats.hiResBufferHealth.toFixed(2)} s</span>
-          </div>
+        {!isMobileView && stats.isHeavyCodec && (
+          <p className={styles.warning}>
+            <AlertTriangle aria-hidden="true" />
+            <span><strong>AV1</strong> อาจกระตุกบนอุปกรณ์ที่ต้องถอดรหัสด้วย CPU</span>
+          </p>
         )}
-
-        {/* Live Date / Timestamp */}
-        <div className="flex justify-between items-center pt-1.5 text-[9.5px] text-zinc-500 border-t border-white/5 font-mono">
-          <span className="shrink-0">Date:</span>
-          <span className="truncate ml-2 text-zinc-400">{stats.date || new Date().toString()}</span>
-        </div>
       </div>
-    </div>
+    </section>
   );
+
+  return belowSlot ? createPortal(panel, belowSlot) : panel;
 }

@@ -364,6 +364,8 @@ export default function WatchClient({
             }
           />
 
+          <div id="player-stats-slot" />
+
           {/* 📱 YouTube-Style Video Details Section (SSR Rendered Immediately!) */}
           <div className="relative z-10 w-full flex flex-col gap-3 p-3.5 sm:px-0 sm:pt-3.5 bg-[#FBF9F5] dark:bg-[#0F0F0F] sm:bg-transparent dark:sm:bg-transparent transition-colors">
             {/* 1. Title */}

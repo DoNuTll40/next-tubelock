@@ -19,6 +19,7 @@ import {
 } from '@/lib/playerQuality.mjs';
 import { preloadHlsModule } from '@/lib/playbackResolver';
 import { connectHiResAudio } from '@/lib/hiResAudio.mjs';
+import { createHlsNetworkActivity } from '@/lib/hlsNetworkActivity.mjs';
 import { useSession } from '@/context/SessionContext';
 import {
   formatTime,
@@ -138,6 +139,7 @@ export default function VideoPlayer({
   const containerRef = useRef(null);
   const seekTrackRef = useRef(null);
   const hlsInstanceRef = useRef(null);
+  const hlsNetworkActivityRef = useRef(null);
   const [atmosAvailable, setAtmosAvailable] = useState(false);
   const [atmosRequest, setAtmosRequest] = useState(null);
   const hlsRetryCountRef = useRef(0);
@@ -743,7 +745,7 @@ export default function VideoPlayer({
   const pendingScrubFrameRef = useRef(null);
   const hdDwellTimerRef = useRef(null);
 
-  // Unified YouTube 3-Zone Click / Double-Click Seeking & Context Menu
+  // Playback clicks, mobile seek taps, and the context menu
   const clickStateRef = useRef({ time: 0, zone: null });
   const singleClickTimerRef = useRef(null);
   const doubleTapClearTimerRef = useRef(null);
@@ -1334,6 +1336,10 @@ export default function VideoPlayer({
             nudgeMaxRetry: 5,
           });
 
+          const collector = createHlsNetworkActivity();
+          hlsNetworkActivityRef.current = { hls, collector };
+          hls.on(Hls.Events.FRAG_LOADED, (_event, data) => collector.recordFragment(data));
+
           hls.loadSource(src);
           hls.attachMedia(v);
           hlsInstanceRef.current = hls;
@@ -1561,15 +1567,6 @@ export default function VideoPlayer({
             attemptAutoPlay();
           });
 
-          hls.on(Hls.Events.FRAG_LOADED, (event, data) => {
-            if (data?.stats?.total) {
-              lastFragBytesRef.current = data.stats.total;
-              setTimeout(() => {
-                lastFragBytesRef.current = 0;
-              }, 1500);
-            }
-          });
-
           hls.on(Hls.Events.ERROR, (event, data) => {
             if (resettingToSdr) return;
             if (data.fatal) {
@@ -1649,6 +1646,7 @@ export default function VideoPlayer({
       isMounted = false;
       autoplayAttemptRef.current = null;
       recoverHdrPlaybackRef.current = null;
+      hlsNetworkActivityRef.current = null;
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
@@ -2269,11 +2267,8 @@ export default function VideoPlayer({
     resetControlsTimer();
   };
 
-  // YouTube Standard Click / Double-Click Interaction:
-  // - 0% - 35% (Left): Double Click/Tap = Seek -10s with left animated ripple
-  // - 65% - 100% (Right): Double Click/Tap = Seek +10s with right animated ripple
-  // - 35% - 65% (Center): Double Click/Tap = Toggle Fullscreen
-  // - Single Click anywhere: Toggles Play/Pause (debounced by ~220ms to completely eliminate pause stutter during double-click)
+  // Desktop clicks play/pause and double-clicks toggle fullscreen.
+  // Mobile taps toggle controls and double-taps on either side seek.
   const handlePlayerOverlayClick = (e) => {
     if (contextMenu) {
       setContextMenu(null);
@@ -2284,6 +2279,8 @@ export default function VideoPlayer({
       return;
     }
     if (!containerRef.current) return;
+
+    if (!isMobileView && e.detail > 2) return;
 
     if (isEnded && !isMobileView) {
       togglePlay();
@@ -2326,6 +2323,11 @@ export default function VideoPlayer({
       }
       clickStateRef.current = { time: 0, zone: null };
 
+      if (!isMobileView) {
+        toggleFullscreen();
+        return;
+      }
+
       if (zone === 'left') {
         const currentTime = pendingTargetTimeRef.current !== null
           ? pendingTargetTimeRef.current
@@ -2366,13 +2368,11 @@ export default function VideoPlayer({
 
         showToast(`+${seekStep} วินาที`);
         resetControlsTimer(4500);
-      } else {
-        toggleFullscreen();
       }
       return;
     }
 
-    // First click: cancel any previous timeout, record state, and debounce by ~240ms
+    // Wait for a second click before toggling playback or controls.
     if (singleClickTimerRef.current) {
       clearTimeout(singleClickTimerRef.current);
       singleClickTimerRef.current = null;
@@ -2398,7 +2398,7 @@ export default function VideoPlayer({
       }
       singleClickTimerRef.current = null;
       clickStateRef.current = { time: 0, zone: null };
-    }, 240);
+    }, isMobileView ? 240 : 340);
   };
 
   // YouTube-Style Right-Click Context Menu
@@ -3736,13 +3736,18 @@ export default function VideoPlayer({
       )}
 
       {/* Telemetry HUD (Stats for Nerds — Lazy-loaded only when opened) */}
-      {showStats && (
+      {isActive && showStats && (
         <PlayerStatsModal
+          key={videoId}
           showStats={showStats}
           setShowStats={setShowStats}
           video={video}
           hlsRef={hlsInstanceRef}
+          hlsNetworkActivityRef={hlsNetworkActivityRef}
           containerRef={containerRef}
+          hasTopBar={effectiveFullscreen || isMobileView}
+          isMobileView={isMobileView}
+          displayBelow={!isMobileView && !effectiveFullscreen && containerSize.height > 0 && containerSize.height < 375}
           videoRatio={videoRatio}
           aspectMode={aspectMode}
           isPlaying={isPlaying}

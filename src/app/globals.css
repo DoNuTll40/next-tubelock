@@ -57,18 +57,18 @@ html[data-theme-reveal]::view-transition-old(root) {
   html[data-theme-reveal]::view-transition-old(root) {
     --theme-reveal-feather: clamp(84px, 12vmax, 240px);
     animation: theme-reveal 560ms cubic-bezier(0.25, 0.72, 0.25, 1) both;
-    mask-image: radial-gradient(
-      circle at var(--theme-reveal-origin),
-      transparent var(--theme-reveal-progress),
-      rgb(0 0 0 / 0.14) calc(var(--theme-reveal-progress) + var(--theme-reveal-feather) * 0.25),
-      rgb(0 0 0 / 0.86) calc(var(--theme-reveal-progress) + var(--theme-reveal-feather) * 0.75),
-      black calc(var(--theme-reveal-progress) + var(--theme-reveal-feather))
-    );
+    mask-image: radial-gradient(circle at var(--theme-reveal-origin),
+        transparent var(--theme-reveal-progress),
+        rgb(0 0 0 / 0.14) calc(var(--theme-reveal-progress) + var(--theme-reveal-feather) * 0.25),
+        rgb(0 0 0 / 0.86) calc(var(--theme-reveal-progress) + var(--theme-reveal-feather) * 0.75),
+        black calc(var(--theme-reveal-progress) + var(--theme-reveal-feather)));
   }
 }
 
 @keyframes theme-reveal {
-  to { --theme-reveal-progress: var(--theme-reveal-radius); }
+  to {
+    --theme-reveal-progress: var(--theme-reveal-radius);
+  }
 }
 
 /* Custom Scrollbar */
@@ -194,14 +194,17 @@ html[data-theme-reveal]::view-transition-old(root) {
     opacity: 0.25;
     transform: translateX(0) scale(0.95);
   }
+
   45% {
     opacity: 1;
     transform: translateX(-5px) scale(1.25);
   }
+
   90% {
     opacity: 0.25;
     transform: translateX(-9px) scale(0.95);
   }
+
   100% {
     opacity: 0.25;
     transform: translateX(0) scale(0.95);
@@ -213,14 +216,17 @@ html[data-theme-reveal]::view-transition-old(root) {
     opacity: 0.25;
     transform: translateX(0) scale(0.95);
   }
+
   45% {
     opacity: 1;
     transform: translateX(5px) scale(1.25);
   }
+
   90% {
     opacity: 0.25;
     transform: translateX(9px) scale(0.95);
   }
+
   100% {
     opacity: 0.25;
     transform: translateX(0) scale(0.95);
@@ -256,7 +262,7 @@ html[data-theme-reveal]::view-transition-old(root) {
   --card-hover-tint: var(--hover-tint-light, rgba(92, 63, 34, 0.08));
   --card-hover-inset: 9px;
   --card-hover-opacity: 0;
-  --card-hover-duration: 135ms;
+  --card-hover-duration: 195ms;
   position: relative;
   isolation: isolate;
   transition: border-color 220ms ease-out;
@@ -283,18 +289,19 @@ html[data-theme-reveal]::view-transition-old(root) {
 .yt-card-hover:has(:focus-visible) {
   --card-hover-inset: calc(-1 * var(--card-hover-outset, 3px));
   --card-hover-opacity: 1;
-  --card-hover-duration: 215ms;
+  --card-hover-duration: 315ms;
 }
 
 @media (any-hover: hover) {
   .yt-card-hover:hover {
     --card-hover-inset: calc(-1 * var(--card-hover-outset, 3px));
     --card-hover-opacity: 1;
-    --card-hover-duration: 215ms;
+    --card-hover-duration: 315ms;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   .yt-card-hover,
   .yt-card-hover::before {
     transition: none;
@@ -364,6 +371,7 @@ html[data-theme-reveal]::view-transition-old(root) {
     opacity: 0.65;
     transform: scale(0.55);
   }
+
   100% {
     opacity: 0;
     transform: scale(1.18);
@@ -374,6 +382,7 @@ html[data-theme-reveal]::view-transition-old(root) {
   0% {
     transform: rotate(-160deg) scale(0.85);
   }
+
   100% {
     transform: rotate(0deg) scale(1);
   }
@@ -383,9 +392,11 @@ html[data-theme-reveal]::view-transition-old(root) {
   0% {
     transform: scale(0.8);
   }
+
   55% {
     transform: scale(1.16);
   }
+
   100% {
     transform: scale(1);
   }
@@ -395,6 +406,7 @@ html[data-theme-reveal]::view-transition-old(root) {
   from {
     stroke-dashoffset: 175.93;
   }
+
   to {
     stroke-dashoffset: 0;
   }
@@ -421,6 +433,7 @@ html[data-theme-reveal]::view-transition-old(root) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   .animate-playlist-ring,
   .animate-playlist-spin,
   .animate-playlist-pop {
