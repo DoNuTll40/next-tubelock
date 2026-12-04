@@ -20,8 +20,16 @@ import {
   EyeOff,
   RotateCcw
 } from 'lucide-react';
-import { memo, useState, useRef, useEffect } from 'react';
+import { memo, useState, useRef, useEffect, useId, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import HoverVideoPreview from '@/components/HoverVideoPreview';
+import {
+  claimActivePreview,
+  registerMobilePreviewTarget,
+  releaseActivePreview,
+  useFeedPreviewMode,
+  useIsActivePreviewOwner,
+} from '@/lib/hoverPreviewPreference';
 import { formatResolutionBadge, encodeVideoSlug, isMatureVideo, getVideoResumeTime } from '@/lib/videoUtils';
 import { formatThaiRelativeTime, formatThaiViews } from '@/lib/formatThaiMeta';
 import { extractDominantColor } from '@/lib/colorExtractor';
@@ -47,6 +55,7 @@ function VideoCard({
   href = null,
   enablePrewarm = true,
   progressPctOverride = null,
+  thumbnailOverlay = null,
   renderMeta = null,
   renderMenu = null,
   isMenuOpen = false,
@@ -66,8 +75,15 @@ function VideoCard({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(null);
   const [dominantColor, setDominantColor] = useState(null);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
   const imgRef = useRef(null);
+  const thumbnailRef = useRef(null);
   const hoverTimerRef = useRef(null);
+  const previewTimerRef = useRef(null);
+  const isInsideThumbnailRef = useRef(false);
+  const previewOwnerId = useId();
+  const feedPreviewMode = useFeedPreviewMode();
+  const isActivePreview = useIsActivePreviewOwner(previewOwnerId);
 
   // 18+ / Mature Content Filter preference (Global settings + per-card reveal)
   const isMature = isMatureVideo(video);
@@ -198,16 +214,27 @@ function VideoCard({
     ensureDominantColor();
     if (!enablePrewarm || !video?.id || preWarmedIds.has(video.id)) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    const delayMs = !compact && feedPreviewMode === 'desktop' ? 900 : 250;
     hoverTimerRef.current = setTimeout(() => {
       preWarmedIds.add(video.id);
       prewarmVideoSourceClient(video.id, { immediate: false });
       if (video.source_type !== 'mp4') {
         preloadHlsModule().catch(() => {});
       }
-    }, 250);
+    }, delayMs);
   };
 
+  const cancelHoverPreview = useCallback(() => {
+    isInsideThumbnailRef.current = false;
+    if (previewTimerRef.current) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    releaseActivePreview(previewOwnerId);
+  }, [previewOwnerId]);
+
   const handlePreWarmImmediate = () => {
+    cancelHoverPreview();
     if (!enablePrewarm || !video?.id) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     preWarmedIds.add(video.id);
@@ -219,6 +246,7 @@ function VideoCard({
 
   const handlePreWarmCancel = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    cancelHoverPreview();
   };
 
   const handleDelete = async () => {
@@ -273,6 +301,71 @@ function VideoCard({
   }, [isMusic, video?.id]);
 
   const safeId = video?.id && video?.id !== 'undefined' ? video.id : (video?.video_id && video?.video_id !== 'undefined' ? video.video_id : '');
+  const canFeedPreview =
+    feedPreviewMode !== 'off' &&
+    !compact &&
+    !disabledLink &&
+    !showRestriction &&
+    !showMenu &&
+    !isMenuOpen &&
+    !showDeleteModal &&
+    !showPlaylistModal &&
+    Boolean(safeId) &&
+    Number(video?.duration || 0) > 1;
+  const previewActive = canFeedPreview && isActivePreview;
+
+  const handleCardPointerMove = useCallback(
+    (event) => {
+      if (!canFeedPreview || feedPreviewMode !== 'desktop') return;
+      const thumbEl = thumbnailRef.current;
+      if (!thumbEl) return;
+      const rect = thumbEl.getBoundingClientRect();
+      const inside =
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom;
+
+      if (inside) {
+        if (!isInsideThumbnailRef.current) {
+          isInsideThumbnailRef.current = true;
+          if (video.source_type !== 'mp4') {
+            preloadHlsModule().catch(() => {});
+          }
+          if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+          previewTimerRef.current = setTimeout(() => {
+            previewTimerRef.current = null;
+            if (isInsideThumbnailRef.current) {
+              claimActivePreview(previewOwnerId, 'desktop');
+            }
+          }, 150);
+        }
+      } else if (isInsideThumbnailRef.current) {
+        cancelHoverPreview();
+      }
+    },
+    [canFeedPreview, feedPreviewMode, cancelHoverPreview, previewOwnerId, video.source_type]
+  );
+
+  // Mobile scroll-stop auto-preview registration (YouTube mobile style)
+  useEffect(() => {
+    if (!canFeedPreview || feedPreviewMode !== 'mobile') return undefined;
+    const thumbEl = thumbnailRef.current;
+    if (!thumbEl) return undefined;
+    return registerMobilePreviewTarget(previewOwnerId, thumbEl);
+  }, [canFeedPreview, feedPreviewMode, previewOwnerId]);
+
+  useEffect(() => {
+    if (!canFeedPreview && isActivePreview) {
+      cancelHoverPreview();
+    }
+  }, [canFeedPreview, isActivePreview, cancelHoverPreview]);
+
+  useEffect(() => () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    releaseActivePreview(previewOwnerId);
+  }, [previewOwnerId]);
   const playlistVideoId = Number(safeId);
   const canSave = Number.isSafeInteger(playlistVideoId) && playlistVideoId > 0;
   const videoSlug = encodeVideoSlug(safeId, video?.category) || (safeId ? String(safeId) : '');
@@ -426,7 +519,8 @@ function VideoCard({
     return (
       <div
         className="flex gap-3 group relative select-none items-stretch p-1.5 -m-1.5 rounded-xl yt-card-hover cursor-pointer"
-        onMouseEnter={handlePreWarm}
+        onMouseEnter={(e) => { handlePreWarm(); handleCardPointerMove(e); }}
+        onMouseMove={handleCardPointerMove}
         onMouseLeave={handlePreWarmCancel}
         onMouseDown={handlePreWarmImmediate}
         onFocus={handlePreWarm}
@@ -435,6 +529,7 @@ function VideoCard({
         {renderCardLink()}
         {/* Thumbnail ฝั่งซ้าย */}
         <div
+          ref={thumbnailRef}
           className={`relative isolate aspect-video w-[204px] xl:w-[290px] rounded-xl bg-zinc-900 overflow-hidden shrink-0 shadow-2xs group-hover:opacity-95 transition-opacity ${canRevealPoster ? 'z-20' : ''}`}
         >
           {effectiveThumbnail && !imgError ? (
@@ -454,17 +549,32 @@ function VideoCard({
             </div>
           )}
 
+          <HoverVideoPreview
+            active={previewActive}
+            video={video}
+            isMature={isMature}
+            allow18Plus={allow18Plus}
+            revealedManually={posterReady}
+            fit="cover"
+            compactBar
+            onReadyChange={setPreviewPlaying}
+          />
+
           {renderRestriction(true)}
 
           {video.duration > 0 && (
-            <div className="absolute bottom-1.5 right-1.5 z-10 bg-black/80 text-white text-[11px] font-semibold px-1.5 py-0.5 rounded font-mono">
+            <div className="absolute bottom-2.5 right-1.5 z-20 bg-black/80 text-white text-[11px] font-semibold px-1.5 py-0.5 rounded font-mono">
               {formatDuration(video.duration)}
             </div>
           )}
 
           {/* YouTube Watch Progress Bar */}
           {progressPct > 0 && (
-            <div className="absolute left-0 right-0 bottom-0 z-30 h-1 bg-black/40 overflow-hidden pointer-events-none">
+            <div
+              className={`absolute left-0 right-0 bottom-0 z-30 h-1 bg-black/40 overflow-hidden pointer-events-none transition-opacity duration-200 ${
+                previewActive && previewPlaying ? 'opacity-0' : 'opacity-100'
+              }`}
+            >
               <div
                 className="h-full bg-[#FF7A00]"
                 style={{ width: `${progressPct}%`}}
@@ -676,14 +786,18 @@ function VideoCard({
   return (
     <div
       className={`flex flex-col self-start group relative select-none rounded-2xl p-2 yt-card-hover cursor-pointer ${isMenuOpen ? 'z-30' : ''}`}
-      onMouseEnter={handlePreWarm}
+      onMouseEnter={(e) => { handlePreWarm(); handleCardPointerMove(e); }}
+      onMouseMove={handleCardPointerMove}
       onMouseLeave={handlePreWarmCancel}
       onMouseDown={handlePreWarmImmediate}
       onFocus={handlePreWarm}
       style={cardHoverStyle}
     >
       {renderCardLink()}
-      <div className={`relative isolate aspect-video w-full rounded-2xl bg-[#1E1B18] overflow-hidden border border-[#EFECE6] dark:border-white/10 shadow-xs ${canRevealPoster ? 'z-20' : ''}`}>
+      <div
+        ref={thumbnailRef}
+        className={`relative isolate aspect-video w-full rounded-2xl bg-[#1E1B18] overflow-hidden border border-[#EFECE6] dark:border-white/10 shadow-xs ${canRevealPoster ? 'z-20' : ''}`}
+      >
         {effectiveThumbnail && !imgError ? (
           <>
             <BrowserMediaImage
@@ -713,7 +827,18 @@ function VideoCard({
           </div>
         )}
 
+        <HoverVideoPreview
+          active={previewActive}
+          video={video}
+          isMature={isMature}
+          allow18Plus={allow18Plus}
+          revealedManually={posterReady}
+          fit="contain"
+          onReadyChange={setPreviewPlaying}
+        />
+
         {renderRestriction()}
+        {thumbnailOverlay}
 
         {/* Badges */}
         {/* <div className="absolute top-2.5 left-2.5 z-10 flex gap-1 items-center">
@@ -735,14 +860,14 @@ function VideoCard({
         </div> */}
 
         {hasMultiVersion && (
-          <div className="absolute bottom-2.5 left-2.5 z-10 pointer-events-none bg-black/65 backdrop-blur-sm text-white text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1 border border-white/15">
+          <div className="absolute bottom-3.5 left-2.5 z-20 pointer-events-none bg-black/65 backdrop-blur-sm text-white text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1 border border-white/15">
             <Layers className="w-3 h-3 text-[#FF9E40]" />
             <span>{multiVersionLabel}</span>
           </div>
         )}
 
         {video.duration > 0 && (
-          <div className="absolute bottom-2.5 right-2.5 z-10 bg-black/35 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md flex items-center gap-1 font-mono">
+          <div className="absolute bottom-3.5 right-2.5 z-20 bg-black/35 text-white text-[11px] font-semibold px-2 py-0.5 rounded-md flex items-center gap-1 font-mono">
             {/* <Clock className="w-3 h-3 stroke-[2]" /> */}
             {formatDuration(video.duration)}
           </div>
@@ -750,7 +875,11 @@ function VideoCard({
 
         {/* YouTube Watch Progress Bar */}
         {effectiveProgressPct > 0 && (
-          <div className="absolute left-0 right-0 bottom-0 z-30 h-1 bg-black/40 overflow-hidden pointer-events-none">
+          <div
+            className={`absolute left-0 right-0 bottom-0 z-30 h-1 bg-black/40 overflow-hidden pointer-events-none transition-opacity duration-200 ${
+              previewActive && previewPlaying ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
             <div
               className="h-full bg-[#FF7A00]"
               style={{ width: `${effectiveProgressPct}%`}}

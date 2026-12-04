@@ -1,0 +1,347 @@
+'use client';
+
+import { useSyncExternalStore } from 'react';
+
+const SETTINGS_KEY = 'tubelock_settings';
+const ACTIVE_PREVIEW_LISTENERS = new Set();
+let activePreviewOwner = null;
+let activePreviewSource = null; // 'desktop' | 'mobile' | null
+
+// Client-side session cache & in-flight request deduplication for resolved preview payloads
+const previewPayloadCache = new Map();
+const previewInFlightClient = new Map();
+const PAYLOAD_POSITIVE_TTL_MS = 10 * 60 * 1000;
+const PAYLOAD_NEGATIVE_TTL_MS = 2 * 60 * 1000;
+
+function makePreviewCacheKey(videoId, unmasked = false) {
+  return `${String(videoId || '')}:${unmasked ? 'u1' : 'u0'}`;
+}
+
+export function getCachedPreviewPayload(videoId, { unmasked = false } = {}) {
+  const key = makePreviewCacheKey(videoId, unmasked);
+  const entry = previewPayloadCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    previewPayloadCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+export function invalidatePreviewPayload(videoId) {
+  const prefix = `${String(videoId || '')}:`;
+  for (const key of previewPayloadCache.keys()) {
+    if (key.startsWith(prefix)) previewPayloadCache.delete(key);
+  }
+  for (const key of previewInFlightClient.keys()) {
+    if (key.startsWith(prefix)) previewInFlightClient.delete(key);
+  }
+}
+
+/**
+ * Fetches (and caches/deduplicates) the single-shot preview payload (`mp4` / `hls` / `direct_mp4`)
+ * from `/api/videos/[id]/preview?format=json`.
+ */
+export function fetchVideoPreviewClient(
+  videoId,
+  { unmasked = false, forceFresh = false } = {}
+) {
+  const idStr = String(videoId || '');
+  if (!idStr) return Promise.resolve({ available: false });
+
+  const key = makePreviewCacheKey(idStr, unmasked);
+  if (forceFresh) {
+    previewPayloadCache.delete(key);
+  } else {
+    const cached = getCachedPreviewPayload(idStr, { unmasked });
+    if (cached) return Promise.resolve(cached);
+    const inflight = previewInFlightClient.get(key);
+    if (inflight) return inflight;
+  }
+
+  const query = new URLSearchParams({ format: 'json' });
+  if (unmasked) query.set('unmasked', '1');
+  if (forceFresh) query.set('fresh', '1');
+
+  const promise = fetch(`/api/videos/${encodeURIComponent(idStr)}/preview?${query.toString()}`, {
+    method: 'GET',
+    cache: 'no-store',
+  })
+    .then(async (res) => {
+      if (res.status === 401 || res.status === 403) {
+        return { available: false, forbidden: true };
+      }
+      if (!res.ok) return { available: false };
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object') {
+        previewPayloadCache.set(key, {
+          data,
+          expiresAt: Date.now() + (data.available ? PAYLOAD_POSITIVE_TTL_MS : PAYLOAD_NEGATIVE_TTL_MS),
+        });
+        return data;
+      }
+      return { available: false };
+    })
+    .catch(() => ({ available: false }))
+    .finally(() => {
+      if (previewInFlightClient.get(key) === promise) {
+        previewInFlightClient.delete(key);
+      }
+    });
+
+  previewInFlightClient.set(key, promise);
+  return promise;
+}
+
+function notifyActivePreviewListeners() {
+  for (const listener of ACTIVE_PREVIEW_LISTENERS) {
+    try {
+      listener();
+    } catch {}
+  }
+}
+
+export function claimActivePreview(ownerId, source = 'desktop') {
+  if (activePreviewOwner === ownerId && activePreviewSource === source) return;
+  activePreviewOwner = ownerId;
+  activePreviewSource = source;
+  notifyActivePreviewListeners();
+}
+
+export function releaseActivePreview(ownerId) {
+  if (activePreviewOwner !== ownerId) return;
+  activePreviewOwner = null;
+  activePreviewSource = null;
+  notifyActivePreviewListeners();
+}
+
+export function clearAllActivePreviews() {
+  if (activePreviewOwner === null) return;
+  activePreviewOwner = null;
+  activePreviewSource = null;
+  notifyActivePreviewListeners();
+}
+
+export function useIsActivePreviewOwner(ownerId) {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      ACTIVE_PREVIEW_LISTENERS.add(onStoreChange);
+      return () => ACTIVE_PREVIEW_LISTENERS.delete(onStoreChange);
+    },
+    () => activePreviewOwner === ownerId,
+    () => false
+  );
+}
+
+/**
+ * Resolves the active preview interaction mode:
+ * - 'off':     disabled in settings, reduced motion, Save-Data, or 2g/slow-2g network
+ * - 'desktop': fine-pointer hover device (triggers on thumbnail hover)
+ * - 'mobile':  touch/coarse-pointer device (triggers on YouTube-style scroll-stop centered card)
+ */
+function readFeedPreviewModeSnapshot() {
+  if (typeof window === 'undefined') return 'off';
+  try {
+    if (typeof window.matchMedia === 'function') {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'off';
+    }
+    const conn = navigator?.connection;
+    if (conn?.saveData) return 'off';
+    if (conn?.effectiveType && (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g')) {
+      return 'off';
+    }
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.hover_preview === false) return 'off';
+    }
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    ) {
+      return 'desktop';
+    }
+    return 'mobile';
+  } catch {
+    return 'desktop';
+  }
+}
+
+function subscribeFeedPreviewMode(onStoreChange) {
+  if (typeof window === 'undefined') return () => {};
+  const mqlHover = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(hover: hover) and (pointer: fine)')
+    : null;
+  const mqlMotion = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null;
+  const conn = navigator?.connection;
+
+  window.addEventListener('storage', onStoreChange);
+  mqlHover?.addEventListener?.('change', onStoreChange);
+  mqlMotion?.addEventListener?.('change', onStoreChange);
+  conn?.addEventListener?.('change', onStoreChange);
+
+  return () => {
+    window.removeEventListener('storage', onStoreChange);
+    mqlHover?.removeEventListener?.('change', onStoreChange);
+    mqlMotion?.removeEventListener?.('change', onStoreChange);
+    conn?.removeEventListener?.('change', onStoreChange);
+  };
+}
+
+export function useFeedPreviewMode() {
+  return useSyncExternalStore(
+    subscribeFeedPreviewMode,
+    readFeedPreviewModeSnapshot,
+    () => 'off'
+  );
+}
+
+// ==========================================
+// Shared Mobile Scroll-Stop Viewport Coordinator (YouTube Mobile Style)
+// Single IntersectionObserver + passive scroll listener shared across all cards.
+// ==========================================
+const MOBILE_SETTLE_MS = 380;
+const mobileRegistry = new Map(); // ownerId -> { element, ratio }
+const elementToOwner = new WeakMap();
+let mobileObserver = null;
+let mobileSettleTimer = null;
+let mobileListenersAttached = false;
+
+function pickBestMobileCard() {
+  if (typeof window === 'undefined' || document.hidden) return;
+  if (readFeedPreviewModeSnapshot() !== 'mobile') {
+    if (activePreviewSource === 'mobile') clearAllActivePreviews();
+    return;
+  }
+
+  const vh = window.innerHeight || 1;
+  // Natural mobile eye focus sits slightly above geometric center (~42% from top)
+  const focusY = vh * 0.42;
+  let bestOwner = null;
+  let bestDistance = Infinity;
+
+  for (const [ownerId, entry] of mobileRegistry.entries()) {
+    if (!entry.element || !entry.element.isConnected) continue;
+    if (entry.ratio < 0.7) continue;
+    const rect = entry.element.getBoundingClientRect();
+    if (rect.height <= 0 || rect.bottom <= 0 || rect.top >= vh) continue;
+    const visibleTop = Math.max(0, rect.top);
+    const visibleBottom = Math.min(vh, rect.bottom);
+    const liveRatio = Math.max(0, visibleBottom - visibleTop) / rect.height;
+    if (liveRatio < 0.7) continue;
+    const centerY = rect.top + rect.height / 2;
+    const distance = Math.abs(centerY - focusY);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestOwner = ownerId;
+    }
+  }
+
+  if (bestOwner) {
+    claimActivePreview(bestOwner, 'mobile');
+  } else if (activePreviewSource === 'mobile') {
+    clearAllActivePreviews();
+  }
+}
+
+function scheduleMobileSettle(delayMs = MOBILE_SETTLE_MS) {
+  if (mobileSettleTimer) clearTimeout(mobileSettleTimer);
+  mobileSettleTimer = setTimeout(() => {
+    mobileSettleTimer = null;
+    pickBestMobileCard();
+  }, delayMs);
+}
+
+function handleMobileScrollOrTouch() {
+  if (activePreviewSource === 'mobile') {
+    clearAllActivePreviews();
+  }
+  scheduleMobileSettle(MOBILE_SETTLE_MS);
+}
+
+function handleMobileVisibility() {
+  if (document.hidden) {
+    if (mobileSettleTimer) {
+      clearTimeout(mobileSettleTimer);
+      mobileSettleTimer = null;
+    }
+    if (activePreviewSource === 'mobile') clearAllActivePreviews();
+  } else if (mobileRegistry.size > 0) {
+    scheduleMobileSettle(MOBILE_SETTLE_MS);
+  }
+}
+
+function ensureMobileCoordinator() {
+  if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return;
+  if (!mobileObserver) {
+    mobileObserver = new IntersectionObserver(
+      (entries) => {
+        for (const ioEntry of entries) {
+          const ownerId = elementToOwner.get(ioEntry.target);
+          if (!ownerId) continue;
+          const rec = mobileRegistry.get(ownerId);
+          if (!rec) continue;
+          rec.ratio = ioEntry.isIntersecting ? ioEntry.intersectionRatio : 0;
+          if (rec.ratio < 0.5 && activePreviewOwner === ownerId && activePreviewSource === 'mobile') {
+            releaseActivePreview(ownerId);
+          }
+        }
+        if (mobileRegistry.size > 0 && !mobileSettleTimer) {
+          scheduleMobileSettle(MOBILE_SETTLE_MS);
+        }
+      },
+      { threshold: [0, 0.5, 0.7, 0.85, 1] }
+    );
+  }
+
+  if (!mobileListenersAttached) {
+    mobileListenersAttached = true;
+    window.addEventListener('scroll', handleMobileScrollOrTouch, { passive: true });
+    window.addEventListener('touchmove', handleMobileScrollOrTouch, { passive: true });
+    window.addEventListener('resize', handleMobileScrollOrTouch, { passive: true });
+    document.addEventListener('visibilitychange', handleMobileVisibility);
+  }
+}
+
+function teardownMobileCoordinatorIfEmpty() {
+  if (mobileRegistry.size > 0) return;
+  if (mobileSettleTimer) {
+    clearTimeout(mobileSettleTimer);
+    mobileSettleTimer = null;
+  }
+  if (mobileObserver) {
+    mobileObserver.disconnect();
+    mobileObserver = null;
+  }
+  if (mobileListenersAttached && typeof window !== 'undefined') {
+    mobileListenersAttached = false;
+    window.removeEventListener('scroll', handleMobileScrollOrTouch);
+    window.removeEventListener('touchmove', handleMobileScrollOrTouch);
+    window.removeEventListener('resize', handleMobileScrollOrTouch);
+    document.removeEventListener('visibilitychange', handleMobileVisibility);
+  }
+}
+
+export function registerMobilePreviewTarget(ownerId, element) {
+  if (!ownerId || !element) return () => {};
+  ensureMobileCoordinator();
+  if (!mobileObserver) return () => {};
+
+  mobileRegistry.set(ownerId, { element, ratio: 0 });
+  elementToOwner.set(element, ownerId);
+  mobileObserver.observe(element);
+
+  return () => {
+    const existing = mobileRegistry.get(ownerId);
+    if (existing?.element) {
+      try { mobileObserver?.unobserve(existing.element); } catch {}
+    }
+    mobileRegistry.delete(ownerId);
+    if (activePreviewOwner === ownerId && activePreviewSource === 'mobile') {
+      releaseActivePreview(ownerId);
+    }
+    teardownMobileCoordinatorIfEmpty();
+  };
+}

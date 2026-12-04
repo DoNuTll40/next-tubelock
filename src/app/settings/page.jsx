@@ -101,6 +101,7 @@ function SettingsContent() {
   const [defaultFit, setDefaultFit] = useState('fit');
   const [seekStep, setSeekStep] = useState(10);
   const [autoStats, setAutoStats] = useState(false);
+  const [hoverPreview, setHoverPreview] = useState(true);
   const [ageVerifiedAt, setAgeVerifiedAt] = useState(null);
 
   // Stats Summary
@@ -200,6 +201,7 @@ function SettingsContent() {
           const resolvedFit = userPrefs?.default_fit ?? localPlayer.default_fit ?? defaults?.fit ?? defaults?.default_fit ?? 'fit';
           const resolvedSeek = userPrefs?.seek_step ?? localPlayer.seek_step ?? defaults?.seekStep ?? defaults?.seek_step ?? 10;
           const resolvedStats = userPrefs?.auto_stats ?? localPlayer.auto_stats ?? defaults?.statsForNerds ?? defaults?.auto_stats ?? false;
+          const resolvedHoverPreview = userPrefs?.hover_preview ?? localPlayer.hover_preview ?? true;
 
           setVolume(resolvedVolume);
           setAutoplay(resolvedAutoplay);
@@ -207,6 +209,7 @@ function SettingsContent() {
           setDefaultFit(resolvedFit);
           setSeekStep(resolvedSeek);
           setAutoStats(resolvedStats);
+          setHoverPreview(resolvedHoverPreview);
 
           if (typeof userPrefs?.mature_age_verified_at === 'string' && userPrefs.mature_age_verified_at) {
             setAgeVerifiedAt(userPrefs.mature_age_verified_at);
@@ -226,6 +229,7 @@ function SettingsContent() {
                 default_fit: resolvedFit,
                 seek_step: resolvedSeek,
                 auto_stats: resolvedStats,
+                hover_preview: resolvedHoverPreview,
               }));
             } catch {}
           }
@@ -263,6 +267,7 @@ function SettingsContent() {
       default_fit: defaultFit,
       seek_step: seekStep,
       auto_stats: autoStats,
+      hover_preview: hoverPreview,
     };
     try {
       localStorage.setItem('tubelock_settings', JSON.stringify(playerPatch));
@@ -273,7 +278,7 @@ function SettingsContent() {
     dbSyncTimerRef.current = setTimeout(() => {
       void syncPreferencesToDb(playerPatch);
     }, 400);
-  }, [volume, autoplay, defaultSpeed, defaultFit, seekStep, autoStats, syncPreferencesToDb]);
+  }, [volume, autoplay, defaultSpeed, defaultFit, seekStep, autoStats, hoverPreview, syncPreferencesToDb]);
 
   const handleVerifyAdultAge = useCallback(async (ageVerification) => {
     setSaveStatus('saving');
@@ -355,6 +360,8 @@ function SettingsContent() {
             setAutoplay={setAutoplay}
             autoStats={autoStats}
             setAutoStats={setAutoStats}
+            hoverPreview={hoverPreview}
+            setHoverPreview={setHoverPreview}
             showHeading={!isMobile}
           />
         );

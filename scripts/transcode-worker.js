@@ -18,6 +18,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { neon } from '@neondatabase/serverless';
 import { getRenditionDimensions, getSourceResolutionLabel, supportsRendition } from '../src/lib/transcodeResolution.mjs';
+import { computePreviewDimensions, computePreviewReelPlan, PREVIEW_FILE_NAME, PREVIEW_FPS } from '../src/lib/previewReel.mjs';
 import { buildDolbyVisionHlsArgs, formatHevcCodec, getDolbyVisionSource, readHevcConfiguration, validateDolbyVisionHls } from './dolby-vision.mjs';
 import {
     ensureWorkerLogsColumn,
@@ -1071,7 +1072,7 @@ async function uploadBatchFilesAndCleanup(driveId, folderId, hlsOutputDir, fileN
         }
         if (
             cleanupTsAfterUpload &&
-            (f.endsWith('.ts') || f.endsWith('.m4s') || f.startsWith('init_') || f.startsWith('sprite_'))
+            (f.endsWith('.ts') || f.endsWith('.m4s') || f.startsWith('init_') || f.startsWith('sprite_') || f === PREVIEW_FILE_NAME)
         ) {
             try { fs.unlinkSync(fullPath); } catch (_) { }
         }
@@ -1079,6 +1080,125 @@ async function uploadBatchFilesAndCleanup(driveId, folderId, hlsOutputDir, fileN
 
     for (const f of playlistFiles) {
         await uploadFileToOneDrive(driveId, folderId, f, path.join(hlsOutputDir, f));
+    }
+}
+
+/**
+ * Generates a compact silent H.264 highlight reel (`preview.mp4`) from real moving
+ * clips evenly sampled across 6% -> 92% of the video using parallel fast input seeking.
+ */
+async function generateHoverPreviewReel({ rawFilePath, outputPath, duration, srcWidth, srcHeight, sdToneMapChain = '' }) {
+    const plan = computePreviewReelPlan(duration);
+    if (!plan || !plan.starts.length) return null;
+
+    const { width, height } = computePreviewDimensions(srcWidth, srcHeight);
+    const clipsDir = path.join(path.dirname(outputPath), 'preview_clips');
+    fs.mkdirSync(clipsDir, { recursive: true });
+    const startMs = Date.now();
+    const scaleChain = `fps=${PREVIEW_FPS},scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1${sdToneMapChain},format=yuv420p`;
+
+    const runQuick = (args, timeoutMs = 45000) =>
+        new Promise((resolve, reject) => {
+            const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+            let errText = '';
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    try { proc.kill('SIGKILL'); } catch (_) {}
+                    reject(new Error(`preview clip timed out (${Math.round(timeoutMs / 1000)}s)`));
+                }
+            }, timeoutMs);
+            proc.stderr.on('data', (d) => { if (errText.length < 1500) errText += d.toString(); });
+            proc.on('error', (err) => {
+                if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+            });
+            proc.on('close', (code) => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    if (code === 0) resolve();
+                    else reject(new Error(errText.trim() || `ffmpeg exited ${code}`));
+                }
+            });
+        });
+
+    try {
+        const clipTasks = plan.starts.map((startSec, idx) => ({
+            idx,
+            startSec,
+            clipPath: path.join(clipsDir, `clip_${String(idx).padStart(2, '0')}.mp4`),
+        }));
+        const concurrency = Math.max(1, Math.min(4, os.cpus()?.length || 4, clipTasks.length));
+        await runWithConcurrency(clipTasks, concurrency, async ({ startSec, clipPath }) => {
+            await runQuick([
+                '-y', '-v', 'error',
+                '-ss', String(startSec),
+                '-t', String(plan.clipDurationSec),
+                '-i', rawFilePath,
+                '-map', '0:V:0',
+                '-an',
+                '-vf', scaleChain,
+                '-c:v', 'libx264',
+                '-preset', 'veryfast',
+                '-profile:v', 'main',
+                '-level', '3.1',
+                '-crf', '28',
+                '-maxrate', '480k',
+                '-bufsize', '960k',
+                '-g', String(PREVIEW_FPS * 2),
+                '-keyint_min', String(PREVIEW_FPS * 2),
+                '-sc_threshold', '0',
+                '-pix_fmt', 'yuv420p',
+                clipPath,
+            ]);
+        });
+
+        const validClips = clipTasks
+            .map((t) => t.clipPath)
+            .filter((p) => fs.existsSync(p) && fs.statSync(p).size > 0);
+        if (!validClips.length) return null;
+
+        if (validClips.length === 1) {
+            await runQuick([
+                '-y', '-v', 'error',
+                '-i', validClips[0],
+                '-c', 'copy',
+                '-movflags', '+faststart',
+                outputPath,
+            ]);
+        } else {
+            const listPath = path.join(clipsDir, 'concat.txt');
+            fs.writeFileSync(
+                listPath,
+                validClips.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'),
+                'utf8'
+            );
+            await runQuick([
+                '-y', '-v', 'error',
+                '-f', 'concat',
+                '-safe', '0',
+                '-i', listPath,
+                '-c', 'copy',
+                '-movflags', '+faststart',
+                outputPath,
+            ]);
+        }
+
+        const stat = fs.statSync(outputPath);
+        return {
+            bytes: stat.size,
+            clipCount: validClips.length,
+            clipDurationSec: plan.clipDurationSec,
+            totalDurationSec: Number((validClips.length * plan.clipDurationSec).toFixed(1)),
+            width,
+            height,
+            elapsedSec: Number(((Date.now() - startMs) / 1000).toFixed(1)),
+        };
+    } finally {
+        try {
+            if (fs.existsSync(clipsDir)) fs.rmSync(clipsDir, { recursive: true, force: true });
+        } catch (_) {}
     }
 }
 
@@ -2186,8 +2306,30 @@ async function runLaneFastSd({
         );
     }
 
+    // Best-effort Hover Preview Reel (preview.mp4: 8-12 real moving highlight clips across 6% -> 92%)
+    try {
+        const previewPath = path.join(hlsOutputDir, PREVIEW_FILE_NAME);
+        const previewInfo = await generateHoverPreviewReel({
+            rawFilePath,
+            outputPath: previewPath,
+            duration,
+            srcWidth,
+            srcHeight,
+            sdToneMapChain,
+        });
+        if (previewInfo) {
+            const kb = (previewInfo.bytes / 1024).toFixed(0);
+            await logger.log(
+                `🎞️ สร้าง Hover Preview Reel (${PREVIEW_FILE_NAME}) สำเร็จ: ${previewInfo.clipCount} ช่วง × ${previewInfo.clipDurationSec}s = ${previewInfo.totalDurationSec}s (${previewInfo.width}×${previewInfo.height} • ${kb} KB ใน ${previewInfo.elapsedSec}s)`,
+                { level: 'success', toDb: true }
+            );
+        }
+    } catch (previewErr) {
+        await logger.log(`⚠️ สร้าง ${PREVIEW_FILE_NAME} ไม่สำเร็จ (ข้ามได้ไม่กระทบ HLS): ${previewErr.message}`, { level: 'warn', toDb: false });
+    }
+
     const pass1Files = fs.readdirSync(hlsOutputDir).filter(
-        (f) => f !== 'master.m3u8' && (f.includes('144p') || f.includes('thumbnails') || f.startsWith('sprite_'))
+        (f) => f !== 'master.m3u8' && (f.includes('144p') || f.includes('thumbnails') || f.startsWith('sprite_') || f === PREVIEW_FILE_NAME)
     );
     await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, pass1Files, true, 'Pass 1 (144p)');
 

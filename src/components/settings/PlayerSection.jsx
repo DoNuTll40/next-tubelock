@@ -86,7 +86,7 @@ function PlayerToggle({ title, description, checked, onChange }) {
   );
 }
 
-export default function PlayerSection({ defaultSpeed, setDefaultSpeed, defaultFit, setDefaultFit, seekStep, setSeekStep, volume, setVolume, autoplay, setAutoplay, autoStats, setAutoStats, showHeading = true }) {
+export default function PlayerSection({ defaultSpeed, setDefaultSpeed, defaultFit, setDefaultFit, seekStep, setSeekStep, volume, setVolume, autoplay, setAutoplay, autoStats, setAutoStats, hoverPreview = true, setHoverPreview, showHeading = true }) {
   const volumeId = useId();
   const percent = Math.round(volume * 100);
   return (
@@ -119,6 +119,14 @@ export default function PlayerSection({ defaultSpeed, setDefaultSpeed, defaultFi
 
       <SettingCard title="การเล่นอัตโนมัติและสถิติ">
         <PlayerToggle title="เล่นคลิปถัดไปอัตโนมัติ" description="เริ่มวิดีโอถัดไปเมื่อคลิปปัจจุบันจบ" checked={autoplay} onChange={setAutoplay} />
+        {typeof setHoverPreview === 'function' && (
+          <PlayerToggle
+            title="เล่นวิดีโอตัวอย่างอัตโนมัติบนฟีด"
+            description="แสดงคลิปตัวอย่างแต่ละช่วงเมื่อชี้เมาส์บนคอม หรือหยุดเลื่อนบนมือถือ"
+            checked={hoverPreview}
+            onChange={setHoverPreview}
+          />
+        )}
         <PlayerToggle title="แสดงสถิติเครื่องเล่น" description="แสดง FPS บิตเรต โคเดก และบัฟเฟอร์ขณะเล่น" checked={autoStats} onChange={setAutoStats} />
       </SettingCard>
     </div>

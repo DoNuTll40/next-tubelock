@@ -433,6 +433,22 @@ export default function UploadPage() {
       } catch {
         throw new Error('เก็บคำอธิบายในฉบับร่างของเบราว์เซอร์ไม่สำเร็จ กรุณาลองอีกครั้ง');
       }
+
+      // Persist description & attached images directly to Neon DB immediately so edits
+      // made on /upload (even after the video is QUEUED / PROCESSING / READY) appear on /watch right away.
+      const patchRes = await fetch(`/api/videos/${videoId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description: next }),
+      }).catch(() => null);
+      if (!patchRes || !patchRes.ok) {
+        const patchErr = await patchRes?.json().catch(() => null);
+        if (['QUEUED', 'PROCESSING', 'TRANSCODING', 'READY'].includes(currentStatus)) {
+          throw new Error(patchErr?.error || 'บันทึกคำอธิบายลงฐานข้อมูลไม่สำเร็จ กรุณาลองกดเสร็จสิ้นอีกครั้ง');
+        }
+      } else {
+        addLog('💾 บันทึกคำอธิบายและภาพแนบลงฐานข้อมูลแล้ว (อัปเดตหน้า Watch ทันที)');
+      }
     }
     descriptionRef.current = next;
     setDescription(next);
@@ -535,7 +551,13 @@ export default function UploadPage() {
         let draft;
         try { draft = JSON.parse(localStorage.getItem(`tubelock_upload_${id}`)); } catch {}
         setTitle(titleRef.current = draft?.title ?? job.title);
-        setDescription(descriptionRef.current = draft?.description ?? job.description);
+        const restoredDescription = draft?.description ?? job.description;
+        setDescription(descriptionRef.current = restoredDescription);
+        const isDefaultPlaceholderDesc =
+          !job.description || job.description === 'สตรีมมิ่งผ่าน HLS Multi-bitrate (Serverless HLS Engine)';
+        if (draft?.description && isDefaultPlaceholderDesc && draft.description !== job.description) {
+          void persistVideoPatch(id, { description: draft.description });
+        }
         setSourceLanguage(sourceLanguageRef.current = normalizeVideoLanguageCode(draft?.sourceLanguage ?? job.sourceLanguage ?? ''));
         setCategory(categoryRef.current = draft?.category ?? job.category);
         setTags(tagsRef.current = draft?.tags ?? job.tags);

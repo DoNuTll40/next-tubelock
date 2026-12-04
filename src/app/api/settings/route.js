@@ -57,6 +57,9 @@ function sanitizeUserPreferences(input) {
   if (typeof input.auto_stats === 'boolean') {
     out.auto_stats = input.auto_stats;
   }
+  if (typeof input.hover_preview === 'boolean') {
+    out.hover_preview = input.hover_preview;
+  }
   if (typeof input.allow_18plus === 'boolean') {
     out.allow_18plus = input.allow_18plus;
   }
