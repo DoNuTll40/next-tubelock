@@ -1,0 +1,83 @@
+.flame {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, currentColor 38%, transparent));
+}
+
+.ember {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .flame,
+  .core {
+    transform-origin: 12px 21px;
+  }
+
+  .flame {
+    animation: flame-sway 1.7s ease-in-out -0.2s infinite;
+  }
+
+  .core {
+    animation: flame-flicker 1.7s ease-in-out -0.2s infinite;
+  }
+
+  .ember {
+    --ember-drift: 4px;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: ember-rise 2.3s linear -0.55s infinite;
+  }
+
+  .emberLeft {
+    --ember-drift: -5px;
+    animation-duration: 2.8s;
+    animation-delay: -1.85s;
+  }
+}
+
+@keyframes flame-sway {
+  24% {
+    transform: skewX(-13deg) scaleY(1.17);
+  }
+
+  55% {
+    transform: skewX(10deg) scaleX(1.09) scaleY(0.86);
+  }
+
+  78% {
+    transform: skewX(-6deg) scaleY(1.09);
+  }
+}
+
+@keyframes flame-flicker {
+  28% {
+    transform: scale(0.86, 1.14);
+  }
+
+  62% {
+    transform: scale(1.14, 0.83);
+  }
+}
+
+@keyframes ember-rise {
+  0%,
+  8% {
+    opacity: 0;
+    transform: translateY(3px) scale(0.55);
+  }
+
+  24% {
+    opacity: 0.95;
+    transform: translate(calc(var(--ember-drift) * 0.28), -5px);
+  }
+
+  56% {
+    opacity: 0.72;
+    transform: translate(var(--ember-drift), -18px) scale(0.8);
+  }
+
+  74%,
+  100% {
+    opacity: 0;
+    transform: translate(var(--ember-drift), -23px) scale(0.35);
+  }
+}

@@ -70,6 +70,7 @@ export async function GET(request) {
                   'label', vv.label,
                   'badge', vv.badge,
                   'status', vv.status,
+                  'transcode_progress', vv.transcode_progress,
                   'is_default', vv.is_default
                 ) ORDER BY vv.sort_order ASC, vv.id ASC
               ),

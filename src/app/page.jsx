@@ -4,11 +4,14 @@ import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } fr
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import VideoCard from '@/components/VideoCard';
+import VideoUploadBadge from '@/components/VideoUploadBadge';
 import CategoryChips from '@/components/CategoryChips';
+import MatureFeedFlameIcon from '@/components/icons/MatureFeedFlameIcon';
 import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import FeedSkeleton from '@/components/FeedSkeleton';
-import { Eye, EyeOff, Film, Flame, Loader2, LockKeyhole } from 'lucide-react';
+import { Eye, EyeOff, Film, Loader2, LockKeyhole } from 'lucide-react';
 import { formatResolutionBadge, isMatureVideo } from '@/lib/videoUtils';
+import { getActiveVideoUpload } from '@/lib/videoUploadProgress';
 import {
   FEED_CACHE_KEY,
   formatMatureUnlockSummary,
@@ -20,6 +23,7 @@ import {
 import { useMaturePreference } from '@/lib/usePosterPreference';
 
 import { useViewMode } from '@/context/ViewModeContext';
+import { useSession } from '@/context/SessionContext';
 
 // Window-level SPA feed cache + scroll/category restoration (survives route transitions & HMR chunk reloads!)
 const FEED_CACHE_FRESH_MS = 10 * 60_000;
@@ -39,6 +43,8 @@ function writeFeedCache(patch) {
 
 export default function FeedPage() {
   const { isMobile } = useViewMode();
+  const session = useSession();
+  const viewerId = session?.id;
   const maturePref = useMaturePreference();
   const [videos, setVideos] = useState(() => {
     const cache = readFeedCache();
@@ -54,6 +60,53 @@ export default function FeedPage() {
     return !(Array.isArray(cache?.videos) && cache?.matureMode === currentMode);
   });
   const [activeCategory, setActiveCategory] = useState(() => readFeedCache()?.category || 'all');
+  const [uploadSnapshot, setUploadSnapshot] = useState(null);
+  const hasManagedVideos = viewerId != null && videos.some((video) => session.isAdmin || String(video.user_id) === String(viewerId));
+  const activeUploads = hasManagedVideos && uploadSnapshot?.viewerId === viewerId ? uploadSnapshot.jobs : null;
+
+  useEffect(() => {
+    if (!hasManagedVideos) return;
+
+    const controller = new AbortController();
+    let timer;
+    let hasJobs = true;
+
+    async function refreshUploads() {
+      try {
+        if (document.hidden) return;
+        const response = await fetch('/api/videos/queue?summary=1', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          hasJobs = false;
+          setUploadSnapshot(null);
+          return;
+        }
+        if (!response.ok) return;
+
+        const { queue } = await response.json();
+        const jobs = new Map();
+        for (const item of queue) {
+          const upload = getActiveVideoUpload(item.status, item.transcodeProgress);
+          if (upload) jobs.set(String(item.id), upload);
+        }
+        hasJobs = jobs.size > 0;
+        if (!controller.signal.aborted) setUploadSnapshot({ viewerId, jobs });
+      } catch (error) {
+        if (!controller.signal.aborted) console.warn('Failed to load active uploads:', error);
+      } finally {
+        if (!controller.signal.aborted && hasJobs) timer = setTimeout(refreshUploads, 10_000);
+      }
+    }
+
+    void refreshUploads();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [hasManagedVideos, viewerId]);
 
   useEffect(() => {
     writeFeedCache({ category: activeCategory });
@@ -280,7 +333,7 @@ export default function FeedPage() {
                 className="inline-flex items-center gap-1.5 hover:opacity-80 transition"
               >
                 {maturePref.onlyMature ? (
-                  <Flame aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                  <MatureFeedFlameIcon />
                 ) : maturePref.showPosters ? (
                   <Eye aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                 ) : (
@@ -368,16 +421,20 @@ export default function FeedPage() {
         ) : (
           /* YOUTUBE PC & MOBILE RESPONSIVE VIDEO GRID */
           <div className={isMobile ? "grid grid-cols-1 gap-y-5 max-w-xl mx-auto" : "grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 items-start gap-y-4 "}>
-            {filteredVideos.map((vid) => (
-              <div key={vid.id}>
-                <VideoCard
-                  video={vid}
-                  onDelete={(deletedId) => {
-                    setVideos((prev) => prev.filter((v) => v.id !== deletedId));
-                  }}
-                />
-              </div>
-            ))}
+            {filteredVideos.map((vid) => {
+              const upload = activeUploads?.get(String(vid.id));
+              return (
+                <div key={vid.id}>
+                  <VideoCard
+                    video={vid}
+                    thumbnailOverlay={upload && <VideoUploadBadge upload={upload} />}
+                    onDelete={(deletedId) => {
+                      setVideos((prev) => prev.filter((v) => v.id !== deletedId));
+                    }}
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
       </AnimatedTabPanel>

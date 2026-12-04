@@ -30,12 +30,14 @@ import {
 } from 'lucide-react';
 import DeleteVideoModal from '@/components/DeleteVideoModal';
 import VideoCard from '@/components/VideoCard';
+import VideoUploadBadge from '@/components/VideoUploadBadge';
 import { AnimatedTabPanel, AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import { getVisibilityMeta } from '@/lib/videoVisibility';
 import { useSession } from '@/context/SessionContext';
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import { usePosterReveal } from '@/lib/usePosterReveal';
 import { invalidateClientVideoCache } from '@/lib/playbackResolver';
+import { getActiveVideoUpload } from '@/lib/videoUploadProgress';
 import {
   encodeVideoSlug,
   formatResolutionBadge,
@@ -61,35 +63,35 @@ function formatThaiDate(iso) {
   }
 }
 
-function getStatusMeta(status, progress = 0) {
-  const s = String(status || '').toUpperCase();
+function getStatusMeta(video) {
+  const s = String(video.status || '').toUpperCase();
+  const upload = getActiveVideoUpload(s, video.transcode_progress);
+  if (upload) return { upload };
+
   if (s === 'READY') {
+    for (const version of video.version_badges || []) {
+      const versionUpload = getActiveVideoUpload(version.status, version.transcode_progress);
+      if (versionUpload) return { upload: versionUpload };
+    }
     return {
       label: 'พร้อมรับชม',
       badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25',
-      isProcessing: false,
     };
   }
   if (s === 'FAILED') {
     return {
       label: 'ล้มเหลว',
       badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25',
-      isProcessing: false,
-    };
-  }
-  if (s === 'TRANSCODING' || s === 'PROCESSING') {
-    const pct = Number(progress) || 0;
-    return {
-      label: pct > 0 ? `กำลังแปลง ${pct}%` : 'กำลังประมวลผล',
-      badgeClass: 'bg-[#FF7A00]/15 text-[#FF7A00] border-[#FF7A00]/30',
-      isProcessing: true,
     };
   }
   return {
     label: s || 'รอดำเนินการ',
     badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25',
-    isProcessing: true,
   };
+}
+
+function isStudioProcessing(video, status) {
+  return status !== 'FAILED' && (status !== 'READY' || Boolean(getStatusMeta(video).upload));
 }
 
 function getRatingMeta(rating) {
@@ -303,7 +305,7 @@ function StudioVideoCard({
 }) {
   const watchSlug = encodeVideoSlug(video.id, video.category) || String(video.id);
   const watchHref = `/watch/${watchSlug}`;
-  const statusMeta = getStatusMeta(video.status, video.transcode_progress);
+  const statusMeta = getStatusMeta(video);
   const subtitleCount = Number(video.subtitle_count) || 0;
   const isMenuOpen = openMenuId === video.id;
   const isMature = isMatureVideo(video);
@@ -315,16 +317,13 @@ function StudioVideoCard({
     author_picture: video.author_picture || session?.picture || '',
   };
 
-  const progressOverride = statusMeta.isProcessing
-    ? Math.min(100, Math.max(8, Number(video.transcode_progress) || 12))
-    : 0;
-
   return (
     <VideoCard
       video={normalizedVideo}
       href={`/videos/${video.id}/edit`}
       enablePrewarm={false}
-      progressPctOverride={progressOverride}
+      progressPctOverride={statusMeta.upload?.progress ?? 0}
+      thumbnailOverlay={statusMeta.upload && <VideoUploadBadge upload={statusMeta.upload} />}
       isMenuOpen={isMenuOpen}
       renderMeta={() => (
         <div className="flex flex-col text-[12px] text-[#8C857B] dark:text-[#AAAAAA] mt-1 leading-normal">
@@ -332,9 +331,11 @@ function StudioVideoCard({
             {normalizedVideo.author_name} • {formatThaiDate(video.created_at)}
           </span>
           <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-[#8C857B] dark:text-[#888888] mt-0.5">
-            <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${statusMeta.badgeClass}`}>
-              {statusMeta.label}
-            </span>
+            {!statusMeta.upload && (
+              <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${statusMeta.badgeClass}`}>
+                {statusMeta.label}
+              </span>
+            )}
             {(() => {
               const vis = getVisibilityMeta(video.visibility);
               const VisIcon = vis.id === 'private' ? Lock : vis.id === 'unlisted' ? Link2 : Globe;
@@ -396,7 +397,7 @@ function StudioVideoRow({
 
   const watchSlug = encodeVideoSlug(video.id, video.category) || String(video.id);
   const watchHref = `/watch/${watchSlug}`;
-  const statusMeta = getStatusMeta(video.status, video.transcode_progress);
+  const statusMeta = getStatusMeta(video);
   const ratingMeta = getRatingMeta(video.content_rating);
   const subtitleCount = Number(video.subtitle_count) || 0;
   const isMenuOpen = openMenuId === video.id;
@@ -415,6 +416,7 @@ function StudioVideoRow({
           revealedPoster={revealedPoster}
           onReveal={revealPoster}
         >
+          {statusMeta.upload && <VideoUploadBadge upload={statusMeta.upload} />}
           {Number(video.duration) > 0 && (
             <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-white text-[10px] font-mono font-semibold">
               {formatVideoDuration(video.duration)}
@@ -441,9 +443,11 @@ function StudioVideoRow({
         </p>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
-          <span className={`px-2 py-0.5 rounded-md border ${statusMeta.badgeClass}`}>
-            {statusMeta.label}
-          </span>
+          {!statusMeta.upload && (
+            <span className={`px-2 py-0.5 rounded-md border ${statusMeta.badgeClass}`}>
+              {statusMeta.label}
+            </span>
+          )}
           {(() => {
             const vis = getVisibilityMeta(video.visibility);
             const VisIcon = vis.id === 'private' ? Lock : vis.id === 'unlisted' ? Link2 : Globe;
@@ -575,7 +579,7 @@ export default function StudioContentPage() {
       const s = String(v.status || '').toUpperCase();
       if (s === 'READY') c.ready += 1;
       else if (s === 'FAILED') c.failed += 1;
-      else c.processing += 1;
+      if (isStudioProcessing(v, s)) c.processing += 1;
 
       if (Number(v.subtitle_count) > 0) c.subtitled += 1;
       if (isMatureVideo(v)) c.mature += 1;
@@ -589,7 +593,7 @@ export default function StudioContentPage() {
       const s = String(v.status || '').toUpperCase();
       if (filterTab === 'ready' && s !== 'READY') return false;
       if (filterTab === 'failed' && s !== 'FAILED') return false;
-      if (filterTab === 'processing' && (s === 'READY' || s === 'FAILED')) return false;
+      if (filterTab === 'processing' && !isStudioProcessing(v, s)) return false;
       if (filterTab === 'subtitled' && Number(v.subtitle_count || 0) === 0) return false;
       if (filterTab === 'mature' && !isMatureVideo(v)) return false;
 
