@@ -93,7 +93,9 @@ export async function GET(request, context) {
 
     // Verify exact tag match (so #4EVE doesn't accidentally match #4EVEFan from ILIKE)
     const matched = rows.filter((row) => {
-      if (!maturePref.showInFeed && isMatureVideo(row)) return false;
+      const mature = isMatureVideo(row);
+      if (!maturePref.showInFeed && mature) return false;
+      if (maturePref.onlyMature && !mature) return false;
       const arrayMatch = Array.isArray(row.tags) && row.tags.some(
         (t) => String(t || '').replace(/^#+/, '').trim().toLowerCase() === lowerTag
       );

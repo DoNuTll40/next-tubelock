@@ -195,9 +195,11 @@ export async function GET(request) {
     });
 
     const maturePref = await resolveServerMaturePreference(cookieStore, userId, sql);
-    const visibleRows = maturePref.showInFeed
-      ? sanitizedRows
-      : sanitizedRows.filter((v) => !isMatureVideo(v));
+    const visibleRows = maturePref.onlyMature
+      ? sanitizedRows.filter((v) => isMatureVideo(v))
+      : maturePref.showInFeed
+        ? sanitizedRows
+        : sanitizedRows.filter((v) => !isMatureVideo(v));
 
     let rankedRows = visibleRows;
     try {
@@ -226,12 +228,14 @@ export async function GET(request) {
         rankedRows = rankHomeFeedVideos(visibleRows, userProfile, {
           allow18Plus,
           includeMature: maturePref.showInFeed,
+          onlyMature: Boolean(maturePref.onlyMature),
           seed: hourSeed,
         });
       } else {
         rankedRows = rankHomeFeedVideos(visibleRows, null, {
           allow18Plus: false,
           includeMature: false,
+          onlyMature: false,
           seed: hourSeed,
         });
       }

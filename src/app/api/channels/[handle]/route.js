@@ -103,9 +103,11 @@ export async function GET(request, context) {
     ]);
 
     let totalViews = 0;
-    const visibleVideoRows = maturePref.showInFeed
-      ? videoRows
-      : videoRows.filter((row) => !isMatureVideo(row));
+    const visibleVideoRows = maturePref.onlyMature
+      ? videoRows.filter((row) => isMatureVideo(row))
+      : maturePref.showInFeed
+        ? videoRows
+        : videoRows.filter((row) => !isMatureVideo(row));
     const videos = visibleVideoRows.map((row) => {
       const views = Number(row.views_count || 0);
       totalViews += views;

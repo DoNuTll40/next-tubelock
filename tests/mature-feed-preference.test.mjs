@@ -32,6 +32,7 @@ test('parseMaturePreferenceFromValues handles hidden, masked, visible, timed 1h,
   assert.deepEqual(parseMaturePreferenceFromValues('', '', now), {
     mode: MATURE_MODES.HIDDEN,
     showInFeed: false,
+    onlyMature: false,
     showPosters: false,
     duration: null,
     expiresAt: null,
@@ -41,14 +42,23 @@ test('parseMaturePreferenceFromValues handles hidden, masked, visible, timed 1h,
   const maskedSession = parseMaturePreferenceFromValues('masked', 'session', now);
   assert.equal(maskedSession.mode, MATURE_MODES.MASKED);
   assert.equal(maskedSession.showInFeed, true);
+  assert.equal(maskedSession.onlyMature, false);
   assert.equal(maskedSession.showPosters, false);
   assert.equal(maskedSession.duration, MATURE_UNLOCK_DURATIONS.SESSION);
 
   const visibleDevice = parseMaturePreferenceFromValues('visible', 'device', now);
   assert.equal(visibleDevice.mode, MATURE_MODES.VISIBLE);
   assert.equal(visibleDevice.showInFeed, true);
+  assert.equal(visibleDevice.onlyMature, false);
   assert.equal(visibleDevice.showPosters, true);
   assert.equal(visibleDevice.duration, MATURE_UNLOCK_DURATIONS.DEVICE);
+
+  const onlySession = parseMaturePreferenceFromValues('only', 'session', now);
+  assert.equal(onlySession.mode, MATURE_MODES.ONLY);
+  assert.equal(onlySession.showInFeed, true);
+  assert.equal(onlySession.onlyMature, true);
+  assert.equal(onlySession.showPosters, true);
+  assert.equal(onlySession.duration, MATURE_UNLOCK_DURATIONS.SESSION);
 
   const activeOneHour = parseMaturePreferenceFromValues('visible', `1h:${now + 1_800_000}`, now);
   assert.equal(activeOneHour.mode, MATURE_MODES.VISIBLE);
@@ -119,7 +129,19 @@ test('resolveServerMaturePreference enforces login and DB age verification with 
   assert.equal(unverified.showPosters, false);
   assert.equal(dbCalls, 1);
 
-  // Logged-in WITH persisted age verification unlocks cleanly
+  // Logged-in WITH persisted age verification unlocks cleanly (including mature-only feed)
+  const verifiedOnly = await resolveServerMaturePreference(
+    makeCookieStore({ [MATURE_FEED_COOKIE]: 'only', [MATURE_META_COOKIE]: 'session' }),
+    42,
+    makeSql('2026-12-04T02:00:00.000Z')
+  );
+  assert.equal(verifiedOnly.mode, MATURE_MODES.ONLY);
+  assert.equal(verifiedOnly.showInFeed, true);
+  assert.equal(verifiedOnly.onlyMature, true);
+  assert.equal(verifiedOnly.showPosters, true);
+  assert.equal(verifiedOnly.ageVerified, true);
+  assert.equal(dbCalls, 2);
+
   const verified = await resolveServerMaturePreference(
     makeCookieStore({ [MATURE_FEED_COOKIE]: 'masked', [MATURE_META_COOKIE]: 'session' }),
     42,
@@ -127,9 +149,10 @@ test('resolveServerMaturePreference enforces login and DB age verification with 
   );
   assert.equal(verified.mode, MATURE_MODES.MASKED);
   assert.equal(verified.showInFeed, true);
+  assert.equal(verified.onlyMature, false);
   assert.equal(verified.showPosters, false);
   assert.equal(verified.ageVerified, true);
-  assert.equal(dbCalls, 2);
+  assert.equal(dbCalls, 3);
 });
 
 test('rankHomeFeedVideos and rankRelatedVideos respect includeMature / allowMature gates', () => {
@@ -145,9 +168,15 @@ test('rankHomeFeedVideos and rankRelatedVideos respect includeMature / allowMatu
   const mixedFeed = rankHomeFeedVideos(candidates, null, { includeMature: true, allow18Plus: true });
   assert.deepEqual(mixedFeed.map((v) => v.id).sort(), [1, 2, 3]);
 
+  const onlyMatureFeed = rankHomeFeedVideos(candidates, null, { includeMature: true, onlyMature: true, allow18Plus: true });
+  assert.deepEqual(onlyMatureFeed.map((v) => v.id), [2]);
+
   const cleanRelated = rankRelatedVideos(candidates[0], candidates, { allowMature: false });
   assert.deepEqual(cleanRelated.map((v) => v.id), [3]);
 
   const mixedRelated = rankRelatedVideos(candidates[0], candidates, { allowMature: true });
   assert.deepEqual(mixedRelated.map((v) => v.id).sort(), [2, 3]);
+
+  const onlyMatureRelated = rankRelatedVideos(candidates[0], candidates, { allowMature: true, onlyMature: true });
+  assert.deepEqual(onlyMatureRelated.map((v) => v.id), [2]);
 });

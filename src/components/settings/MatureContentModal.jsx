@@ -17,6 +17,7 @@ import {
   Check,
   Clock,
   Eye,
+  Flame,
   Loader2,
   LockKeyhole,
   Monitor,
@@ -195,6 +196,7 @@ function MatureContentModalDialog({
   const effectiveBirthDay =
     birthDay && Number(birthDay) > maxDayInMonth ? String(maxDayInMonth) : birthDay;
 
+  const isOnlyTarget = targetMode === MATURE_MODES.ONLY;
   const isVisibleTarget = targetMode === MATURE_MODES.VISIBLE;
   const birthDateFilled = Boolean(effectiveBirthDay && birthMonth && birthYear);
   const canSubmit =
@@ -392,7 +394,9 @@ function MatureContentModalDialog({
           >
             <div className="flex items-start gap-3 min-w-0">
               <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-[#FF7A00]/12 border border-[#FF7A00]/25 text-[#FF7A00] flex items-center justify-center shrink-0 mt-0.5">
-                {isVisibleTarget ? (
+                {isOnlyTarget ? (
+                  <Flame className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-rose-500" />
+                ) : isVisibleTarget ? (
                   <Eye className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
                 ) : (
                   <LockKeyhole className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
@@ -403,14 +407,18 @@ function MatureContentModalDialog({
                   id={titleId}
                   className="text-sm sm:text-base font-bold text-[#212529] dark:text-[#F1F1F1] leading-snug"
                 >
-                  {isVisibleTarget
-                    ? 'ยืนยันการแสดงเนื้อหา 18+ แบบเปิดภาพปก'
-                    : 'ยืนยันการแสดงเนื้อหา 18+ ในฟีด (ซ่อนภาพปก)'}
+                  {isOnlyTarget
+                    ? 'ยืนยันการเปิดโหมดเฉพาะฟีด 18+'
+                    : isVisibleTarget
+                      ? 'ยืนยันการแสดงเนื้อหา 18+ แบบเปิดภาพปก'
+                      : 'ยืนยันการแสดงเนื้อหา 18+ ในฟีด (ซ่อนภาพปก)'}
                 </h3>
                 <p className="text-[11px] sm:text-xs text-[#6F665D] dark:text-[#AAAAAA] mt-0.5 leading-relaxed">
-                  {isVisibleTarget
-                    ? 'วิดีโอเรตผู้ใหญ่จะปรากฏปนในหน้าแรก ค้นหา และคลิปแนะนำ พร้อมเปิดภาพปกจริงอัตโนมัติ'
-                    : 'วิดีโอเรตผู้ใหญ่จะปรากฏปนในหน้าแรก ค้นหา และคลิปแนะนำ โดยยังคงหน้ากากบังภาพปกไว้ก่อน'}
+                  {isOnlyTarget
+                    ? 'หน้าแรก ค้นหา แฮชแท็ก ช่อง และคลิปแนะนำจะแสดงเฉพาะวิดีโอ 18+ อย่างเดียว พร้อมเปิดภาพปกจริงอัตโนมัติ'
+                    : isVisibleTarget
+                      ? 'วิดีโอเรตผู้ใหญ่จะปรากฏปนในหน้าแรก ค้นหา และคลิปแนะนำ พร้อมเปิดภาพปกจริงอัตโนมัติ'
+                      : 'วิดีโอเรตผู้ใหญ่จะปรากฏปนในหน้าแรก ค้นหา และคลิปแนะนำ โดยยังคงหน้ากากบังภาพปกไว้ก่อน'}
                 </p>
               </div>
             </div>
@@ -616,9 +624,13 @@ function MatureContentModalDialog({
                 className="mt-0.5 w-4 h-4 rounded accent-[#FF7A00] cursor-pointer shrink-0"
               />
               <span className="text-[11px] sm:text-xs text-[#3A352F] dark:text-[#CCCCCC] leading-relaxed">
-                {isAgeVerified
-                  ? 'ฉันเข้าใจว่าเนื้อหาจำกัดอายุ 18+ จะปรากฏปนในหน้าแรก ผลการค้นหา และรายการแนะนำบนอุปกรณ์นี้ (สามารถกดซ่อนกลับได้ทันทีทุกเมื่อ)'
-                  : 'ฉันยืนยันว่ามีอายุครบ 18 ปีบริบูรณ์ขึ้นไป และเข้าใจว่าเนื้อหาจำกัดอายุจะปรากฏปนในหน้าแรก ผลการค้นหา และรายการแนะนำ'}
+                {isOnlyTarget
+                  ? isAgeVerified
+                    ? 'ฉันเข้าใจว่าฟีดบนอุปกรณ์นี้จะแสดงเฉพาะเนื้อหาจำกัดอายุ 18+ เท่านั้น (สามารถกดซ่อนกลับได้ทันทีทุกเมื่อ)'
+                    : 'ฉันยืนยันว่ามีอายุครบ 18 ปีบริบูรณ์ขึ้นไป และเข้าใจว่าฟีดบนอุปกรณ์นี้จะแสดงเฉพาะเนื้อหาจำกัดอายุ 18+ เท่านั้น'
+                  : isAgeVerified
+                    ? 'ฉันเข้าใจว่าเนื้อหาจำกัดอายุ 18+ จะปรากฏปนในหน้าแรก ผลการค้นหา และรายการแนะนำบนอุปกรณ์นี้ (สามารถกดซ่อนกลับได้ทันทีทุกเมื่อ)'
+                    : 'ฉันยืนยันว่ามีอายุครบ 18 ปีบริบูรณ์ขึ้นไป และเข้าใจว่าเนื้อหาจำกัดอายุจะปรากฏปนในหน้าแรก ผลการค้นหา และรายการแนะนำ'}
               </span>
             </label>
 

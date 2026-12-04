@@ -18,6 +18,7 @@ function sameMatureState(a, b) {
   return (
     a.mode === b.mode &&
     a.showInFeed === b.showInFeed &&
+    a.onlyMature === b.onlyMature &&
     a.showPosters === b.showPosters &&
     a.duration === b.duration &&
     a.expiresAt === b.expiresAt
@@ -35,6 +36,7 @@ function getClientMatureSnapshot() {
 const SERVER_VISIBLE_SNAPSHOT = Object.freeze({
   mode: MATURE_MODES.VISIBLE,
   showInFeed: true,
+  onlyMature: false,
   showPosters: true,
   duration: MATURE_UNLOCK_DURATIONS.SESSION,
   expiresAt: null,

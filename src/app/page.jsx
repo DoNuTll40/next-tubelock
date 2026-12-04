@@ -7,7 +7,7 @@ import VideoCard from '@/components/VideoCard';
 import CategoryChips from '@/components/CategoryChips';
 import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import FeedSkeleton from '@/components/FeedSkeleton';
-import { Eye, EyeOff, Film, Loader2, LockKeyhole } from 'lucide-react';
+import { Eye, EyeOff, Film, Flame, Loader2, LockKeyhole } from 'lucide-react';
 import { formatResolutionBadge, isMatureVideo } from '@/lib/videoUtils';
 import {
   FEED_CACHE_KEY,
@@ -144,6 +144,8 @@ export default function FeedPage() {
       const nextPref = readMatureDisplayPreference();
       if (!nextPref.showInFeed) {
         setVideos((prev) => prev.filter((v) => !isMatureVideo(v)));
+      } else if (nextPref.onlyMature) {
+        setVideos((prev) => prev.filter((v) => isMatureVideo(v)));
       }
       loadData(false);
     };
@@ -265,18 +267,28 @@ export default function FeedPage() {
         onSelectCategory={setActiveCategory}
         rightSlot={
           maturePref.showInFeed ? (
-            <div className="inline-flex items-center gap-1 rounded-full border border-[#FF7A00]/30 bg-[#FFF3E6] pl-2.5 pr-1 py-1 text-[11px] font-semibold text-[#A84400] dark:border-[#FF963D]/30 dark:bg-[#2B1E14] dark:text-[#FFB067]">
+            <div
+              className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1 py-1 text-[11px] font-semibold ${
+                maturePref.onlyMature
+                  ? 'border-rose-500/35 bg-rose-50 text-rose-700 dark:border-rose-400/35 dark:bg-rose-950/50 dark:text-rose-300'
+                  : 'border-[#FF7A00]/30 bg-[#FFF3E6] text-[#A84400] dark:border-[#FF963D]/30 dark:bg-[#2B1E14] dark:text-[#FFB067]'
+              }`}
+            >
               <Link
                 href="/settings?system"
                 title="จัดการการแสดงผลเนื้อหา 18+"
                 className="inline-flex items-center gap-1.5 hover:opacity-80 transition"
               >
-                {maturePref.showPosters ? (
+                {maturePref.onlyMature ? (
+                  <Flame aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                ) : maturePref.showPosters ? (
                   <Eye aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                 ) : (
                   <LockKeyhole aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span className="whitespace-nowrap">18+ ในฟีด</span>
+                <span className="whitespace-nowrap">
+                  {maturePref.onlyMature ? 'เฉพาะฟีด 18+' : '18+ ในฟีด'}
+                </span>
                 <span className="hidden md:inline text-[10px] font-medium opacity-80 whitespace-nowrap">
                   · {formatMatureUnlockSummary(maturePref, maturePref.nowMs)}
                 </span>
@@ -286,7 +298,11 @@ export default function FeedPage() {
                 onClick={handleQuickHideMature}
                 aria-label="ซ่อนเนื้อหา 18+ ออกจากฟีดทันที"
                 title="ซ่อนเนื้อหา 18+ ออกจากฟีดทันที"
-                className="ml-1 inline-flex items-center gap-1 rounded-full bg-[#FF7A00] hover:bg-[#E56E00] text-white px-2.5 py-0.5 text-[11px] font-bold transition active:scale-95 cursor-pointer"
+                className={`ml-1 inline-flex items-center gap-1 rounded-full text-white px-2.5 py-0.5 text-[11px] font-bold transition active:scale-95 cursor-pointer ${
+                  maturePref.onlyMature
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-[#FF7A00] hover:bg-[#E56E00]'
+                }`}
               >
                 <EyeOff aria-hidden="true" className="w-3 h-3 shrink-0" />
                 <span>ซ่อน</span>

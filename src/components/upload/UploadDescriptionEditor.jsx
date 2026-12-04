@@ -6,8 +6,7 @@ import { ArrowLeft, ArrowRight, Check, CornerDownLeft, Eye, GripVertical, Image 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
 import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import DescriptionRichTextEditor from '@/components/ui/DescriptionRichTextEditor';
-import { DESCRIPTION_ALBUM_IMAGE_LIMIT, descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
-import { appendDescriptionImage, parseDescriptionImages } from '@/lib/descriptionImages.mjs';
+import { DESCRIPTION_ALBUM_IMAGE_LIMIT, descriptionImagePreviewSrc, parseDescriptionImageUrlList } from '@/lib/descriptionDocument.mjs';
 import UploadDescriptionPreview from './UploadDescriptionPreview';
 import styles from './UploadDescriptionEditor.module.css';
 
@@ -84,6 +83,107 @@ function DescriptionSaveProgress({ progress }) {
   </div>;
 }
 
+function ImageUrlImportForm({
+  remainingSlots,
+  disabled,
+  heading,
+  submitLabel = 'เพิ่มภาพ',
+  onSubmitUrls,
+  onClose,
+  error,
+}) {
+  const [urlText, setUrlText] = useState('');
+  const [caption, setCaption] = useState('');
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const nonEmptyLines = useMemo(
+    () => urlText.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+    [urlText]
+  );
+  const singleMode = nonEmptyLines.length <= 1;
+
+  function submit() {
+    if (disabled || !nonEmptyLines.length) return;
+    const ok = onSubmitUrls(urlText, singleMode ? caption : '');
+    if (ok) {
+      setUrlText('');
+      setCaption('');
+    }
+  }
+
+  function handleSubmit(event) {
+    event.preventDefault();
+    submit();
+  }
+
+  function handleKeyDown(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      submit();
+    }
+  }
+
+  return (
+    <form data-upload-link-form="" onSubmit={handleSubmit} onKeyDown={handleKeyDown}>
+      <div data-upload-link-head="">
+        <span>{heading || 'วางลิงก์รูปภาพ (https://) — ใส่หลายรูปได้ 1 ลิงก์ต่อบรรทัด'}</span>
+        <span>
+          {nonEmptyLines.length > 0
+            ? `ตรวจพบ ${nonEmptyLines.length} ลิงก์`
+            : `เพิ่มได้อีก ${remainingSlots} รูป`}
+        </span>
+      </div>
+      <label>
+        <span className="sr-only">ลิงก์รูปภาพ (https://)</span>
+        <textarea
+          ref={inputRef}
+          rows={nonEmptyLines.length > 1 ? Math.min(5, nonEmptyLines.length + 1) : 2}
+          aria-label="ลิงก์รูปภาพ (https://)"
+          placeholder={'https://example.com/photo-1.jpg\nhttps://example.com/photo-2.jpg'}
+          value={urlText}
+          onChange={event => setUrlText(event.target.value)}
+          spellCheck={false}
+          required
+        />
+      </label>
+      {singleMode && (
+        <label>
+          <span className="sr-only">คำบรรยายภาพจากลิงก์</span>
+          <input
+            type="text"
+            aria-label="คำบรรยายภาพจากลิงก์"
+            placeholder="คำบรรยายภาพ (ไม่บังคับ)"
+            maxLength={1000}
+            value={caption}
+            onChange={event => setCaption(event.target.value)}
+          />
+        </label>
+      )}
+      <div data-upload-link-actions="">
+        <button type="submit" data-upload-link-submit="" disabled={disabled || !nonEmptyLines.length}>
+          <Link2 size={14} aria-hidden="true" />
+          {nonEmptyLines.length > 1 ? `${submitLabel} (${Math.min(nonEmptyLines.length, remainingSlots)} ลิงก์)` : submitLabel}
+        </button>
+        <button type="button" data-upload-link-cancel="" onClick={onClose}>
+          ยกเลิก
+        </button>
+        <span data-upload-link-hint="">กด Ctrl+Enter เพื่อเพิ่มทันที</span>
+      </div>
+      {error && <p data-upload-link-error="" role="alert">{error}</p>}
+    </form>
+  );
+}
+
 export default function UploadDescriptionEditor({ value, onSave, title, tags = [], previewMeta, draftNote, fileOptions, includeTimestamp }) {
   const [edit, setEdit] = useState(null);
   const { text: description, document: richDocument, albums } = edit ?? value;
@@ -94,6 +194,8 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
   const [uploadProgress, setUploadProgress] = useState(null);
   const [imageLinkOpen, setImageLinkOpen] = useState(false);
   const [imageLinkError, setImageLinkError] = useState('');
+  const [albumLinkId, setAlbumLinkId] = useState(null);
+  const [albumLinkError, setAlbumLinkError] = useState('');
   const [dragOver, setDragOver] = useState(null);
   const [announcement, setAnnouncement] = useState('');
   const [prepare, setPrepare] = useState(null);
@@ -178,6 +280,8 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     setError('');
     setImageLinkOpen(false);
     setImageLinkError('');
+    setAlbumLinkId(null);
+    setAlbumLinkError('');
     viewScroll.current = { edit: 0, preview: 0 };
     setView('edit');
     dialog.current.showModal();
@@ -342,21 +446,55 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
 
   useEffect(() => { addFilesRef.current = addFiles; });
 
-  function addImageLink(event) {
-    event.preventDefault();
-    if (addingFiles.current || closing.current) return;
-    const fields = new FormData(event.currentTarget);
-    const declaration = appendDescriptionImage('', { src: fields.get('src'), alt: fields.get('alt') });
-    if (!declaration) {
-      setImageLinkError('กรุณาใช้ลิงก์รูปภาพที่ขึ้นต้นด้วย https://');
-      return;
+  function addImagesFromUrl(rawText, caption, targetId = null) {
+    if (addingFiles.current || closing.current) return false;
+    const target = targetId ? albums.find(album => album.id === targetId) : null;
+    const existingCount = target?.images.length ?? 0;
+    const remainingSlots = Math.max(0, DESCRIPTION_ALBUM_IMAGE_LIMIT - existingCount);
+    const setTargetError = targetId ? setAlbumLinkError : setImageLinkError;
+
+    if (remainingSlots <= 0) {
+      setTargetError(`อัลบั้มหนึ่งมีได้สูงสุด ${DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป`);
+      return false;
     }
-    const [image] = parseDescriptionImages(declaration).images;
-    const id = crypto.randomUUID();
-    changeAlbums(current => [...current, { id, title: '', images: [{ id: crypto.randomUUID(), ...image }] }]);
-    richEditor.current?.insertAlbum(id, true);
-    setImageLinkOpen(false);
-    setImageLinkError('');
+
+    const { images, invalidCount, overflowCount, totalLines } = parseDescriptionImageUrlList(rawText, {
+      caption,
+      maxCount: remainingSlots,
+    });
+
+    if (!images.length) {
+      setTargetError('กรุณาใช้ลิงก์รูปภาพที่ขึ้นต้นด้วย https:// ที่ถูกต้อง');
+      return false;
+    }
+
+    const photos = images.map(image => ({ id: crypto.randomUUID(), ...image }));
+    const destination = target ? target.id : crypto.randomUUID();
+    changeAlbums(current => {
+      if (current.some(album => album.id === destination)) {
+        return current.map(album => album.id === destination ? { ...album, images: [...album.images, ...photos] } : album);
+      }
+      return [...current, { id: destination, title: '', images: photos }];
+    });
+    richEditor.current?.insertAlbum(destination, true);
+    setAnnouncement(`เพิ่ม ${photos.length} ภาพจาก URL แล้ว`);
+
+    const warnings = [];
+    if (invalidCount > 0) warnings.push(`ข้ามลิงก์ที่ไม่ถูกต้อง ${invalidCount} รายการ (ต้องขึ้นต้นด้วย https://)`);
+    if (overflowCount > 0) warnings.push(`อัลบั้มหนึ่งมีได้สูงสุด ${DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป เพิ่มได้ ${photos.length} จาก ${totalLines} ลิงก์`);
+    if (warnings.length) {
+      setError(warnings.join(' · '));
+    } else {
+      setError('');
+    }
+
+    setTargetError('');
+    if (targetId) {
+      setAlbumLinkId(null);
+    } else {
+      setImageLinkOpen(false);
+    }
+    return true;
   }
 
   function handleClose(event) {
@@ -422,16 +560,23 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
           <div data-upload-toolbar="">
             <button type="button" disabled={adding} onClick={() => selectFiles()}><ImagePlus size={16} />แนบภาพ</button>
             <button type="button" onClick={createAlbum}><Plus size={16} />สร้างอัลบั้ม</button>
-            {fileOptions && <button type="button" disabled={adding} aria-expanded={imageLinkOpen} onClick={() => { setImageLinkOpen(open => !open); setImageLinkError(''); }}><Link2 size={16} />แนบภาพจากลิงก์</button>}
+            <button type="button" disabled={adding} aria-expanded={imageLinkOpen} onClick={() => { setImageLinkOpen(open => !open); setImageLinkError(''); setAlbumLinkId(null); }}><Link2 size={16} />แนบภาพจากลิงก์</button>
             {includeTimestamp && <button type="button" onClick={() => richEditor.current?.appendTimestamp()}><Plus size={16} />เพิ่มโครงร่างไทม์แสตมป์</button>}
             <span>{description.length.toLocaleString()} ตัวอักษร</span>
           </div>
-          {imageLinkOpen && <form data-rich-link="" onSubmit={addImageLink}>
-            <label><span className="sr-only">ลิงก์รูปภาพ</span><input name="src" type="url" aria-label="ลิงก์รูปภาพ" placeholder="https://…" maxLength={4096} required /></label>
-            <label><span className="sr-only">คำบรรยายภาพจากลิงก์</span><input name="alt" placeholder="คำบรรยายภาพ (ไม่บังคับ)" maxLength={1000} /></label>
-            <button type="submit" disabled={adding}>เพิ่มภาพ</button>
-            {imageLinkError && <p role="alert">{imageLinkError}</p>}
-          </form>}
+          {imageLinkOpen && (
+            <div data-upload-toolbar-link="">
+              <ImageUrlImportForm
+                remainingSlots={DESCRIPTION_ALBUM_IMAGE_LIMIT}
+                disabled={adding}
+                heading="วางลิงก์รูปภาพ (https://) — ใส่หลายบรรทัดเพื่อสร้างอัลบั้มทันที"
+                submitLabel="เพิ่มภาพจากลิงก์"
+                error={imageLinkError}
+                onSubmitUrls={(rawText, caption) => addImagesFromUrl(rawText, caption, null)}
+                onClose={() => { setImageLinkOpen(false); setImageLinkError(''); }}
+              />
+            </div>
+          )}
         </div>
         <input ref={picker} type="file" multiple accept={fileOptions?.types.join(',') || 'image/*'} hidden aria-label="เลือกภาพแนบคำอธิบาย" onChange={event => { void addFiles([...event.target.files], targetAlbum.current); event.target.value = ''; }} />
         <div data-upload-albums-heading=""><h3>ภาพแนบ <span>{attachmentSummary}</span></h3><span>สูงสุด {DESCRIPTION_ALBUM_IMAGE_LIMIT} รูปต่ออัลบั้ม</span></div>
@@ -441,12 +586,63 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
             if (element) manageSections.current.set(album.id, element);
             else manageSections.current.delete(album.id);
           }} tabIndex={-1} aria-label={album.title.trim() || `ภาพแนบที่ ${albumIndex + 1}`} data-upload-album="" data-drag-over={dragOver === album.id || undefined} initial={{ opacity: 0, y: reduceMotion ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.18 }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragOver(album.id); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(null); }} onDrop={event => drop(event, album.id)}>
-            <div data-upload-album-heading="">{album.images.length === 1 ? <><ImageIcon size={17} aria-hidden="true" /><strong data-upload-single-title="">ภาพแนบ</strong></> : <><Images size={17} aria-hidden="true" /><input aria-label={`ชื่ออัลบั้มที่ ${albumIndex + 1}`} placeholder="ตั้งชื่ออัลบั้ม…" value={album.title} onChange={event => updateAlbum(album.id, current => ({ ...current, title: event.target.value }))} /></>}<span>{album.images.length}/{DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป</span><button type="button" data-upload-insert-album="" title="แทรกตรงเคอร์เซอร์" aria-label={`แทรก${album.images.length === 1 ? 'ภาพ' : 'อัลบั้ม'}ที่ ${albumIndex + 1} ในข้อความ`} onClick={() => richEditor.current?.insertAlbum(album.id)}><CornerDownLeft size={15} /></button><button type="button" disabled={adding} data-upload-delete-album="" aria-label={`ลบ${album.images.length === 1 ? 'ภาพแนบ' : 'อัลบั้ม'}ที่ ${albumIndex + 1}`} onClick={() => { richEditor.current?.removeAlbum(album.id); album.images.forEach(release); changeAlbums(current => current.filter(item => item.id !== album.id)); }}><Trash2 size={15} /></button></div>
+            <div data-upload-album-heading="">{album.images.length === 1 ? <><ImageIcon size={17} aria-hidden="true" /><strong data-upload-single-title="">ภาพแนบ</strong></> : <><Images size={17} aria-hidden="true" /><input aria-label={`ชื่ออัลบั้มที่ ${albumIndex + 1}`} placeholder="ตั้งชื่ออัลบั้ม…" value={album.title} onChange={event => updateAlbum(album.id, current => ({ ...current, title: event.target.value }))} /></>}<span>{album.images.length}/{DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป</span><button type="button" data-upload-insert-album="" title="แทรกตรงเคอร์เซอร์" aria-label={`แทรก${album.images.length === 1 ? 'ภาพ' : 'อัลบั้ม'}ที่ ${albumIndex + 1} ในข้อความ`} onClick={() => richEditor.current?.insertAlbum(album.id)}><CornerDownLeft size={15} /></button><button type="button" disabled={adding} data-upload-delete-album="" aria-label={`ลบ${album.images.length === 1 ? 'ภาพแนบ' : 'อัลบั้ม'}ที่ ${albumIndex + 1}`} onClick={() => { richEditor.current?.removeAlbum(album.id); album.images.forEach(release); if (albumLinkId === album.id) { setAlbumLinkId(null); setAlbumLinkError(''); } changeAlbums(current => current.filter(item => item.id !== album.id)); }}><Trash2 size={15} /></button></div>
             <ul data-upload-photo-grid="">{album.images.map((photo, index) => <Photo key={photo.id} photo={photo} index={index} count={album.images.length} albumId={album.id} onRemove={removePhoto} onMove={movePhoto} onCaption={captionPhoto} onDragStart={startPhotoDrag} onDrop={drop} />)}</ul>
-            <button type="button" data-upload-add-photos="" disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT} onClick={() => selectFiles(album.id)}><ImagePlus size={16} />{album.images.length === 1 ? 'เพิ่มภาพเพื่อสร้างอัลบั้ม' : album.images.length ? 'เพิ่มภาพในอัลบั้ม' : 'เลือกภาพ หรือลากไฟล์มาวาง'}</button>
+            <div data-upload-add-actions="">
+              <button type="button" data-upload-add-photos="" disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT} onClick={() => selectFiles(album.id)}>
+                <ImagePlus size={16} />
+                {album.images.length === 1 ? 'เพิ่มภาพเพื่อสร้างอัลบั้ม' : album.images.length ? 'เพิ่มภาพในอัลบั้ม' : 'เลือกภาพ หรือลากไฟล์มาวาง'}
+              </button>
+              <button
+                type="button"
+                data-upload-add-url=""
+                data-active={albumLinkId === album.id || undefined}
+                aria-expanded={albumLinkId === album.id}
+                disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT}
+                onClick={() => {
+                  setAlbumLinkError('');
+                  setImageLinkOpen(false);
+                  setAlbumLinkId(current => current === album.id ? null : album.id);
+                }}
+              >
+                <Link2 size={16} />
+                เพิ่มจาก URL
+              </button>
+            </div>
+            {albumLinkId === album.id && (
+              <ImageUrlImportForm
+                remainingSlots={Math.max(0, DESCRIPTION_ALBUM_IMAGE_LIMIT - album.images.length)}
+                disabled={adding}
+                heading={album.images.length === 1 ? 'วางลิงก์รูปภาพ (https://) เพื่อเพิ่มลงในอัลบั้มนี้ — ใส่หลายบรรทัดได้' : 'วางลิงก์รูปภาพ (https://) — เพิ่มได้หลายรูปพร้อมกัน 1 ลิงก์ต่อบรรทัด'}
+                submitLabel="เพิ่มลงอัลบั้ม"
+                error={albumLinkError}
+                onSubmitUrls={(rawText, caption) => addImagesFromUrl(rawText, caption, album.id)}
+                onClose={() => { setAlbumLinkId(null); setAlbumLinkError(''); }}
+              />
+            )}
           </motion.section>)}
         </AnimatePresence></div>
-        {!albums.length && <button type="button" data-upload-empty="" onClick={() => selectFiles()}><ImagePlus size={25} /><strong>เพิ่มภาพให้เรื่องราวของคุณ</strong><span>เลือกหลายรูปเพื่อเริ่มอัลบั้มแรก</span></button>}
+        {!albums.length && (
+          <div data-upload-empty-group="">
+            <button type="button" data-upload-empty="" onClick={() => selectFiles()}>
+              <ImagePlus size={25} />
+              <strong>เพิ่มภาพให้เรื่องราวของคุณ</strong>
+              <span>เลือกหลายรูปเพื่อเริ่มอัลบั้มแรก</span>
+            </button>
+            <button
+              type="button"
+              data-upload-empty-url=""
+              onClick={() => {
+                setImageLinkOpen(true);
+                setImageLinkError('');
+                setAlbumLinkId(null);
+              }}
+            >
+              <Link2 size={15} />
+              หรือเพิ่มภาพจากลิงก์ URL (https://)
+            </button>
+          </div>
+        )}
       </section>
       <aside data-upload-preview="" aria-label="ตัวอย่างคำอธิบายสำหรับผู้ชม">
         <div data-upload-preview-heading=""><Eye size={16} /><h2>ตัวอย่างผู้ชม</h2><span>อัปเดตทันที</span></div>

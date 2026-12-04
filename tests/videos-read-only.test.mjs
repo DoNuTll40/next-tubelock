@@ -10,7 +10,7 @@ function loadHandler({
   userId = null,
   queryError = null,
   rows = [],
-  maturePref = { mode: 'hidden', showInFeed: false, showPosters: false, duration: null, expiresAt: null, ageVerified: false },
+  maturePref = { mode: 'hidden', showInFeed: false, onlyMature: false, showPosters: false, duration: null, expiresAt: null, ageVerified: false },
 } = {}) {
   const queries = [];
   let connections = 0;
@@ -94,12 +94,23 @@ test('public feed hides mature videos by default while Studio (?mine=1) and unlo
   const unlockedFeed = loadHandler({
     userId: 2,
     rows: sampleRows,
-    maturePref: { mode: 'masked', showInFeed: true, showPosters: false, duration: 'session', expiresAt: null, ageVerified: true },
+    maturePref: { mode: 'masked', showInFeed: true, onlyMature: false, showPosters: false, duration: 'session', expiresAt: null, ageVerified: true },
   });
   const unlockedRes = await unlockedFeed.GET(new Request('https://fixture.invalid/api/videos'));
   assert.equal(unlockedRes.status, 200);
   const unlockedJson = await unlockedRes.json();
   assert.deepEqual(unlockedJson.data.map((v) => v.id), [1, 2]);
+
+  // Mature-only feed includes ONLY mature videos
+  const onlyMatureFeed = loadHandler({
+    userId: 2,
+    rows: sampleRows,
+    maturePref: { mode: 'only', showInFeed: true, onlyMature: true, showPosters: true, duration: 'session', expiresAt: null, ageVerified: true },
+  });
+  const onlyMatureRes = await onlyMatureFeed.GET(new Request('https://fixture.invalid/api/videos'));
+  assert.equal(onlyMatureRes.status, 200);
+  const onlyMatureJson = await onlyMatureRes.json();
+  assert.deepEqual(onlyMatureJson.data.map((v) => v.id), [2]);
 
   // Owner Studio (?mine=1) always includes owner's mature videos even when feed mode is hidden
   const studioFeed = loadHandler({ userId: 2, rows: sampleRows });

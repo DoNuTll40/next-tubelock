@@ -22,6 +22,52 @@ export function safeDescriptionImageSource(value) {
   } catch { return null; }
 }
 
+function imageNameFromUrl(href) {
+  try {
+    const segment = new URL(href).pathname.split('/').filter(Boolean).pop() || '';
+    return decodeURIComponent(segment).slice(0, 255);
+  } catch { return ''; }
+}
+
+/**
+ * Parses one or more external HTTPS image URLs (one per line, optionally wrapped in
+ * angle brackets or Markdown `![alt](https://...)` syntax) for insertion into a
+ * description album or single-image block.
+ */
+export function parseDescriptionImageUrlList(rawInput, { caption = '', maxCount = DESCRIPTION_ALBUM_IMAGE_LIMIT } = {}) {
+  const lines = String(rawInput || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean);
+  const limit = Math.max(0, Number.isFinite(Number(maxCount)) ? Math.floor(Number(maxCount)) : DESCRIPTION_ALBUM_IMAGE_LIMIT);
+  const defaultCaption = String(caption || '').trim().slice(0, 1000);
+  const images = [];
+  let invalidCount = 0;
+  let overflowCount = 0;
+
+  for (const line of lines) {
+    const mdMatch = /^!\[([^\]]*)\]\(<?(https:\/\/[^\s)>]+)>?\)$/.exec(line);
+    const candidate = mdMatch ? mdMatch[2] : line.replace(/^<|>$/g, '');
+    const inlineAlt = mdMatch ? mdMatch[1].trim().slice(0, 1000) : '';
+    const safeUrl = candidate.startsWith('https://') ? safeDescriptionImageSource(candidate) : null;
+    if (!safeUrl) {
+      invalidCount += 1;
+      continue;
+    }
+    if (images.length >= limit) {
+      overflowCount += 1;
+      continue;
+    }
+    images.push({
+      src: safeUrl,
+      alt: inlineAlt || (lines.length === 1 ? defaultCaption : ''),
+      name: imageNameFromUrl(safeUrl),
+    });
+  }
+
+  return { images, invalidCount, overflowCount, totalLines: lines.length };
+}
+
 function safeLink(value) {
   try { const url = new URL(value); return ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol) ? url.href : null; } catch { return null; }
 }

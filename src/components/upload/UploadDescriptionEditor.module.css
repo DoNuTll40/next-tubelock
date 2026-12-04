@@ -151,10 +151,31 @@
 .uploadLab [data-upload-photo-order] span { margin-right: auto; }
 .uploadLab [data-upload-photo-order] button { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.375rem; }
 .uploadLab [data-upload-photo-order] button:hover { background: var(--upload-input); }
-.uploadLab [data-upload-add-photos] { display: flex; align-items: center; justify-content: center; gap: 0.5rem; width: 100%; margin-top: 0.625rem; padding: 0.75rem; border: 1px dashed var(--upload-line); border-radius: 0.5rem; color: var(--upload-muted); font-size: 0.75rem; }
-.uploadLab [data-upload-add-photos]:hover { color: var(--upload-accent); border-color: var(--upload-accent); }
+.uploadLab [data-upload-add-actions] { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.625rem; }
+.uploadLab [data-upload-add-photos] { flex: 1 1 11rem; display: flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.75rem; border: 1px dashed var(--upload-line); border-radius: 0.5rem; color: var(--upload-muted); font-size: 0.75rem; transition: color 150ms, border-color 150ms, background-color 150ms; }
+.uploadLab [data-upload-add-photos]:enabled:hover { color: var(--upload-accent); border-color: var(--upload-accent); }
+.uploadLab [data-upload-add-url] { flex: 0 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 0.4375rem; padding: 0.75rem 0.9375rem; border: 1px dashed var(--upload-line); border-radius: 0.5rem; color: var(--upload-muted); font-size: 0.75rem; font-weight: 500; transition: color 150ms, border-color 150ms, background-color 150ms; }
+.uploadLab [data-upload-add-url]:enabled:hover, .uploadLab [data-upload-add-url][data-active] { color: var(--upload-accent); border-color: var(--upload-accent); background: var(--upload-accent-tint); }
+.uploadLab [data-upload-toolbar-link] { padding: 0.625rem; border-top: 1px solid var(--upload-line); background: color-mix(in srgb, var(--upload-input) 55%, var(--upload-surface)); }
+.uploadLab [data-upload-link-form] { display: grid; gap: 0.5rem; margin-top: 0.625rem; padding: 0.75rem; border: 1px solid color-mix(in srgb, var(--upload-accent) 35%, var(--upload-line)); border-radius: 0.625rem; background: color-mix(in srgb, var(--upload-input) 70%, var(--upload-surface)); }
+.uploadLab [data-upload-toolbar-link] [data-upload-link-form] { margin-top: 0; border-color: var(--upload-line); background: var(--upload-surface); }
+.uploadLab [data-upload-link-head] { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; font-size: 0.6875rem; color: var(--upload-muted); }
+.uploadLab [data-upload-link-head] > span:last-child { color: var(--upload-accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.uploadLab [data-upload-link-form] textarea { display: block; width: 100%; min-height: 4.25rem; max-height: 11rem; padding: 0.5rem 0.625rem; border: 1px solid var(--upload-line); border-radius: 0.5rem; background: var(--upload-surface); color: var(--upload-text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.75rem; line-height: 1.5; resize: vertical; }
+.uploadLab [data-upload-link-form] input { display: block; width: 100%; padding: 0.5rem 0.625rem; border: 1px solid var(--upload-line); border-radius: 0.5rem; background: var(--upload-surface); color: var(--upload-text); font-size: 0.75rem; }
+.uploadLab [data-upload-link-actions] { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.uploadLab [data-upload-link-submit] { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; padding: 0.4375rem 0.875rem; border-radius: 0.5rem; background: var(--upload-brand); color: #fff; font-size: 0.75rem; font-weight: 600; }
+.uploadLab [data-upload-link-submit]:enabled:hover { background: var(--upload-brand-hover); }
+.uploadLab [data-upload-link-cancel] { padding: 0.4375rem 0.75rem; border: 1px solid var(--upload-line); border-radius: 0.5rem; background: var(--upload-surface); color: var(--upload-muted); font-size: 0.75rem; }
+.uploadLab [data-upload-link-cancel]:hover { color: var(--upload-text); background: var(--upload-hover); }
+.uploadLab [data-upload-link-hint] { margin-left: auto; font-size: 0.625rem; color: var(--upload-muted); }
+.uploadLab [data-upload-link-error] { margin: 0; color: var(--upload-danger); font-size: 0.6875rem; }
+.uploadLab [data-upload-empty-group] { display: grid; gap: 0.5rem; }
 .uploadLab [data-upload-empty] { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: 100%; padding: 2rem 1rem; border: 1px dashed var(--upload-line); border-radius: 0.875rem; color: var(--upload-muted); }
+.uploadLab [data-upload-empty]:hover { color: var(--upload-accent); border-color: var(--upload-accent); }
 .uploadLab [data-upload-empty] strong { color: var(--upload-text); }
+.uploadLab [data-upload-empty-url] { display: flex; align-items: center; justify-content: center; gap: 0.4375rem; width: 100%; padding: 0.625rem 0.875rem; border: 1px dashed var(--upload-line); border-radius: 0.75rem; color: var(--upload-muted); font-size: 0.75rem; font-weight: 500; transition: color 150ms, border-color 150ms, background-color 150ms; }
+.uploadLab [data-upload-empty-url]:hover { color: var(--upload-accent); border-color: var(--upload-accent); background: var(--upload-accent-tint); }
 .uploadLab [data-upload-preview] { min-width: 0; }
 .uploadLab [data-upload-preview-heading] { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0 0.875rem; }
 .uploadLab [data-upload-preview-heading] > span { margin-left: auto; font-size: 0.6875rem; color: var(--upload-muted); }

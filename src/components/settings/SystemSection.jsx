@@ -10,6 +10,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  Flame,
   LockKeyhole,
   ShieldCheck,
   Trash2,
@@ -50,14 +51,22 @@ const MATURE_MODE_OPTIONS = [
     summary: 'แสดงปนในฟีดและเปิดภาพปกจริงของคลิป 18+ โดยอัตโนมัติในทุกหน้า',
     icon: Eye,
   },
+  {
+    id: MATURE_MODES.ONLY,
+    title: 'เฉพาะฟีด 18+',
+    shortTitle: 'เฉพาะ 18+',
+    summary: 'แสดงเฉพาะวิดีโอ 18+ อย่างเดียวในหน้าแรก ค้นหา แฮชแท็ก ช่อง และคลิปแนะนำ พร้อมเปิดภาพปกอัตโนมัติ',
+    icon: Flame,
+  },
 ];
 
 function MatureFeedPreview({ mode }) {
+  const isOnlyMode = mode === MATURE_MODES.ONLY;
   return (
     <span className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F3EB] dark:bg-[#151515]">
       {/* Mini navbar bar (matches GeneralSection PreviewWindow proportions on mobile & desktop) */}
       <span className="flex h-4 shrink-0 items-center justify-between gap-1 bg-white px-1.5 sm:h-6 sm:gap-2 sm:px-2.5 dark:bg-[#262626]">
-        <span className="h-1.5 w-2 shrink-0 rounded-sm bg-[#FF7A00] sm:h-2.5 sm:w-3.5" />
+        <span className={`h-1.5 w-2 shrink-0 rounded-sm sm:h-2.5 sm:w-3.5 ${isOnlyMode ? 'bg-rose-500' : 'bg-[#FF7A00]'}`} />
         <span className="h-1.5 w-2/5 rounded-full bg-[#DBD4C9] dark:bg-[#414141]" />
         <span className="hidden size-2 shrink-0 rounded-full bg-[#DBD4C9] sm:block dark:bg-[#414141]" />
       </span>
@@ -66,7 +75,8 @@ function MatureFeedPreview({ mode }) {
       <span className="grid min-h-0 flex-1 grid-cols-2 gap-1 p-1.5 sm:gap-1.5 sm:p-2">
         {[0, 1, 2, 3].map((slot) => {
           const isSecondRow = slot >= 2;
-          const isMatureSlot = slot === 1 && mode !== MATURE_MODES.HIDDEN;
+          const isMatureSlot =
+            isOnlyMode || (slot === 1 && mode !== MATURE_MODES.HIDDEN);
           const rowVisibility = isSecondRow ? 'hidden sm:flex' : 'flex';
 
           if (isMatureSlot && mode === MATURE_MODES.MASKED) {
@@ -80,7 +90,7 @@ function MatureFeedPreview({ mode }) {
             );
           }
 
-          if (isMatureSlot && mode === MATURE_MODES.VISIBLE) {
+          if (isMatureSlot && (mode === MATURE_MODES.VISIBLE || isOnlyMode)) {
             return (
               <span key={slot} className={`${rowVisibility} min-w-0 flex-col gap-1`}>
                 <span className="relative flex min-h-3 flex-1 items-end justify-end rounded-sm sm:rounded-md bg-gradient-to-br from-[#F2A679] via-[#D96B43] to-[#6E2C2C] p-0.5 dark:from-[#9E4927] dark:via-[#6E2D24] dark:to-[#2B1717]">
@@ -132,16 +142,24 @@ export default function SystemSection({
       return;
     }
 
-    if (currentMode === MATURE_MODES.VISIBLE && nextMode === MATURE_MODES.MASKED) {
+    const alreadyUnlockedFullCovers =
+      currentMode === MATURE_MODES.VISIBLE || currentMode === MATURE_MODES.ONLY;
+
+    if (
+      alreadyUnlockedFullCovers &&
+      (nextMode === MATURE_MODES.MASKED ||
+        nextMode === MATURE_MODES.VISIBLE ||
+        nextMode === MATURE_MODES.ONLY)
+    ) {
       saveMatureDisplayPreference(
-        MATURE_MODES.MASKED,
+        nextMode,
         maturePref.duration || MATURE_UNLOCK_DURATIONS.SESSION,
         { expiresAt: maturePref.expiresAt }
       );
       return;
     }
 
-    // Unlocking into feed (hidden -> masked/visible) or revealing covers (masked -> visible) requires confirmation.
+    // Unlocking into feed (hidden -> masked/visible/only) or revealing covers (masked -> visible/only) requires confirmation.
     setPendingMode(nextMode);
   };
 
@@ -183,7 +201,7 @@ export default function SystemSection({
         <fieldset className="min-w-0 p-3 sm:p-5" disabled={!isLoggedIn}>
           <legend className="sr-only">เลือกโหมดการแสดงผลเนื้อหาจำกัดอายุ 18+</legend>
           <LayoutGroup id={groupId}>
-            <div className="isolate grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="isolate grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
               {MATURE_MODE_OPTIONS.map(({ id, title, shortTitle, icon: Icon }) => {
                 const selected = currentMode === id;
                 const lockedForGuest = !isLoggedIn && id !== MATURE_MODES.HIDDEN;
@@ -247,7 +265,7 @@ export default function SystemSection({
                               : 'text-[#756C62] dark:text-[#AEAAA4]'
                           }`}
                         />
-                        <span className="text-[11px] font-semibold text-[#212529] sm:flex-1 sm:text-sm dark:text-[#F1F1F1] leading-tight">
+                        <span className="text-[11px] font-semibold text-[#212529] sm:flex-1 sm:text-xs xl:text-[13px] dark:text-[#F1F1F1] leading-tight">
                           <span className="sm:hidden">{shortTitle}</span>
                           <span className="hidden sm:inline">{title}</span>
                         </span>

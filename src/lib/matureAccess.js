@@ -7,7 +7,7 @@ import {
  * Server-side resolver for mature (18+) feed visibility & poster reveal.
  * - Anonymous viewers are always locked to 'hidden'.
  * - Default ('hidden') issues 0 extra database queries.
- * - Unlocked states ('masked' | 'visible') require a persisted age verification timestamp
+ * - Unlocked states ('masked' | 'visible' | 'only') require a persisted age verification timestamp
  *   in user_settings so manually crafted cookies cannot bypass the 18+ gate.
  */
 export async function resolveServerMaturePreference(cookieStore, userId, sql) {

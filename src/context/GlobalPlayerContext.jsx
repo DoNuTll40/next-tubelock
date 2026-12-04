@@ -239,6 +239,7 @@ export function GlobalPlayerProvider({ children }) {
   const sessionWatchedIdsRef = useRef(new Set());
   const rankedMetaKeyRef = useRef('');
   const allowMatureInFeedRef = useRef(false);
+  const onlyMatureInFeedRef = useRef(false);
   const rankedSeedRef = useRef(0);
   const playlistStateRef = useRef(null);
   const playlistRequestRef = useRef(null);
@@ -770,6 +771,7 @@ export function GlobalPlayerProvider({ children }) {
           sessionWatchedIds: sessionWatchedIdsRef.current,
           lastVideoId: prevVideo?.id ?? null,
           allowMature: allowMatureInFeedRef.current,
+          onlyMature: onlyMatureInFeedRef.current,
           seed: nextSeed,
           limit: 48,
         }
@@ -1023,6 +1025,7 @@ export function GlobalPlayerProvider({ children }) {
         {
           sessionWatchedIds: sessionWatchedIdsRef.current,
           allowMature: allowMatureInFeedRef.current,
+          onlyMature: onlyMatureInFeedRef.current,
           seed: 0,
           limit: 48,
         }
@@ -1123,7 +1126,8 @@ export function GlobalPlayerProvider({ children }) {
   const maturePref = useMaturePreference(ssrShowAdultPosters);
   useLayoutEffect(() => {
     allowMatureInFeedRef.current = maturePref.showInFeed;
-  }, [maturePref.showInFeed]);
+    onlyMatureInFeedRef.current = Boolean(maturePref.onlyMature);
+  }, [maturePref.showInFeed, maturePref.onlyMature]);
 
   useEffect(() => {
     const activeVideo = currentVideoRef.current;
@@ -1132,11 +1136,12 @@ export function GlobalPlayerProvider({ children }) {
       rankRelatedVideos(activeVideo, Array.from(candidatePoolRef.current.values()), {
         sessionWatchedIds: sessionWatchedIdsRef.current,
         allowMature: maturePref.showInFeed,
+        onlyMature: Boolean(maturePref.onlyMature),
         seed: rankedSeedRef.current,
         limit: 48,
       })
     );
-  }, [maturePref.showInFeed]);
+  }, [maturePref.showInFeed, maturePref.onlyMature]);
 
   const showAdultPoster = usePosterPreference(matureVideo, ssrShowAdultPosters);
   const { poster: revealedPoster } = usePosterReveal(
@@ -1261,6 +1266,7 @@ export function GlobalPlayerProvider({ children }) {
               rankRelatedVideos(mergedVideo, Array.from(candidatePoolRef.current.values()), {
                 sessionWatchedIds: sessionWatchedIdsRef.current,
                 allowMature: allowMatureInFeedRef.current,
+                onlyMature: onlyMatureInFeedRef.current,
                 seed: rankedSeedRef.current,
                 limit: 48,
               })

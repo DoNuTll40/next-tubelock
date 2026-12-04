@@ -6,6 +6,7 @@ import {
   parseDescriptionImages,
   removeDescriptionImage,
 } from '../src/lib/descriptionImages.mjs';
+import { parseDescriptionImageUrlList } from '../src/lib/descriptionDocument.mjs';
 
 test('parses standalone HTTPS images without changing ordinary description text', () => {
   const description = 'บทนำ  \r\n'
@@ -53,4 +54,35 @@ test('adding and removing attachments preserves text, line endings, and escaped 
   assert.equal(parseDescriptionImages(second).text, original);
   assert.equal(parseDescriptionImages(second).images[0].alt, 'เบื้องหลัง [กล้อง] \\ ภาพที่หนึ่ง');
   assert.equal(removeDescriptionImage(removeDescriptionImage(second, 0), 0), original);
+});
+
+test('parseDescriptionImageUrlList parses single and multi-line HTTPS URLs with limits and markdown syntax', () => {
+  const single = parseDescriptionImageUrlList('  https://cdn.example/gallery/hero%20shot.jpg  ', {
+    caption: 'ภาพหลัก',
+    maxCount: 50,
+  });
+  assert.equal(single.invalidCount, 0);
+  assert.equal(single.overflowCount, 0);
+  assert.deepEqual(single.images, [
+    { src: 'https://cdn.example/gallery/hero%20shot.jpg', alt: 'ภาพหลัก', name: 'hero shot.jpg' },
+  ]);
+
+  const multi = parseDescriptionImageUrlList(
+    [
+      'https://cdn.example/a.jpg',
+      '![ภาพสอง](https://cdn.example/b.png)',
+      'http://insecure.example/nope.jpg',
+      'not-a-url',
+      '<https://cdn.example/c.webp>',
+      'https://cdn.example/d.jpg',
+    ].join('\n'),
+    { caption: 'ignored for multi', maxCount: 3 }
+  );
+  assert.equal(multi.invalidCount, 2);
+  assert.equal(multi.overflowCount, 1);
+  assert.deepEqual(multi.images, [
+    { src: 'https://cdn.example/a.jpg', alt: '', name: 'a.jpg' },
+    { src: 'https://cdn.example/b.png', alt: 'ภาพสอง', name: 'b.png' },
+    { src: 'https://cdn.example/c.webp', alt: '', name: 'c.webp' },
+  ]);
 });

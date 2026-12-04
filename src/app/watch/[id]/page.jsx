@@ -391,6 +391,7 @@ export default async function WatchPage({ params, searchParams }) {
       subscribedChannelIds,
       notInterestedIds,
       allowMature: maturePref.showInFeed,
+      onlyMature: Boolean(maturePref.onlyMature),
       limit: 48,
     });
     }

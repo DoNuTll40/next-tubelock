@@ -9,6 +9,7 @@ export const MATURE_MODES = Object.freeze({
   HIDDEN: 'hidden',
   MASKED: 'masked',
   VISIBLE: 'visible',
+  ONLY: 'only',
 });
 
 export const MATURE_UNLOCK_DURATIONS = Object.freeze({
@@ -24,6 +25,7 @@ export const MATURE_DEVICE_MAX_AGE_SEC = 31536000;
 export const HIDDEN_MATURE_STATE = Object.freeze({
   mode: MATURE_MODES.HIDDEN,
   showInFeed: false,
+  onlyMature: false,
   showPosters: false,
   duration: null,
   expiresAt: null,
@@ -31,9 +33,14 @@ export const HIDDEN_MATURE_STATE = Object.freeze({
 });
 
 export function normalizeMatureMode(raw) {
+  if (raw === MATURE_MODES.ONLY) return MATURE_MODES.ONLY;
   if (raw === MATURE_MODES.VISIBLE) return MATURE_MODES.VISIBLE;
   if (raw === MATURE_MODES.MASKED) return MATURE_MODES.MASKED;
   return MATURE_MODES.HIDDEN;
+}
+
+export function shouldRevealMaturePosters(mode) {
+  return mode === MATURE_MODES.VISIBLE || mode === MATURE_MODES.ONLY;
 }
 
 export function normalizeUnlockDuration(raw) {
@@ -116,6 +123,8 @@ export function parseMaturePreferenceFromValues(rawMode, rawMeta, nowMs = Date.n
     return { ...HIDDEN_MATURE_STATE };
   }
 
+  const showPosters = shouldRevealMaturePosters(mode);
+  const onlyMature = mode === MATURE_MODES.ONLY;
   const meta = typeof rawMeta === 'string' ? rawMeta.trim() : '';
   if (meta.startsWith('1h:')) {
     const expiresAt = Number(meta.slice(3));
@@ -125,7 +134,8 @@ export function parseMaturePreferenceFromValues(rawMode, rawMeta, nowMs = Date.n
     return {
       mode,
       showInFeed: true,
-      showPosters: mode === MATURE_MODES.VISIBLE,
+      onlyMature,
+      showPosters,
       duration: MATURE_UNLOCK_DURATIONS.ONE_HOUR,
       expiresAt,
       expired: false,
@@ -136,7 +146,8 @@ export function parseMaturePreferenceFromValues(rawMode, rawMeta, nowMs = Date.n
     return {
       mode,
       showInFeed: true,
-      showPosters: mode === MATURE_MODES.VISIBLE,
+      onlyMature,
+      showPosters,
       duration: MATURE_UNLOCK_DURATIONS.DEVICE,
       expiresAt: null,
       expired: false,
@@ -146,7 +157,8 @@ export function parseMaturePreferenceFromValues(rawMode, rawMeta, nowMs = Date.n
   return {
     mode,
     showInFeed: true,
-    showPosters: mode === MATURE_MODES.VISIBLE,
+    onlyMature,
+    showPosters,
     duration: MATURE_UNLOCK_DURATIONS.SESSION,
     expiresAt: null,
     expired: false,
@@ -264,10 +276,13 @@ export function saveMatureDisplayPreference(rawMode, rawDuration = MATURE_UNLOCK
     metaValue = MATURE_UNLOCK_DURATIONS.SESSION;
   }
 
+  const showPosters = shouldRevealMaturePosters(mode);
+  const onlyMature = mode === MATURE_MODES.ONLY;
+
   writeBrowserCookie(MATURE_FEED_COOKIE, mode, maxAgeSeconds);
   writeBrowserCookie(MATURE_META_COOKIE, metaValue, maxAgeSeconds);
 
-  if (mode === MATURE_MODES.VISIBLE) {
+  if (showPosters) {
     writeBrowserCookie(POSTER_PREFERENCE, '1', maxAgeSeconds);
   } else {
     writeBrowserCookie(POSTER_PREFERENCE, '0', 0);
@@ -283,7 +298,8 @@ export function saveMatureDisplayPreference(rawMode, rawDuration = MATURE_UNLOCK
   return {
     mode,
     showInFeed: true,
-    showPosters: mode === MATURE_MODES.VISIBLE,
+    onlyMature,
+    showPosters,
     duration,
     expiresAt,
     expired: false,
