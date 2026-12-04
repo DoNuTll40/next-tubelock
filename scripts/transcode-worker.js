@@ -23,7 +23,9 @@ import {
     ensureWorkerLogsColumn,
     createWorkerLogger,
     downloadFileWithProgress,
+    downloadRawSourceFromOneDrive,
     formatDurationShort,
+    locateRawSourceOnOneDrive,
 } from './worker-utils.js';
 
 // 1. Environment & Inputs
@@ -2801,25 +2803,21 @@ async function main() {
             });
         }
 
-        // Locate raw file on OneDrive
+        // Locate raw file (or multi-part folder) on OneDrive
         console.log(`🔍 Locating /raw/${RAW_FILE_NAME} on OneDrive...`);
         const token = await getGraphToken();
-        const itemUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodeURIComponent(RAW_FILE_NAME)}?select=id,name,size,@microsoft.graph.downloadUrl`;
-        const itemRes = await fetchWithRetry(itemUrl, { headers: { Authorization: `Bearer ${token}` } });
-
-        if (!itemRes.ok) {
-            const err = await itemRes.text();
-            throw new Error(`ไม่พบไฟล์ /raw/${RAW_FILE_NAME} บน OneDrive (${itemRes.status}): ${err}`);
+        const rawSource = await locateRawSourceOnOneDrive(token, driveId, RAW_FILE_NAME);
+        if (!rawSource) {
+            throw new Error(`ไม่พบไฟล์ /raw/${RAW_FILE_NAME} บน OneDrive (404)`);
         }
 
-        const itemData = await itemRes.json();
-        const rawFileSize = itemData.size || 0;
-        const downloadUrl = itemData['@microsoft.graph.downloadUrl'];
+        const rawFileSize = rawSource.totalBytes || 0;
+        const downloadUrl = rawSource.downloadUrl;
 
         // Fast remote ffprobe pre-check for Lane 2 (720p), Lane 3 (1080p), Lane 4 (2K) & Lane 5 (4K):
         // Avoid downloading multi-GB raw files when source resolution is below this lane's threshold!
         const laneTier = LANE_TIERS[TRANSCODE_LANE];
-        if (laneTier) {
+        if (laneTier && downloadUrl) {
             const remoteProbe = await probeVideo(downloadUrl, 15000);
             const remoteMeta = parseProbeMeta(remoteProbe);
             if (remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
@@ -2838,13 +2836,12 @@ async function main() {
         fs.mkdirSync(tempDir, { recursive: true });
         fs.mkdirSync(hlsOutputDir, { recursive: true });
         await logger.log(
-            `📂 โฟลเดอร์ทำงาน: ${tempDir.startsWith('/dev/shm') ? '/dev/shm (RAM Disk)' : tempDir} | ขนาดต้นฉบับ ${(rawFileSize / (1024 * 1024)).toFixed(1)} MB`,
+            `📂 โฟลเดอร์ทำงาน: ${tempDir.startsWith('/dev/shm') ? '/dev/shm (RAM Disk)' : tempDir} | ขนาดต้นฉบับ ${(rawFileSize / (1024 * 1024)).toFixed(1)} MB${rawSource.isMultipart ? ` (${rawSource.parts.length} ส่วนขนาน)` : ''}`,
             { toDb: false }
         );
 
-        await downloadFileWithProgress(downloadUrl, rawFilePath, {
+        await downloadRawSourceFromOneDrive(rawSource, rawFilePath, {
             label: `ไฟล์ต้นฉบับ (${RAW_FILE_NAME})`,
-            expectedSizeBytes: rawFileSize,
             logger,
             stallTimeoutMs: 120000,
         });

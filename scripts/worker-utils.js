@@ -292,6 +292,265 @@ export async function downloadFileWithProgress(
   throw lastError || new Error(`ดาวน์โหลด ${label} ไม่สำเร็จ`);
 }
 
+async function fetchJsonWithRetry(url, token, retries = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (res.status === 404) return { ok: false, status: 404, data: null };
+      if (res.ok) return { ok: true, status: res.status, data: await res.json() };
+      const text = await res.text();
+      if (res.status >= 500 || res.status === 429) {
+        throw new Error(`HTTP ${res.status}: ${text.slice(0, 180)}`);
+      }
+      return { ok: false, status: res.status, errorText: text, data: null };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, attempt * 1500));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed to fetch ${url}`);
+}
+
+/**
+ * Locates a raw uploaded video at `/raw/{rawFileName}` on OneDrive.
+ * Transparently supports BOTH legacy single-file uploads AND parallel multi-part folder uploads
+ * (`/raw/{rawFileName}/part_00.bin`, `part_01.bin`, ...).
+ */
+export async function locateRawSourceOnOneDrive(token, driveId, rawFileName) {
+  if (!rawFileName) return null;
+  const encodedName = encodeURIComponent(rawFileName);
+  const itemUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodedName}?select=id,name,size,file,folder,@microsoft.graph.downloadUrl`;
+  const itemRes = await fetchJsonWithRetry(itemUrl, token);
+  if (!itemRes.ok) {
+    if (itemRes.status === 404) return null;
+    throw new Error(`ไม่พบไฟล์ /raw/${rawFileName} บน OneDrive (${itemRes.status}): ${itemRes.errorText || ''}`);
+  }
+
+  const item = itemRes.data;
+  if (!item.folder) {
+    const downloadUrl = item['@microsoft.graph.downloadUrl'];
+    if (!downloadUrl) {
+      throw new Error(`ไม่สามารถรับลิงก์ดาวน์โหลด /raw/${rawFileName}`);
+    }
+    return {
+      isMultipart: false,
+      id: item.id,
+      totalBytes: Number(item.size || 0),
+      downloadUrl,
+      parts: null,
+    };
+  }
+
+  // Multi-part folder: list all part_XX.bin children (paginated) and sort ascending by numeric index
+  const collected = [];
+  let pageUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodedName}:/children?$select=id,name,size,file,@microsoft.graph.downloadUrl`;
+  while (pageUrl) {
+    const pageRes = await fetchJsonWithRetry(pageUrl, token);
+    if (!pageRes.ok) {
+      throw new Error(`ไม่สามารถอ่านรายการส่วนย่อยของ /raw/${rawFileName} (${pageRes.status})`);
+    }
+    for (const child of pageRes.data?.value || []) {
+      const match = String(child.name || '').match(/^part_(\d+)\.bin$/i);
+      if (!child.file || !match) continue;
+      collected.push({
+        index: Number(match[1]),
+        id: child.id,
+        name: child.name,
+        size: Number(child.size || 0),
+        downloadUrl: child['@microsoft.graph.downloadUrl'],
+      });
+    }
+    pageUrl = pageRes.data?.['@odata.nextLink'] || null;
+  }
+
+  collected.sort((a, b) => a.index - b.index);
+  if (collected.length === 0) {
+    throw new Error(`ไม่พบไฟล์ส่วนย่อย (part_*.bin) ในโฟลเดอร์ /raw/${rawFileName}`);
+  }
+
+  let runningOffset = 0;
+  const parts = collected.map((part) => {
+    const startOffset = runningOffset;
+    runningOffset += part.size;
+    if (!part.downloadUrl) {
+      throw new Error(`ไม่สามารถรับลิงก์ดาวน์โหลดสำหรับ ${part.name}`);
+    }
+    return { ...part, startOffset };
+  });
+
+  return {
+    isMultipart: true,
+    id: item.id,
+    totalBytes: runningOffset,
+    downloadUrl: parts[0]?.downloadUrl || null,
+    parts,
+  };
+}
+
+/**
+ * Downloads a located OneDrive raw source to `destPath`.
+ * For multi-part sources, streams all parts concurrently into their exact byte offsets
+ * via positioned pwrite (`fh.write(..., position)`), requiring ZERO extra disk space and ZERO merge pass.
+ */
+export async function downloadRawSourceFromOneDrive(
+  sourceInfo,
+  destPath,
+  {
+    label = 'ไฟล์ต้นฉบับ',
+    logger = null,
+    stallTimeoutMs = 120000,
+    retries = 3,
+  } = {}
+) {
+  if (!sourceInfo) {
+    throw new Error(`ไม่พบข้อมูลไฟล์ต้นฉบับสำหรับ ${label}`);
+  }
+
+  if (!sourceInfo.isMultipart) {
+    return downloadFileWithProgress(sourceInfo.downloadUrl, destPath, {
+      label,
+      expectedSizeBytes: sourceInfo.totalBytes,
+      logger,
+      stallTimeoutMs,
+      retries,
+    });
+  }
+
+  const parts = sourceInfo.parts;
+  const totalBytes = sourceInfo.totalBytes;
+  const totalMB = totalBytes > 0 ? (totalBytes / 1048576).toFixed(1) : '?';
+  const startMs = Date.now();
+  const partProgress = new Array(parts.length).fill(0);
+  let lastConsolePct = -10;
+  let lastConsoleTime = startMs;
+  let lastDbMilestone = -1;
+
+  if (logger) {
+    await logger.log(
+      `⬇️ เริ่มดาวน์โหลด ${label} แบบขนาน ${parts.length} ส่วน (ขนาดรวม ${totalMB} MB)...`,
+      { toDb: true }
+    );
+  }
+
+  const fh = await fs.promises.open(destPath, 'w');
+  try {
+    const downloadPart = async (part, partIdx) => {
+      let lastErr = null;
+      for (let attempt = 1; attempt <= retries; attempt++) {
+        const controller = new AbortController();
+        let stallTimer = null;
+        const resetStallTimer = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            controller.abort(new Error(`Stall timeout (${Math.round(stallTimeoutMs / 1000)}s) on ${part.name}`));
+          }, stallTimeoutMs);
+        };
+
+        try {
+          partProgress[partIdx] = 0;
+          resetStallTimer();
+          const res = await fetch(part.downloadUrl, { signal: controller.signal });
+          if (!res.ok || !res.body) {
+            throw new Error(`HTTP ${res.status} on ${part.name}`);
+          }
+
+          const reader = res.body.getReader();
+          let partWritten = 0;
+
+          while (true) {
+            resetStallTimer();
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+
+            let offsetInChunk = 0;
+            while (offsetInChunk < value.byteLength) {
+              const { bytesWritten } = await fh.write(
+                value,
+                offsetInChunk,
+                value.byteLength - offsetInChunk,
+                part.startOffset + partWritten
+              );
+              offsetInChunk += bytesWritten;
+              partWritten += bytesWritten;
+            }
+            partProgress[partIdx] = partWritten;
+
+            const now = Date.now();
+            const totalReceived = partProgress.reduce((a, b) => a + b, 0);
+            const pct = totalBytes > 0 ? Math.min(100, Math.round((totalReceived / totalBytes) * 100)) : 0;
+            if (pct - lastConsolePct >= 10 || now - lastConsoleTime >= 4000) {
+              lastConsolePct = pct;
+              lastConsoleTime = now;
+              const elapsedSec = Math.max(0.1, (now - startMs) / 1000);
+              const speedMBs = (totalReceived / 1048576 / elapsedSec).toFixed(1);
+              const recMB = (totalReceived / 1048576).toFixed(1);
+              const etaSec = totalReceived > 0
+                ? Math.round(Math.max(0, totalBytes - totalReceived) / (totalReceived / elapsedSec))
+                : 0;
+              const dbMilestone = pct >= 75 ? 75 : pct >= 50 ? 50 : pct >= 25 ? 25 : -1;
+              const pushDb = dbMilestone > lastDbMilestone && pct < 100;
+              if (pushDb) lastDbMilestone = dbMilestone;
+
+              const msg = `⬇️ ดาวน์โหลด ${label} (${parts.length} ส่วนขนาน): ${pct}% (${recMB}/${totalMB} MB • ${speedMBs} MB/s${etaSec > 1 ? ` • ~${etaSec}s` : ''})`;
+              if (logger) await logger.log(msg, { toDb: pushDb });
+              else console.log(`[${nowTimeLabel()}] ${msg}`);
+            }
+          }
+
+          if (stallTimer) clearTimeout(stallTimer);
+          if (part.size > 0 && partWritten !== part.size) {
+            throw new Error(`Incomplete ${part.name}: got ${partWritten} of ${part.size} bytes`);
+          }
+          return partWritten;
+        } catch (err) {
+          if (stallTimer) clearTimeout(stallTimer);
+          lastErr = err;
+          if (attempt < retries) {
+            const waitMs = attempt * 2000;
+            const warnMsg = `⚠️ ดาวน์โหลด ${part.name} สะดุด (${err.message}) — ลองใหม่รอบ ${attempt + 1}/${retries}`;
+            if (logger) await logger.log(warnMsg, { level: 'warn', toDb: false });
+            else console.warn(warnMsg);
+            await new Promise((r) => setTimeout(r, waitMs));
+          }
+        }
+      }
+      throw lastErr || new Error(`ดาวน์โหลด ${part.name} ไม่สำเร็จ`);
+    };
+
+    await Promise.all(parts.map((part, idx) => downloadPart(part, idx)));
+    await fh.sync().catch(() => {});
+  } catch (err) {
+    await fh.close().catch(() => {});
+    try {
+      if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    } catch {}
+    throw err;
+  }
+
+  await fh.close();
+
+  const finalStat = fs.statSync(destPath);
+  if (totalBytes > 0 && finalStat.size !== totalBytes) {
+    try { fs.unlinkSync(destPath); } catch {}
+    throw new Error(`ขนาดไฟล์ที่ประกอบรวมไม่ครบ (${finalStat.size} / ${totalBytes} bytes)`);
+  }
+
+  const elapsedSec = Math.max(0.1, (Date.now() - startMs) / 1000);
+  const finalMB = (finalStat.size / 1048576).toFixed(1);
+  const avgSpeed = (finalStat.size / 1048576 / elapsedSec).toFixed(1);
+  if (logger) {
+    await logger.log(
+      `✅ ดาวน์โหลดและประกอบ ${label} สำเร็จ (${finalMB} MB ใน ${elapsedSec.toFixed(1)}s • เฉลี่ย ${avgSpeed} MB/s)`,
+      { level: 'success', toDb: true }
+    );
+  }
+  return { bytes: finalStat.size, elapsedSec };
+}
+
 /**
  * Runs FFmpeg and emits parsed progress updates every ~4s.
  */

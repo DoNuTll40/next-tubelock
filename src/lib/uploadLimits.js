@@ -74,7 +74,7 @@ export async function getUserStorageUsage(sql, ownerId) {
   }
   if (rawVideoIds.size > 0) {
     for await (const item of listDriveItems(token, driveId, 'raw')) {
-      if (!item.file) continue;
+      if (!item.file && !item.folder) continue;
       const name = String(item.name || '').toLowerCase();
       const videoId = rawVideoIds.get(name);
       if (videoId == null) continue;
@@ -198,13 +198,30 @@ export async function getRawUploadSize(rawFileName) {
   const token = await getGraphToken();
   const driveId = encodeURIComponent(await getUserDriveId(token));
   const response = await fetch(
-    `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodeURIComponent(rawFileName)}?$select=file,size`,
+    `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodeURIComponent(rawFileName)}?$select=file,folder,size`,
     { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
   );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Unable to verify OneDrive upload (${response.status})`);
 
   const item = await response.json();
+
+  // Multi-part folder upload: sum exact part_XX.bin file sizes to avoid folder-size eventual consistency lag
+  if (item.folder) {
+    let totalPartBytes = 0;
+    let partCount = 0;
+    for await (const child of listDriveItems(token, driveId, `raw/${encodeURIComponent(rawFileName)}`)) {
+      if (!child.file || !/^part_\d+\.bin$/i.test(String(child.name || ''))) continue;
+      const childSize = Number(child.size);
+      if (child.size == null || !Number.isSafeInteger(childSize) || childSize < 0) {
+        throw new Error('Invalid OneDrive multi-part metadata');
+      }
+      totalPartBytes += childSize;
+      partCount += 1;
+    }
+    return partCount > 0 ? totalPartBytes : 0;
+  }
+
   const size = Number(item.size);
   if (!item.file || item.size == null || !Number.isSafeInteger(size) || size < 0) {
     throw new Error('Invalid OneDrive upload metadata');

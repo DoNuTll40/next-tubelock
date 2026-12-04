@@ -15,9 +15,10 @@ import { spawn } from 'node:child_process';
 import { neon } from '@neondatabase/serverless';
 import {
   createWorkerLogger,
-  downloadFileWithProgress,
+  downloadRawSourceFromOneDrive,
   ensureWorkerLogsColumn,
   formatDurationShort,
+  locateRawSourceOnOneDrive,
 } from './worker-utils.js';
 
 const VIDEO_ID = process.env.VIDEO_ID || process.argv[2];
@@ -349,19 +350,14 @@ async function main() {
     const driveId = await getUserDriveId();
     const streamFolderId = await ensureStreamFolder(driveId, vidNum);
 
-    const rawUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodeURIComponent(activeRawName)}?select=id,name,size,@microsoft.graph.downloadUrl`;
-    const rawRes = await fetchWithRetry(rawUrl, { headers: { Authorization: `Bearer ${token}` } });
-    if (!rawRes.ok) {
-      throw new Error(`ไม่พบไฟล์ต้นฉบับบน OneDrive /raw/${activeRawName} (${rawRes.status})`);
+    const rawSource = await locateRawSourceOnOneDrive(token, driveId, activeRawName);
+    if (!rawSource) {
+      throw new Error(`ไม่พบไฟล์ต้นฉบับบน OneDrive /raw/${activeRawName} (404)`);
     }
-    const rawData = await rawRes.json();
-    const rawDownloadUrl = rawData['@microsoft.graph.downloadUrl'];
-    if (!rawDownloadUrl) throw new Error('ไม่สามารถรับลิงก์ดาวน์โหลดไฟล์ต้นฉบับได้');
 
     const localVideoPath = path.join(tempDir, 'input_video.mp4');
-    await downloadFileWithProgress(rawDownloadUrl, localVideoPath, {
+    await downloadRawSourceFromOneDrive(rawSource, localVideoPath, {
       label: activeRawName,
-      expectedSizeBytes: rawData.size || 0,
       logger,
     });
 

@@ -27,8 +27,10 @@ import {
 import {
   createWorkerLogger,
   downloadFileWithProgress,
+  downloadRawSourceFromOneDrive,
   ensureWorkerLogsColumn,
   formatDurationShort,
+  locateRawSourceOnOneDrive,
   runFFmpegWithProgress,
 } from './worker-utils.js';
 
@@ -1257,14 +1259,13 @@ async function main() {
         logger,
       });
     } else {
-      const raw = activeRawName && await getGraphFile(
-        `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodeURIComponent(activeRawName)}?select=size,@microsoft.graph.downloadUrl`
-      );
-      if (raw) {
-        const videoFile = await raw.json();
-        await downloadFileWithProgress(videoFile['@microsoft.graph.downloadUrl'], localVideoPath, {
+      const token = await getGraphToken();
+      const rawSource = activeRawName
+        ? await locateRawSourceOnOneDrive(token, driveId, activeRawName).catch(() => null)
+        : null;
+      if (rawSource) {
+        await downloadRawSourceFromOneDrive(rawSource, localVideoPath, {
           label: activeRawName,
-          expectedSizeBytes: Number(videoFile.size || 0),
           logger,
         });
         audioSource = localVideoPath;

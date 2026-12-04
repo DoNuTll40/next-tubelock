@@ -11,7 +11,12 @@ import {
   Loader2,
   HardDrive,
 } from 'lucide-react';
-import { extractVideoMetadata } from '@/lib/uploader';
+import {
+  extractVideoMetadata,
+  formatDetailedBytes,
+  formatThaiDurationClock,
+  uploadFileParallelToOneDrive,
+} from '@/lib/uploader';
 import { DESCRIPTION_TEXT_LIMIT, descriptionDocumentText, serializeDescriptionDocument } from '@/lib/descriptionDocument.mjs';
 import { stageDescriptionImages } from '@/lib/descriptionImageUpload.mjs';
 import {
@@ -48,11 +53,7 @@ function formatDuration(sec) {
 }
 
 function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
+  return formatDetailedBytes(bytes);
 }
 
 export default function UploadPage() {
@@ -66,9 +67,9 @@ export default function UploadPage() {
   const selectedPlaylistIdsRef = useRef([]);
   const pollingTimerRef = useRef(null);
 
-  // Refs for immediate OneDrive upload & cancellation
-  const activeXhrRef = useRef(null);
-  const activeUploadUrlRef = useRef('');
+  // Refs for immediate OneDrive upload (parallel multi-part) & cancellation
+  const activeXhrsRef = useRef(new Set());
+  const activeUploadUrlsRef = useRef([]);
   const activeVideoIdRef = useRef(null);
   const uploadAbortedRef = useRef(false);
 
@@ -169,18 +170,31 @@ export default function UploadPage() {
     lastModified: '',
   });
 
-  // Chunk Size Configuration for OneDrive
+  // Chunk Size & Parallel Streams Configuration for OneDrive
   const [chunkSizeMB, setChunkSizeMB] = useState(() => {
     if (typeof window !== 'undefined') {
       try {
         const saved = localStorage.getItem('tubelock_chunk_size');
         if (saved) {
           const num = parseInt(saved, 10);
-          if ([10, 20, 50].includes(num)) return num;
+          if ([10, 20, 50, 59].includes(num)) return num;
         }
       } catch (_) { }
     }
-    return 10;
+    return 50;
+  });
+
+  const [parallelLanes, setParallelLanes] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('tubelock_parallel_lanes');
+        if (saved) {
+          const num = parseInt(saved, 10);
+          if ([1, 2, 4, 6].includes(num)) return num;
+        }
+      } catch (_) { }
+    }
+    return 4;
   });
 
   const handleSelectChunkSize = (size) => {
@@ -192,18 +206,37 @@ export default function UploadPage() {
     }
   };
 
+  const handleSelectParallelLanes = (lanes) => {
+    setParallelLanes(lanes);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('tubelock_parallel_lanes', String(lanes));
+      } catch (_) { }
+    }
+  };
+
   // Upload Progress & Stats (Immediate Client -> OneDrive)
   const [isUploading, setIsUploading] = useState(false);
   const [isRawUploaded, setIsRawUploaded] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [uploadStats, setUploadStats] = useState({
     percent: 0,
+    percentExact: 0,
     uploadedBytes: 0,
+    remainingBytes: 0,
     totalBytes: 0,
     speedMBs: '0.0',
+    speedMbps: 0,
+    avgSpeedMBs: '0.0',
+    elapsedSeconds: 0,
     etaSeconds: 0,
     currentChunk: 0,
+    completedChunks: 0,
     totalChunks: 0,
+    parallelLanes: 1,
+    activeLanes: 0,
+    chunkSizeMB: 50,
+    lanes: [],
   });
 
   // Active Video & Transcoding State
@@ -608,20 +641,41 @@ export default function UploadPage() {
     setErrorMsg(null);
     setUploadStats({
       percent: 0,
+      percentExact: 0,
       uploadedBytes: 0,
+      remainingBytes: selectedFile.size || 0,
       totalBytes: selectedFile.size || 0,
       speedMBs: '0.0',
+      speedMbps: 0,
+      avgSpeedMBs: '0.0',
+      elapsedSeconds: 0,
       etaSeconds: 0,
       currentChunk: 0,
+      completedChunks: 0,
       totalChunks: 1,
+      parallelLanes: 1,
+      activeLanes: 0,
+      chunkSizeMB,
+      lanes: [],
     });
+
+    const isMobileDevice =
+      typeof navigator !== 'undefined' &&
+      (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+        (navigator.maxTouchPoints && navigator.maxTouchPoints > 1));
+
+    const requestedParallelLanes = isMobileDevice ? Math.min(parallelLanes, 2) : parallelLanes;
+    const activeChunkSizeMB =
+      isMobileDevice || selectedFile.size < 200 * 1024 * 1024 ? Math.min(chunkSizeMB, 10) : chunkSizeMB;
 
     const resolvedFileName =
       selectedFile.name ||
       (selectedFile.lastModified ? `video_${selectedFile.lastModified}.mp4` : 'video_upload.mp4');
 
     setStageDetail('กำลังสร้าง Upload Session กับ OneDrive อัตโนมัติ...');
-    addLog(`⚡ เริ่มอัปโหลดวิดีโอขึ้น OneDrive อัตโนมัติทันที: "${resolvedFileName}"`);
+    addLog(
+      `⚡ เริ่มอัปโหลดวิดีโอขึ้น OneDrive (${requestedParallelLanes > 1 ? `โหมดขนานสูงสุด ${requestedParallelLanes} เส้น` : '1 เส้นเดี่ยว'} • ก้อนละ ${activeChunkSizeMB} MB): "${resolvedFileName}"`
+    );
 
     try {
       const sessionRes = await fetch('/api/upload/session', {
@@ -632,6 +686,7 @@ export default function UploadPage() {
           title: initialTitle,
           description: initialDesc,
           fileSize: selectedFile.size || 0,
+          parallelParts: requestedParallelLanes,
         }),
       });
 
@@ -643,16 +698,24 @@ export default function UploadPage() {
       }
 
       const sessionData = await sessionRes.json();
-      const { uploadUrl, videoId, rawFileName: serverRawName } = sessionData;
+      const { uploadUrl, videoId, rawFileName: serverRawName, parts, isMultipart } = sessionData;
+      const uploadParts =
+        Array.isArray(parts) && parts.length > 0
+          ? parts
+          : [{ index: 0, name: serverRawName, startByte: 0, endByte: selectedFile.size - 1, size: selectedFile.size, uploadUrl }];
 
       if (uploadAbortedRef.current) return;
 
-      activeUploadUrlRef.current = uploadUrl;
+      activeUploadUrlsRef.current = uploadParts.map((p) => p.uploadUrl).filter(Boolean);
       activeVideoIdRef.current = videoId;
       setActiveVideoId(videoId);
       window.history.replaceState(null, '', `/upload?upload_id=${encodeUploadId(videoId)}`);
       setRawFileName(serverRawName);
-      addLog(`ได้รับ OneDrive Session (Video ID: #${videoId}) กำลังส่งไฟล์เข้า /raw/${serverRawName}...`);
+      addLog(
+        isMultipart
+          ? `🚀 ได้รับ OneDrive Parallel Session ${uploadParts.length} เส้นขนาน (Video ID: #${videoId}) กำลังส่งไฟล์เข้า /raw/${serverRawName}/...`
+          : `ได้รับ OneDrive Session (Video ID: #${videoId}) กำลังส่งไฟล์เข้า /raw/${serverRawName}...`
+      );
 
       // Persist client-captured thumbnails immediately if already extracted
       if (thumbnailRef.current || thumbnailOptionsRef.current.length > 0) {
@@ -662,98 +725,45 @@ export default function UploadPage() {
         });
       }
 
-      const isMobile =
-        typeof navigator !== 'undefined' &&
-        (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-          (navigator.maxTouchPoints && navigator.maxTouchPoints > 1));
-
-      const activeChunkSizeMB =
-        isMobile || selectedFile.size < 200 * 1024 * 1024 ? Math.min(chunkSizeMB, 10) : chunkSizeMB;
-
-      const CHUNK_SIZE =
-        activeChunkSizeMB === 50
-          ? 160 * 327680
-          : activeChunkSizeMB === 20
-            ? 64 * 327680
-            : 32 * 327680;
-
       const totalSize = selectedFile.size;
-      const totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
-      let start = 0;
-      let chunkIndex = 0;
-      const uploadStartTime = typeof performance !== 'undefined' ? performance.now() : 0;
+      let finalStats = null;
 
-      while (start < totalSize) {
-        if (uploadAbortedRef.current) {
-          throw new Error('UPLOAD_CANCELLED_BY_USER');
-        }
+      await uploadFileParallelToOneDrive(selectedFile, uploadParts, {
+        chunkSizeMB: activeChunkSizeMB,
+        activeXhrsRef,
+        isAborted: () => uploadAbortedRef.current,
+        onLog: addLog,
+        onProgress: (stats) => {
+          finalStats = stats;
+          setUploadStats(stats);
+          setStageDetail(
+            `กำลังอัปโหลดขึ้น OneDrive: ${stats.percentExact.toFixed(1)}% (${formatDetailedBytes(stats.uploadedBytes)} / ${formatDetailedBytes(stats.totalBytes)} • ${stats.speedMBs} MB/s${stats.etaSeconds > 0 ? ` • เหลือ ${formatThaiDurationClock(stats.etaSeconds)}` : ''})`
+          );
+        },
+      });
 
-        const end = Math.min(start + CHUNK_SIZE, totalSize) - 1;
-        const chunkBlob = selectedFile.slice(start, end + 1);
-        const chunkBuffer = await chunkBlob.arrayBuffer();
-        const rangeHeader = `bytes ${start}-${end}/${totalSize}`;
-
-        await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          activeXhrRef.current = xhr;
-          xhr.open('PUT', uploadUrl, true);
-          xhr.withCredentials = false;
-          xhr.setRequestHeader('Content-Range', rangeHeader);
-
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable && !uploadAbortedRef.current) {
-              const currentTotal = start + e.loaded;
-              const pct = Math.min(100, Math.round((currentTotal / totalSize) * 100));
-              const now = typeof performance !== 'undefined' ? performance.now() : 0;
-              const elapsedSec = Math.max(0.1, (now - uploadStartTime) / 1000);
-              const speedBytesPerSec = currentTotal / elapsedSec;
-              const speedMBs = (speedBytesPerSec / (1024 * 1024)).toFixed(1);
-              const remainingBytes = Math.max(0, totalSize - currentTotal);
-              const etaSeconds = speedBytesPerSec > 0 ? Math.round(remainingBytes / speedBytesPerSec) : 0;
-
-              setUploadStats({
-                percent: pct,
-                uploadedBytes: currentTotal,
-                totalBytes: totalSize,
-                speedMBs,
-                etaSeconds,
-                currentChunk: chunkIndex + 1,
-                totalChunks,
-              });
-
-              setStageDetail(
-                `กำลังอัปโหลดขึ้น OneDrive: ${pct}% (${formatBytes(currentTotal)} / ${formatBytes(totalSize)} • ${speedMBs} MB/s)`
-              );
-            }
-          };
-
-          xhr.onload = () => {
-            if (xhr.status === 200 || xhr.status === 201 || xhr.status === 202) {
-              resolve();
-            } else {
-              reject(new Error(`Microsoft Graph ส่งคืนสถานะ (${xhr.status}): ${xhr.statusText}`));
-            }
-          };
-
-          xhr.onabort = () => reject(new Error('UPLOAD_CANCELLED_BY_USER'));
-          xhr.onerror = () => reject(new Error('การเชื่อมต่อกับ OneDrive ขัดข้อง'));
-          xhr.ontimeout = () => reject(new Error('หมดเวลาเชื่อมต่อกับ OneDrive'));
-          xhr.timeout = 180000;
-          xhr.send(chunkBuffer);
-        });
-
-        start = end + 1;
-        chunkIndex++;
-      }
-
-      activeXhrRef.current = null;
+      activeXhrsRef.current.clear();
       if (uploadAbortedRef.current) return;
 
       setIsUploading(false);
       setIsRawUploaded(true);
-      setUploadStats((prev) => ({ ...prev, percent: 100, uploadedBytes: totalSize, etaSeconds: 0 }));
+      setUploadStats((prev) => ({
+        ...prev,
+        ...(finalStats || {}),
+        percent: 100,
+        percentExact: 100,
+        uploadedBytes: totalSize,
+        remainingBytes: 0,
+        etaSeconds: 0,
+      }));
       setStageDetail('อัปโหลดวิดีโอขึ้น OneDrive ครบ 100% พร้อมให้ GitHub Actions ดึงข้อมูลได้ทันที');
-      addLog(`✅ อัปโหลดวิดีโอขึ้น OneDrive (/raw/${serverRawName}) สำเร็จ 100%! พร้อมรัน GitHub Actions`);
+      addLog(
+        `✅ อัปโหลดวิดีโอขึ้น OneDrive (/raw/${serverRawName}) สำเร็จ 100%${
+          finalStats
+            ? ` ใน ${formatThaiDurationClock(finalStats.elapsedSeconds)} (เฉลี่ย ${finalStats.avgSpeedMBs} MB/s • ${uploadParts.length} เส้น)`
+            : ''
+        }! พร้อมรัน GitHub Actions`
+      );
       void loadAccountQuota();
 
       // Immediately dispatch 3-segment thumbnail extractor in the background
@@ -761,7 +771,7 @@ export default function UploadPage() {
 
       startPollingStatus(videoId);
     } catch (err) {
-      activeXhrRef.current = null;
+      activeXhrsRef.current.clear();
       setIsUploading(false);
       if (err.message === 'UPLOAD_CANCELLED_BY_USER' || uploadAbortedRef.current) {
         addLog(`🛑 ยกเลิกการอัปโหลดขึ้น OneDrive ตามคำสั่งผู้ใช้เรียบร้อย`);
@@ -785,20 +795,23 @@ export default function UploadPage() {
 
     addLog(`🛑 กำลังยกเลิกการอัปโหลดและลบไฟล์วิดีโอออกจาก OneDrive...`);
 
-    // 1. Abort active XHR chunk upload if running
-    if (activeXhrRef.current) {
-      try {
-        activeXhrRef.current.abort();
-      } catch (_) { }
-      activeXhrRef.current = null;
+    // 1. Abort all active XHR parallel chunk uploads if running
+    if (activeXhrsRef.current && activeXhrsRef.current.size > 0) {
+      for (const xhr of Array.from(activeXhrsRef.current)) {
+        try {
+          xhr.abort();
+        } catch (_) { }
+      }
+      activeXhrsRef.current.clear();
     }
 
-    // 2. Cancel Microsoft Graph Upload Session URL if present
-    if (activeUploadUrlRef.current) {
-      try {
-        await fetch(activeUploadUrlRef.current, { method: 'DELETE' });
-      } catch (_) { }
-      activeUploadUrlRef.current = '';
+    // 2. Cancel all Microsoft Graph Upload Session URLs if present
+    if (activeUploadUrlsRef.current.length > 0) {
+      const urls = [...activeUploadUrlsRef.current];
+      activeUploadUrlsRef.current = [];
+      await Promise.all(
+        urls.map((u) => fetch(u, { method: 'DELETE' }).catch(() => {}))
+      );
     }
 
     // 3. Delete /raw/ file on OneDrive & DB record via DELETE /api/videos/[id]
@@ -1330,7 +1343,15 @@ export default function UploadPage() {
                       ? 'เผยแพร่แล้ว'
                       : isRawUploaded
                       ? 'กำลังตั้งค่า'
-                      : `อัปโหลด ${uploadStats.percent}%`}
+                      : `อัปโหลด ${(uploadStats.percentExact ?? uploadStats.percent).toFixed(1)}%${
+                          isUploading && Number(uploadStats.speedMBs) > 0
+                            ? ` • ${uploadStats.speedMBs} MB/s${
+                                uploadStats.etaSeconds > 0
+                                  ? ` • เหลือ ${formatThaiDurationClock(uploadStats.etaSeconds)}`
+                                  : ''
+                              }`
+                            : ''
+                        }`}
                   </span>
                 )}
               </div>
@@ -1520,31 +1541,62 @@ export default function UploadPage() {
               </div>
             </div>
 
-            {/* Pre-Upload Chunk Size Configuration (Moved from Step 4) */}
-            <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
-                  ตั้งค่าขนาดก้อนอัปโหลด (Chunk Size)
+            {/* Pre-Upload Speed & Chunk Configuration */}
+            <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl divide-y divide-[#F5F2EB] dark:divide-white/10 space-y-3.5">
+              {/* Parallel Upload Streams */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
+                    เร่งความเร็วด้วยอัปโหลดขนาน (Parallel Streams)
+                  </div>
+                  <div className="text-xs text-[#8C857B] dark:text-[#9A9A9A] mt-0.5">
+                    แบ่งไฟล์ใหญ่ยิงหลายท่อเข้า OneDrive พร้อมกัน — แนะนำ 4 เส้น (ไฟล์ต่ำกว่า 64 MB ใช้ 1 เส้นอัตโนมัติ)
+                  </div>
                 </div>
-                <div className="text-xs text-[#8C857B] dark:text-[#9A9A9A] mt-0.5">
-                  ปรับก่อนเลือกไฟล์ — แนะนำ 10MB สำหรับอินเทอร์เน็ตทั่วไป
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {[1, 2, 4, 6].map((lanesOpt) => (
+                    <button
+                      key={lanesOpt}
+                      type="button"
+                      onClick={() => handleSelectParallelLanes(lanesOpt)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer ${
+                        parallelLanes === lanesOpt
+                          ? 'bg-[#FF7A00] text-white border-[#FF7A00]'
+                          : 'bg-[#F4F0E8] dark:bg-[#222222] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA] hover:text-[#212529] dark:hover:text-[#F1F1F1]'
+                      }`}
+                    >
+                      {lanesOpt} เส้น
+                    </button>
+                  ))}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                {[10, 20, 50].map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => handleSelectChunkSize(sz)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer ${
-                      chunkSizeMB === sz
-                        ? 'bg-[#FF7A00] text-white border-[#FF7A00]'
-                        : 'bg-[#F4F0E8] dark:bg-[#222222] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA] hover:text-[#212529] dark:hover:text-[#F1F1F1]'
-                    }`}
-                  >
-                    {sz} MB
-                  </button>
-                ))}
+
+              {/* Chunk Size */}
+              <div className="pt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
+                    ขนาดก้อนอัปโหลดต่อรอบ (Chunk Size)
+                  </div>
+                  <div className="text-xs text-[#8C857B] dark:text-[#9A9A9A] mt-0.5">
+                    ก้อนใหญ่ขึ้นช่วยลดรอบรอ Commit กับ OneDrive — แนะนำ 50 MB หรือ 59 MB สำหรับเน็ตเร็ว
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {[10, 20, 50, 59].map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => handleSelectChunkSize(sz)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer ${
+                        chunkSizeMB === sz
+                          ? 'bg-[#FF7A00] text-white border-[#FF7A00]'
+                          : 'bg-[#F4F0E8] dark:bg-[#222222] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA] hover:text-[#212529] dark:hover:text-[#F1F1F1]'
+                      }`}
+                    >
+                      {sz} MB
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 

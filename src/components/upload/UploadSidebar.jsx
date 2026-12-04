@@ -2,10 +2,17 @@
 
 import { useState } from 'react';
 import {
-  Film,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
+  Film,
+  Gauge,
+  Layers,
+  RefreshCw,
+  Timer,
 } from 'lucide-react';
+import { formatDetailedBytes, formatThaiDurationClock } from '@/lib/uploader';
 
 export default function UploadSidebar({
   file,
@@ -78,6 +85,22 @@ export default function UploadSidebar({
   const ratingInfo = getRatingBadge();
   const hlsInfo = getHlsBadge();
 
+  const exactPct =
+    typeof uploadStats?.percentExact === 'number'
+      ? uploadStats.percentExact.toFixed(1)
+      : Number(uploadStats?.percent || 0).toFixed(1);
+  const uploadedBytes = Number(uploadStats?.uploadedBytes || 0);
+  const totalBytes = Number(uploadStats?.totalBytes || fileDetails?.sizeBytes || 0);
+  const remainingBytes = Math.max(0, totalBytes - uploadedBytes);
+  const speedMBs = uploadStats?.speedMBs || '0.0';
+  const speedMbps = Number(uploadStats?.speedMbps ?? Math.round(Number(speedMBs) * 8));
+  const avgSpeedMBs = uploadStats?.avgSpeedMBs || speedMBs;
+  const elapsedSeconds = Number(uploadStats?.elapsedSeconds || 0);
+  const etaSeconds = Number(uploadStats?.etaSeconds || 0);
+  const parallelLanes = Number(uploadStats?.parallelLanes || 1);
+  const lanes = Array.isArray(uploadStats?.lanes) ? uploadStats.lanes : [];
+  const chunkSizeLabel = Number(uploadStats?.chunkSizeMB || 0);
+
   return (
     <div className="space-y-4 lg:sticky lg:top-28">
       <div className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
@@ -126,7 +149,7 @@ export default function UploadSidebar({
             {fileDetails.name || file?.name || 'วิดีโอต้นทาง'}
           </div>
           <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] mt-0.5 flex items-center justify-between font-mono">
-            <span>{fileDetails.sizeFormatted}</span>
+            <span>{totalBytes > 0 ? formatDetailedBytes(totalBytes) : fileDetails.sizeFormatted}</span>
             <span>{fileDetails.codec}</span>
           </div>
         </div>
@@ -135,7 +158,7 @@ export default function UploadSidebar({
         <div>
           <div className="flex items-center justify-between text-xs font-semibold mb-1.5">
             <span className="text-[#212529] dark:text-[#F1F1F1]">ความคืบหน้าบนคลาวด์</span>
-            <span className="text-[#FF7A00] font-mono">{overallPct}%</span>
+            <span className="text-[#FF7A00] font-mono tabular-nums">{overallPct}%</span>
           </div>
           <div className="w-full h-2 rounded-full bg-[#F4F0E8] dark:bg-[#222222] overflow-hidden">
             <div
@@ -143,12 +166,161 @@ export default function UploadSidebar({
               style={{ width: `${overallPct}%` }}
             />
           </div>
-          {isUploading && (
-            <div className="text-[11px] text-[#6C655D] dark:text-[#AAAAAA] mt-1.5">
-              กำลังอัปโหลด {uploadStats.percent}% • ก้อนที่ {uploadStats.currentChunk}/{uploadStats.totalChunks} ({uploadStats.speedMBs} MB/s)
-            </div>
-          )}
         </div>
+
+        {/* Rich Live Upload Telemetry Panel (visible while actively uploading) */}
+        {isUploading && (
+          <div className="rounded-xl border border-[#FF7A00]/25 bg-[#FFF8F2] dark:bg-[#FF7A00]/[0.06] p-3.5 space-y-3">
+            {/* Top row: status + exact percent */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="relative flex size-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF7A00] opacity-75" />
+                  <span className="relative inline-flex rounded-full size-2 bg-[#FF7A00]" />
+                </span>
+                <span className="text-xs font-bold text-[#212529] dark:text-[#F1F1F1] truncate">
+                  อัปโหลดขึ้น OneDrive
+                </span>
+              </div>
+              <span className="text-sm font-black font-mono tabular-nums text-[#FF7A00] shrink-0">
+                {exactPct}%
+              </span>
+            </div>
+
+            {/* Dedicated Upload Progress Bar */}
+            <div className="space-y-1.5">
+              <div className="w-full h-2 rounded-full bg-[#EFECE6] dark:bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#FF7A00] to-[#FFA24D] transition-all duration-200"
+                  style={{ width: `${Math.min(100, Number(exactPct))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                <span className="font-bold text-[#212529] dark:text-[#F1F1F1]">
+                  {formatDetailedBytes(uploadedBytes)}{' '}
+                  <span className="font-normal text-[#8C857B] dark:text-[#9A9A9A]">
+                    / {formatDetailedBytes(totalBytes)}
+                  </span>
+                </span>
+                <span className="text-[#8C857B] dark:text-[#AAAAAA]">
+                  เหลือ {formatDetailedBytes(remainingBytes)}
+                </span>
+              </div>
+            </div>
+
+            {/* 2x2 Detailed Telemetry Grid */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-lg bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 px-2.5 py-2">
+                <div className="flex items-center gap-1 text-[10px] text-[#8C857B] dark:text-[#9A9A9A]">
+                  <Gauge className="w-3 h-3 text-[#FF7A00] shrink-0" />
+                  <span>ความเร็ว</span>
+                </div>
+                <div className="text-xs font-bold font-mono tabular-nums text-[#212529] dark:text-[#F1F1F1] mt-0.5">
+                  {speedMBs} MB/s
+                </div>
+                <div className="text-[10px] font-mono tabular-nums text-[#8C857B] dark:text-[#888888]">
+                  {speedMbps.toLocaleString('th-TH')} Mbps
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 px-2.5 py-2">
+                <div className="flex items-center gap-1 text-[10px] text-[#8C857B] dark:text-[#9A9A9A]">
+                  <Timer className="w-3 h-3 text-[#FF7A00] shrink-0" />
+                  <span>เวลาที่เหลือ</span>
+                </div>
+                <div className="text-xs font-bold font-mono tabular-nums text-[#212529] dark:text-[#F1F1F1] mt-0.5">
+                  {etaSeconds > 0 ? formatThaiDurationClock(etaSeconds) : 'กำลังคำนวณ...'}
+                </div>
+                <div className="text-[10px] font-mono tabular-nums text-[#8C857B] dark:text-[#888888]">
+                  เฉลี่ย {avgSpeedMBs} MB/s
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 px-2.5 py-2">
+                <div className="flex items-center gap-1 text-[10px] text-[#8C857B] dark:text-[#9A9A9A]">
+                  <Clock className="w-3 h-3 text-sky-500 shrink-0" />
+                  <span>เวลาที่ใช้ไป</span>
+                </div>
+                <div className="text-xs font-bold font-mono tabular-nums text-[#212529] dark:text-[#F1F1F1] mt-0.5">
+                  {formatThaiDurationClock(elapsedSeconds)}
+                </div>
+                <div className="text-[10px] font-mono tabular-nums text-[#8C857B] dark:text-[#888888]">
+                  ก้อน {uploadStats.completedChunks ?? uploadStats.currentChunk}/{uploadStats.totalChunks}
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 px-2.5 py-2">
+                <div className="flex items-center gap-1 text-[10px] text-[#8C857B] dark:text-[#9A9A9A]">
+                  <Layers className="w-3 h-3 text-emerald-500 shrink-0" />
+                  <span>โหมดส่งไฟล์</span>
+                </div>
+                <div className="text-xs font-bold font-mono tabular-nums text-[#212529] dark:text-[#F1F1F1] mt-0.5">
+                  {parallelLanes > 1 ? `${parallelLanes} เส้นขนาน` : '1 เส้นเดี่ยว'}
+                </div>
+                <div className="text-[10px] font-mono tabular-nums text-[#8C857B] dark:text-[#888888]">
+                  {chunkSizeLabel ? `ก้อนละ ${chunkSizeLabel} MB` : 'Direct Graph'}
+                </div>
+              </div>
+            </div>
+
+            {/* Per-Lane Parallel Stream Visualizer */}
+            {lanes.length > 1 && (
+              <div className="pt-2 border-t border-[#FF7A00]/15 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-semibold text-[#8C857B] dark:text-[#AAAAAA]">
+                  <span>สถานะแต่ละเส้นทางขนาน</span>
+                  <span className="font-mono">
+                    เสร็จแล้ว {lanes.filter((l) => l.status === 'done').length}/{lanes.length}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {lanes.map((lane) => {
+                    const isDone = lane.status === 'done';
+                    const isRetrying = lane.status === 'retrying';
+                    return (
+                      <div
+                        key={lane.index}
+                        className="rounded-lg bg-white/80 dark:bg-[#181818]/90 border border-[#EFECE6] dark:border-white/10 px-2 py-1.5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                          <span className="font-semibold text-[#6C655D] dark:text-[#CCCCCC]">
+                            เส้น {lane.index + 1}
+                          </span>
+                          {isDone ? (
+                            <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-bold">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              100%
+                            </span>
+                          ) : isRetrying ? (
+                            <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-semibold">
+                              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                              ลองใหม่
+                            </span>
+                          ) : (
+                            <span className="text-[#8C857B] dark:text-[#AAAAAA]">
+                              {lane.percent}% · {lane.speedMBs}
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-1 rounded-full bg-[#EFECE6] dark:bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-200 ${
+                              isDone
+                                ? 'bg-emerald-500'
+                                : isRetrying
+                                  ? 'bg-amber-500'
+                                  : 'bg-[#FF7A00]'
+                            }`}
+                            style={{ width: `${lane.percent}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Clean Status List */}
         <div className="space-y-2">
@@ -157,18 +329,24 @@ export default function UploadSidebar({
               <div className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">
                 1. ไฟล์ต้นฉบับบนคลาวด์
               </div>
-              <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] truncate">
-                {isRawUploaded ? 'พร้อมประมวลผลต่อ' : stageDetail || `กำลังอัปโหลด (${uploadStats.percent}%)`}
+              <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] leading-snug mt-0.5">
+                {isRawUploaded
+                  ? totalBytes > 0 && elapsedSeconds > 0
+                    ? `อัปโหลดครบ ${formatDetailedBytes(totalBytes)} ใน ${formatThaiDurationClock(elapsedSeconds)} (เฉลี่ย ${avgSpeedMBs} MB/s)`
+                    : 'พร้อมประมวลผลต่อ'
+                  : isUploading
+                    ? `${formatDetailedBytes(uploadedBytes)} / ${formatDetailedBytes(totalBytes)} • ${speedMBs} MB/s${etaSeconds > 0 ? ` • เหลือ ${formatThaiDurationClock(etaSeconds)}` : ''}`
+                    : stageDetail || `กำลังเตรียมอัปโหลด (${exactPct}%)`}
               </div>
             </div>
             <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-semibold shrink-0 ${
+              className={`text-[11px] px-2 py-0.5 rounded-full font-semibold font-mono tabular-nums shrink-0 ${
                 isRawUploaded
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                   : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
               }`}
             >
-              {isRawUploaded ? 'พร้อมแล้ว' : `${uploadStats.percent}%`}
+              {isRawUploaded ? 'พร้อมแล้ว' : `${exactPct}%`}
             </span>
           </div>
 
@@ -229,7 +407,9 @@ export default function UploadSidebar({
           <div className="p-3 rounded-xl bg-[#F4F0E8] dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 text-[11px] space-y-1.5 font-mono text-[#6C655D] dark:text-[#AAAAAA]">
             <div className="flex justify-between">
               <span>ขนาดไฟล์</span>
-              <span className="text-[#212529] dark:text-[#F1F1F1]">{fileDetails.sizeFormatted}</span>
+              <span className="text-[#212529] dark:text-[#F1F1F1]">
+                {totalBytes > 0 ? formatDetailedBytes(totalBytes) : fileDetails.sizeFormatted}
+              </span>
             </div>
             <div className="flex justify-between">
               <span>ความละเอียด / FPS</span>

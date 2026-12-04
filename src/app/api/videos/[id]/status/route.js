@@ -1,8 +1,8 @@
 import { apiError } from '@/lib/apiError';
-import { getGraphToken, getUserDriveId } from '@/lib/onedriveServer';
 import { getSessionUserId, isAdmin, accessError } from '@/lib/access';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getRawUploadSize } from '@/lib/uploadLimits';
 import { reconcileSubtitleWorkflow } from '@/lib/subtitleWorkflow';
 import { decodeVideoSlug, encodeVideoSlug } from '@/lib/videoUtils';
 import { getVideoVersions, formatVersionSummary } from '@/lib/videoVersions';
@@ -138,15 +138,8 @@ export async function GET(request, context) {
     let rawUploaded;
     if (query.get('restore') === '1' &&
         ['UPLOADING', 'FAILED'].includes(video.status) && video.raw_file_name) {
-      const token = await getGraphToken();
-      const drive = encodeURIComponent(await getUserDriveId(token));
-      const name = encodeURIComponent(video.raw_file_name);
-      const raw = await fetch(`https://graph.microsoft.com/v1.0/drives/${drive}/root:/raw/${name}?select=size`, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      });
-      if (!raw.ok && raw.status !== 404) throw new Error('ตรวจสอบไฟล์ต้นทางบน OneDrive ไม่สำเร็จ');
-      rawUploaded = raw.ok && Number((await raw.json()).size) === Number(video.file_size_bytes);
+      const actualSize = await getRawUploadSize(video.raw_file_name);
+      rawUploaded = actualSize !== null && Number(actualSize) === Number(video.file_size_bytes);
     }
 
     const parseJsonSafe = (val) => {

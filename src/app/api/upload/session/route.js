@@ -3,7 +3,7 @@ import { validateSavedDescription } from '@/lib/descriptionDocument.mjs';
 import { getSessionUserId, isAdmin, accessError } from '@/lib/access';
 import { apiError } from '@/lib/apiError';
 import { getDb } from '@/lib/db';
-import { createUploadSession } from '@/lib/onedriveServer';
+import { createMultiPartUploadSessions, createUploadSession } from '@/lib/onedriveServer';
 import { rateLimitResponse } from '@/lib/rateLimit';
 import {
   formatQuotaGiB,
@@ -41,6 +41,7 @@ export async function POST(request) {
       title,
       description = '',
       fileSize,
+      parallelParts = 1,
       targetVideoId = null,
       versionLabel = '',
       versionKey = '',
@@ -112,9 +113,54 @@ export async function POST(request) {
     }
     reservationName = uniqueRawFileName;
 
-    // 2. Request Microsoft Graph to open an upload session directly into /raw
+    // 2. Request Microsoft Graph to open either 1 upload session or N parallel part sessions in /raw
     const targetFolder = '/raw';
-    const sessionData = await createUploadSession(uniqueRawFileName, targetFolder);
+    const MIN_MULTIPART_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB minimum before splitting
+    const MIN_PART_BYTES = 32 * 1024 * 1024;           // at least 32 MiB per parallel stream
+    const requestedParts = Math.floor(Number(parallelParts) || 1);
+    const maxPartsBySize = Math.floor(fileSize / MIN_PART_BYTES);
+    const effectivePartCount =
+      fileSize >= MIN_MULTIPART_FILE_BYTES && requestedParts >= 2
+        ? Math.max(1, Math.min(6, requestedParts, maxPartsBySize))
+        : 1;
+
+    let sessionData;
+    let uploadParts;
+    if (effectivePartCount > 1) {
+      sessionData = await createMultiPartUploadSessions(uniqueRawFileName, effectivePartCount, targetFolder);
+      // Partition file into contiguous ranges aligned to 320 KiB boundaries (except final part)
+      const ALIGN = 327680;
+      const basePartSize = Math.max(
+        ALIGN,
+        Math.floor(Math.floor(fileSize / effectivePartCount) / ALIGN) * ALIGN
+      );
+      uploadParts = sessionData.parts.map((part, idx) => {
+        const startByte = idx * basePartSize;
+        const endByte = idx === effectivePartCount - 1 ? fileSize - 1 : (idx + 1) * basePartSize - 1;
+        return {
+          ...part,
+          startByte,
+          endByte,
+          size: endByte - startByte + 1,
+        };
+      });
+    } else {
+      sessionData = await createUploadSession(uniqueRawFileName, targetFolder);
+      uploadParts = [
+        {
+          index: 0,
+          name: uniqueRawFileName,
+          startByte: 0,
+          endByte: fileSize - 1,
+          size: fileSize,
+          uploadUrl: sessionData.uploadUrl,
+          expirationDateTime: sessionData.expirationDateTime,
+        },
+      ];
+    }
+    const primaryUploadUrl = uploadParts[0].uploadUrl;
+    const primaryExpiration = uploadParts[0].expirationDateTime;
+    const isMultipart = effectivePartCount > 1;
 
     // Branch A: Adding a new version to an existing video
     if (parsedTargetId) {
@@ -176,8 +222,10 @@ export async function POST(request) {
         versionId: createdVersion.id,
         versionKey: createdVersion.version_key,
         rawFileName: uniqueRawFileName,
-        uploadUrl: sessionData.uploadUrl,
-        expirationDateTime: sessionData.expirationDateTime,
+        uploadUrl: primaryUploadUrl,
+        expirationDateTime: primaryExpiration,
+        isMultipart,
+        parts: uploadParts,
         targetFolder,
         version: createdVersion,
         message: 'เปิด Upload Session สำหรับเวอร์ชันใหม่สำเร็จ',
@@ -233,11 +281,15 @@ export async function POST(request) {
       success: true,
       videoId: createdVideo.id,
       rawFileName: uniqueRawFileName,
-      uploadUrl: sessionData.uploadUrl,
-      expirationDateTime: sessionData.expirationDateTime,
+      uploadUrl: primaryUploadUrl,
+      expirationDateTime: primaryExpiration,
+      isMultipart,
+      parts: uploadParts,
       targetFolder,
       video: createdVideo,
-      message: 'เปิด Upload Session กับ Microsoft Graph สำเร็จ',
+      message: isMultipart
+        ? `เปิด Parallel Upload Session (${effectivePartCount} เส้นขนาน) กับ Microsoft Graph สำเร็จ`
+        : 'เปิด Upload Session กับ Microsoft Graph สำเร็จ',
     });
   } catch (err) {
     if (reservationName) {

@@ -290,6 +290,97 @@ export async function createUploadSession(fileName, targetFolder = '/Videos') {
 }
 
 /**
+ * Create N parallel Microsoft Graph Upload Sessions inside a folder at `${targetFolder}/${rawFileName}`
+ * (part_00.bin .. part_{N-1}.bin) so browsers can saturate high-bandwidth uplinks with parallel TCP streams
+ * while obeying Graph API's sequential-chunk-per-session rule.
+ */
+export async function createMultiPartUploadSessions(rawFileName, partCount, targetFolder = '/raw') {
+  const safeCount = Math.max(2, Math.min(6, Math.floor(Number(partCount) || 2)));
+  let token = await getGraphToken();
+  let driveId;
+  try {
+    driveId = await getUserDriveId(token);
+  } catch (err) {
+    if (err.message?.includes('401') || err.message?.includes('CompactToken')) {
+      token = await getGraphToken(true);
+      driveId = await getUserDriveId(token);
+    } else {
+      throw err;
+    }
+  }
+
+  const cleanParent = targetFolder.replace(/^\/+|\/+$/g, '');
+  const partsFolderPath = `${cleanParent}/${rawFileName}`;
+  let folderId;
+  try {
+    folderId = await ensureFolderExists(token, driveId, partsFolderPath);
+  } catch (err) {
+    if (err.message?.includes('401')) {
+      token = await getGraphToken(true);
+      folderId = await ensureFolderExists(token, driveId, partsFolderPath);
+    } else {
+      throw err;
+    }
+  }
+
+  const parts = await Promise.all(
+    Array.from({ length: safeCount }, async (_, index) => {
+      const partName = `part_${String(index).padStart(2, '0')}.bin`;
+      const sessionUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/items/${folderId}:/${encodeURIComponent(partName)}:/createUploadSession`;
+      let res = await fetch(sessionUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          item: {
+            '@microsoft.graph.conflictBehavior': 'replace',
+            name: partName,
+          },
+        }),
+      });
+      if (res.status === 401) {
+        token = await getGraphToken(true);
+        res = await fetch(sessionUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            item: {
+              '@microsoft.graph.conflictBehavior': 'replace',
+              name: partName,
+            },
+          }),
+        });
+      }
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`Microsoft Graph createUploadSession failed for ${partName} (${res.status}): ${errText}`);
+      }
+      const data = await res.json();
+      return {
+        index,
+        name: partName,
+        uploadUrl: data.uploadUrl,
+        expirationDateTime: data.expirationDateTime,
+      };
+    })
+  );
+
+  return {
+    isMultipart: true,
+    fileName: rawFileName,
+    targetFolder,
+    folderId,
+    driveId,
+    parts,
+  };
+}
+
+/**
  * Fetch DriveItem details from OneDrive and format into a video record
  */
 export async function getDriveItemVideoRecord(itemId, targetFolder = '/Videos') {

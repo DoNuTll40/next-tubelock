@@ -22,6 +22,8 @@ import {
   ensureWorkerLogsColumn,
   createWorkerLogger,
   downloadFileWithProgress,
+  downloadRawSourceFromOneDrive,
+  locateRawSourceOnOneDrive,
   runFFmpegWithProgress,
   formatDurationShort,
 } from './worker-utils.js';
@@ -526,26 +528,23 @@ async function main() {
       duration: Number(video.duration),
     };
 
-    // 1. Check if raw video exists in /raw/{activeRawName}
-    let rawDownloadUrl = null;
-    let rawExpectedBytes = 0;
+    // 1. Check if raw video (single file or multi-part folder) exists in /raw/{activeRawName}
+    let rawSource = null;
     if (activeRawName) {
-      const rawUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodeURIComponent(activeRawName)}?select=id,name,size,@microsoft.graph.downloadUrl`;
-      const rawRes = await fetchWithRetry(rawUrl, { headers: { Authorization: `Bearer ${token}` } });
-      if (rawRes.ok) {
-        const rawData = await rawRes.json();
-        rawDownloadUrl = rawData['@microsoft.graph.downloadUrl'];
-        rawExpectedBytes = Number(rawData.size || 0);
-      } else {
-        await logger.log(`ℹ️ ไม่พบไฟล์ดิบ /raw/${activeRawName} (${rawRes.status}) — จะใช้ Sprite Sheet ที่มีอยู่แทน`, { level: 'warn' });
+      try {
+        rawSource = await locateRawSourceOnOneDrive(token, driveId, activeRawName);
+      } catch (err) {
+        await logger.log(`ℹ️ อ่านไฟล์ดิบ /raw/${activeRawName} ไม่สำเร็จ (${err.message}) — จะใช้ Sprite Sheet ที่มีอยู่แทน`, { level: 'warn' });
+      }
+      if (!rawSource) {
+        await logger.log(`ℹ️ ไม่พบไฟล์ดิบ /raw/${activeRawName} — จะใช้ Sprite Sheet ที่มีอยู่แทน`, { level: 'warn' });
       }
     }
 
-    if (rawDownloadUrl) {
+    if (rawSource) {
       const localVideoPath = path.join(tempDir, 'input_video.mp4');
-      await downloadFileWithProgress(rawDownloadUrl, localVideoPath, {
+      await downloadRawSourceFromOneDrive(rawSource, localVideoPath, {
         label: `วิดีโอต้นฉบับ (${activeRawName})`,
-        expectedSizeBytes: rawExpectedBytes,
         logger,
         stallTimeoutMs: 90000,
       });
@@ -553,7 +552,7 @@ async function main() {
       const source = await probeVideoMetadata(localVideoPath);
       header.duration = source.duration || header.duration;
       header.fps = source.fps || header.fps;
-      header.sizeBytes = fs.statSync(localVideoPath).size || rawExpectedBytes || header.sizeBytes;
+      header.sizeBytes = fs.statSync(localVideoPath).size || rawSource.totalBytes || header.sizeBytes;
       const hasDimensions = source.width > 0 && source.height > 0;
       if (hasDimensions) {
         header.resolution = `${source.width}×${source.height}`;
