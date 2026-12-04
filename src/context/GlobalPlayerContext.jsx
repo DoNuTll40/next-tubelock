@@ -32,6 +32,7 @@ import {
   RESTRICTED_POSTER,
 } from '@/lib/videoUtils';
 import { rankRelatedVideos } from '@/lib/recommendationEngine';
+import { setMobilePreviewSuppressed } from '@/lib/hoverPreviewPreference';
 
 export const DESKTOP_HEADER_OFFSET_PX = 105;
 export const DESKTOP_PLAYER_MAX_HEIGHT = `calc(100vh - ${DESKTOP_HEADER_OFFSET_PX}px)`;
@@ -247,6 +248,15 @@ export function GlobalPlayerProvider({ children }) {
   const [isDockedInWatch, setIsDockedInWatch] = useState(false);
   const [isMiniplayer, setIsMiniplayer] = useState(false);
   const isMiniplayerRef = useRef(false);
+
+  // Never auto-play mobile thumbnail previews while watching on /watch or while Floating Miniplayer is open
+  const suppressMobileFeedPreview = Boolean(
+    isDockedInWatch || isMiniplayer || pathname?.startsWith('/watch')
+  );
+  useEffect(() => {
+    setMobilePreviewSuppressed('global-player', suppressMobileFeedPreview);
+    return () => setMobilePreviewSuppressed('global-player', false);
+  }, [suppressMobileFeedPreview]);
   const isExpandingFromMiniRef = useRef(false);
   const miniLaunchRectRef = useRef(null);
   const silencedByParkRef = useRef(false);

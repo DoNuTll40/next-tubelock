@@ -29,6 +29,7 @@ import {
   releaseActivePreview,
   useFeedPreviewMode,
   useIsActivePreviewOwner,
+  useIsMobilePreviewSuppressed,
 } from '@/lib/hoverPreviewPreference';
 import { formatResolutionBadge, encodeVideoSlug, isMatureVideo, getVideoResumeTime } from '@/lib/videoUtils';
 import { formatThaiRelativeTime, formatThaiViews } from '@/lib/formatThaiMeta';
@@ -61,6 +62,7 @@ function VideoCard({
   isMenuOpen = false,
   extraMenuItems = null,
   disabledLink = false,
+  disableAutoPreview = false,
   statusBadge = null,
   showNotInterested = true,
   className = '',
@@ -84,6 +86,7 @@ function VideoCard({
   const previewOwnerId = useId();
   const feedPreviewMode = useFeedPreviewMode();
   const isActivePreview = useIsActivePreviewOwner(previewOwnerId);
+  const isMobilePreviewBlocked = useIsMobilePreviewSuppressed();
 
   // 18+ / Mature Content Filter preference (Global settings + per-card reveal)
   const isMature = isMatureVideo(video);
@@ -303,6 +306,7 @@ function VideoCard({
   const safeId = video?.id && video?.id !== 'undefined' ? video.id : (video?.video_id && video?.video_id !== 'undefined' ? video.video_id : '');
   const canFeedPreview =
     feedPreviewMode !== 'off' &&
+    !(feedPreviewMode === 'mobile' && (disableAutoPreview || isMobilePreviewBlocked)) &&
     !compact &&
     !disabledLink &&
     !showRestriction &&

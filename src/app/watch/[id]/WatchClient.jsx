@@ -544,7 +544,13 @@ export default function WatchClient({
             ) : isDesktopLg === false ? (
               <div className="isolate grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {filteredRelated.map((item) => (
-                  <VideoCard key={`mob-${item.id}`} video={item} replace={true} compact={false} />
+                  <VideoCard
+                    key={`mob-${item.id}`}
+                    video={item}
+                    replace={true}
+                    compact={false}
+                    disableAutoPreview={true}
+                  />
                 ))}
               </div>
             ) : (

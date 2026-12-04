@@ -203,15 +203,66 @@ export function useFeedPreviewMode() {
 // Single IntersectionObserver + passive scroll listener shared across all cards.
 // ==========================================
 const MOBILE_SETTLE_MS = 380;
+const MOBILE_SUPPRESS_LISTENERS = new Set();
+const mobileSuppressReasons = new Set();
 const mobileRegistry = new Map(); // ownerId -> { element, ratio }
 const elementToOwner = new WeakMap();
 let mobileObserver = null;
 let mobileSettleTimer = null;
 let mobileListenersAttached = false;
 
+function isOnWatchRoute() {
+  return typeof window !== 'undefined' && Boolean(window.location?.pathname?.startsWith('/watch'));
+}
+
+export function isMobilePreviewSuppressed() {
+  return mobileSuppressReasons.size > 0 || isOnWatchRoute();
+}
+
+function notifyMobileSuppressListeners() {
+  for (const listener of MOBILE_SUPPRESS_LISTENERS) {
+    try {
+      listener();
+    } catch {}
+  }
+}
+
+export function setMobilePreviewSuppressed(reason, suppressed) {
+  const key = String(reason || 'default');
+  const had = mobileSuppressReasons.has(key);
+  if (suppressed) {
+    mobileSuppressReasons.add(key);
+    if (mobileSettleTimer) {
+      clearTimeout(mobileSettleTimer);
+      mobileSettleTimer = null;
+    }
+    if (activePreviewSource === 'mobile') {
+      clearAllActivePreviews();
+    }
+    if (!had) notifyMobileSuppressListeners();
+  } else if (had) {
+    mobileSuppressReasons.delete(key);
+    notifyMobileSuppressListeners();
+    if (!isMobilePreviewSuppressed() && mobileRegistry.size > 0) {
+      scheduleMobileSettle(MOBILE_SETTLE_MS);
+    }
+  }
+}
+
+export function useIsMobilePreviewSuppressed() {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      MOBILE_SUPPRESS_LISTENERS.add(onStoreChange);
+      return () => MOBILE_SUPPRESS_LISTENERS.delete(onStoreChange);
+    },
+    () => isMobilePreviewSuppressed(),
+    () => false
+  );
+}
+
 function pickBestMobileCard() {
   if (typeof window === 'undefined' || document.hidden) return;
-  if (readFeedPreviewModeSnapshot() !== 'mobile') {
+  if (readFeedPreviewModeSnapshot() !== 'mobile' || isMobilePreviewSuppressed()) {
     if (activePreviewSource === 'mobile') clearAllActivePreviews();
     return;
   }
@@ -248,6 +299,11 @@ function pickBestMobileCard() {
 
 function scheduleMobileSettle(delayMs = MOBILE_SETTLE_MS) {
   if (mobileSettleTimer) clearTimeout(mobileSettleTimer);
+  if (isMobilePreviewSuppressed()) {
+    mobileSettleTimer = null;
+    if (activePreviewSource === 'mobile') clearAllActivePreviews();
+    return;
+  }
   mobileSettleTimer = setTimeout(() => {
     mobileSettleTimer = null;
     pickBestMobileCard();
