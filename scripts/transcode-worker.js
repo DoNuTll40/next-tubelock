@@ -2067,10 +2067,17 @@ async function runLaneFastSd({
                 `${qName}.m3u8`,
             ];
 
+    const expectedStoryboardFrames = duration > 0 ? Math.max(1, Math.ceil(duration / 5)) : 0;
+    const expectedSdSheets = expectedStoryboardFrames > 0 ? Math.max(1, Math.ceil(expectedStoryboardFrames / 100)) : 0;
+    const expectedHdSheets = expectedStoryboardFrames > 0 ? Math.max(1, Math.ceil(expectedStoryboardFrames / 25)) : 0;
+    const storyboardPlanLabel = expectedStoryboardFrames > 0
+        ? ` (ทั้งหมด ${expectedStoryboardFrames.toLocaleString('en-US')} ภาพ • SD ${expectedSdSheets} แผ่น / HD ${expectedHdSheets} แผ่น)`
+        : '';
+
     await logger.log(
         isHdr
-            ? '⚡ Pass 1: กำลังหั่น HLS 144p SDR (H.264 fMP4 + Hable Tone-Map ปลดล็อกไว) + Storyboard SD/HD...'
-            : '⚡ Pass 1: กำลังหั่น HLS 144p + Storyboard SD/HD (Ultra-fast unlock)...'
+            ? `⚡ Pass 1: กำลังหั่น HLS 144p SDR (H.264 fMP4 + Hable Tone-Map ปลดล็อกไว) + Storyboard SD/HD${storyboardPlanLabel}...`
+            : `⚡ Pass 1: กำลังหั่น HLS 144p + Storyboard SD/HD${storyboardPlanLabel} (Ultra-fast unlock)...`
     );
     let lastProgressUpdate = 0;
     let progressInFlight = false;
@@ -2127,11 +2134,17 @@ async function runLaneFastSd({
                     lastProgressUpdate = Date.now();
                     progressInFlight = true;
                     const pct = Math.min(99, Math.round((sec / duration) * 100));
+                    const doneFrames = expectedStoryboardFrames > 0
+                        ? Math.min(expectedStoryboardFrames, Math.floor(sec / 5))
+                        : 0;
+                    const frameProgressText = expectedStoryboardFrames > 0
+                        ? ` • ภาพ Storyboard ${doneFrames.toLocaleString('en-US')}/${expectedStoryboardFrames.toLocaleString('en-US')} ภาพ`
+                        : '';
                     updateLaneProgress({
                         lane: 'fast_sd',
                         lanePct: Math.min(43, 15 + Math.round(pct * 0.28)),
                         status: 'TRANSCODING',
-                        stageDetail: `กำลังหั่น 144p${isHdr ? ' HDR' : ''} + Storyboard (เร็วสุด): ${pct}% (${formatTime(sec)} / ${formatTime(duration)})`,
+                        stageDetail: `กำลังหั่น 144p${isHdr ? ' HDR' : ''} + Storyboard (เร็วสุด): ${pct}% (${formatTime(sec)} / ${formatTime(duration)}${frameProgressText})`,
                     }).finally(() => {
                         progressInFlight = false;
                     });
@@ -2162,10 +2175,15 @@ async function runLaneFastSd({
         fs.writeFileSync(path.join(hlsOutputDir, 'thumbnails.vtt'), vttStd);
 
         const sdSprites = fs.readdirSync(hlsOutputDir).filter((f) => f.startsWith('sprite_sd_'));
+        const hdSprites = fs.readdirSync(hlsOutputDir).filter((f) => f.startsWith('sprite_hd_'));
         for (const f of sdSprites) {
             const stdName = f.replace('sprite_sd_', 'sprite_');
             fs.copyFileSync(path.join(hlsOutputDir, f), path.join(hlsOutputDir, stdName));
         }
+        await logger.log(
+            `🖼️ สร้างภาพ Storyboard ครบทั้งหมด ${expectedStoryboardFrames.toLocaleString('en-US')}/${expectedStoryboardFrames.toLocaleString('en-US')} ภาพ (SD ${sdSprites.length} แผ่น • HD ${hdSprites.length} แผ่น)`,
+            { level: 'success', toDb: true }
+        );
     }
 
     const pass1Files = fs.readdirSync(hlsOutputDir).filter(

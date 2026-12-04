@@ -380,9 +380,15 @@ async function main() {
       { id: 'seg_2', label: 'ช่วงกลาง', ratio: 0.5, file: 'thumb_2.jpg' },
       { id: 'seg_3', label: 'ช่วงท้าย', ratio: 0.85, file: 'thumb_3.jpg' },
     ];
+    const totalThumbs = segmentRatios.length;
+
+    await logger.log(
+      `📐 เตรียมสกัดภาพปกทั้งหมด ${totalThumbs} ภาพ (ช่วงต้น 15% • ช่วงกลาง 50% • ช่วงท้าย 85%)...`,
+      { toDb: true }
+    );
 
     const options = [];
-    for (let idx = 0; idx < segmentRatios.length; idx++) {
+    for (let idx = 0; idx < totalThumbs; idx++) {
       const seg = segmentRatios[idx];
       const seekSec = Number(Math.min(Math.max(0.5, totalSec * seg.ratio), Math.max(0.5, totalSec - 0.5)).toFixed(2));
       const { outPath, isPortrait } = await extractFormattedThumbnail(localVideoPath, seekSec, tempDir, seg.file);
@@ -393,7 +399,7 @@ async function main() {
       const base64 = `data:image/jpeg;base64,${(await fs.promises.readFile(outPath)).toString('base64')}`;
 
       await logger.log(
-        `📸 [${idx + 1}/3] สกัดและอัปโหลด "${seg.label}" (${formatDurationShort(seekSec)} • ${isPortrait ? 'แนวตั้ง -> 16:9 เบลอข้าง' : 'แนวนอน'} • ${kb} KB)`,
+        `📸 สกัดภาพปกได้แล้ว ${idx + 1}/${totalThumbs} ภาพ (${Math.round(((idx + 1) / totalThumbs) * 100)}% • "${seg.label}" @ ${formatDurationShort(seekSec)} • ${isPortrait ? 'แนวตั้ง -> 16:9 เบลอข้าง' : 'แนวนอน'} • ${kb} KB)`,
         { toDb: true }
       );
 

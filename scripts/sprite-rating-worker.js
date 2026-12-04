@@ -12,6 +12,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { neon } from '@neondatabase/serverless';
@@ -468,6 +469,166 @@ contentWarnings คือรายการรหัสคำเตือนส�
   };
 }
 
+function runQuickFFmpeg(args, timeoutMs = 90000) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { proc.kill('SIGKILL'); } catch (_) {}
+        reject(new Error(`FFmpeg tile extraction timed out (${Math.round(timeoutMs / 1000)}s)`));
+      }
+    }, timeoutMs);
+
+    proc.stderr.on('data', (d) => {
+      if (stderr.length < 2000) stderr += d.toString();
+    });
+    proc.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+    proc.on('close', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `FFmpeg exited with code ${code}`));
+      }
+    });
+  });
+}
+
+async function extractSpriteGridFastSeek({
+  localVideoPath,
+  framesPath,
+  tempDir,
+  duration,
+  useAmbientFill,
+  cols = 5,
+  rows = 5,
+  logger,
+}) {
+  const totalTiles = cols * rows;
+  const stepSec = Math.max(0.5, duration / totalTiles);
+  const tilesDir = path.join(tempDir, 'sprite_tiles');
+  fs.mkdirSync(tilesDir, { recursive: true });
+
+  const tileFilter = useAmbientFill
+    ? '[0:V:0]setsar=1,split=2[bg_src][fg_src];[bg_src]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,gblur=sigma=18,eq=brightness=-0.22:saturation=0.85[bg];[fg_src]scale=320:180:force_original_aspect_ratio=decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1'
+    : 'scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1';
+
+  const jobs = Array.from({ length: totalTiles }, (_, idx) => {
+    const rawSec = (idx + 0.5) * (duration / totalTiles);
+    const seekSec = Number(Math.min(Math.max(0, rawSec), Math.max(0, duration - 0.15)).toFixed(3));
+    return {
+      idx,
+      seekSec,
+      tilePath: path.join(tilesDir, `tile_${String(idx).padStart(2, '0')}.jpg`),
+    };
+  });
+
+  const concurrency = Math.max(1, Math.min(4, os.cpus()?.length || 4, totalTiles));
+  const startMs = Date.now();
+  let completedCount = 0;
+  let lastDbLogMs = 0;
+  let nextJobIdx = 0;
+
+  await logger.log(
+    `📐 เตรียมสกัดภาพ Sprite ทั้งหมด ${totalTiles} ภาพ (กริด ${cols}×${rows} • ช่วงห่างทุก ${formatDurationShort(stepSec)} • ${concurrency} เธรดขนาน)...`,
+    { toDb: true }
+  );
+
+  const extractSingleTile = async ({ seekSec, tilePath }) => {
+    const attempts = [
+      ['-ss', String(seekSec)],
+      ['-ss', String(Math.max(0, Number((seekSec - 2).toFixed(3))))],
+      ['-sseof', '-1'],
+      ['-ss', '0'],
+    ];
+    let lastErr = null;
+    for (const seekArgs of attempts) {
+      try {
+        await runQuickFFmpeg([
+          '-y', '-v', 'error',
+          ...seekArgs,
+          '-i', localVideoPath,
+          ...(useAmbientFill
+            ? ['-filter_complex', tileFilter]
+            : ['-map', '0:V:0', '-vf', tileFilter]),
+          '-frames:v', '1',
+          '-update', '1',
+          '-q:v', '2',
+          tilePath,
+        ]);
+        if (fs.existsSync(tilePath) && fs.statSync(tilePath).size > 0) {
+          return;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error(`ไม่สามารถสกัดภาพที่ตำแหน่ง ${formatDurationShort(seekSec)}`);
+  };
+
+  try {
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (true) {
+        const current = nextJobIdx++;
+        if (current >= jobs.length) break;
+        const job = jobs[current];
+        await extractSingleTile(job);
+
+        completedCount += 1;
+        const now = Date.now();
+        const pct = Math.round((completedCount / totalTiles) * 100);
+        const elapsedSec = Math.max(0.1, (now - startMs) / 1000);
+        const avgPerTile = elapsedSec / completedCount;
+        const etaSec = Math.round(avgPerTile * (totalTiles - completedCount));
+        const shouldPushDb =
+          completedCount === 1 ||
+          completedCount === totalTiles ||
+          completedCount % 5 === 0 ||
+          now - lastDbLogMs >= 3000;
+        if (shouldPushDb) lastDbLogMs = now;
+
+        const etaSuffix = etaSec > 0 && completedCount < totalTiles ? ` • เหลือ ~${etaSec}s` : '';
+        await logger.log(
+          `📸 สกัดภาพ Sprite: ได้แล้ว ${completedCount}/${totalTiles} ภาพ (${pct}% • ช่อง #${job.idx + 1} @ ${formatDurationShort(job.seekSec)}${etaSuffix})`,
+          { toDb: shouldPushDb }
+        );
+      }
+    });
+
+    await Promise.all(workers);
+
+    await runQuickFFmpeg([
+      '-y', '-v', 'error',
+      '-start_number', '0',
+      '-i', path.join(tilesDir, 'tile_%02d.jpg'),
+      '-vf', `tile=${cols}x${rows}`,
+      '-frames:v', '1',
+      '-update', '1',
+      '-q:v', '2',
+      framesPath,
+    ]);
+
+    const totalSec = ((Date.now() - startMs) / 1000).toFixed(1);
+    await logger.log(
+      `🧩 ประกอบกริด Sprite ${cols}×${rows} ครบทั้งหมด ${totalTiles}/${totalTiles} ภาพ (${cols * 320}×${rows * 180}) เสร็จใน ${totalSec}s`,
+      { level: 'success', toDb: true }
+    );
+  } finally {
+    try {
+      if (fs.existsSync(tilesDir)) fs.rmSync(tilesDir, { recursive: true, force: true });
+    } catch (_) {}
+  }
+}
+
 async function main() {
   const vidNum = Number(VIDEO_ID);
   const tempDir = path.resolve('./temp_sprite_rating', String(vidNum));
@@ -561,36 +722,51 @@ async function main() {
       const stepSec = Math.max(0.5, duration / 25);
       const useAmbientFill = hasDimensions && Math.abs(source.width / source.height - (16 / 9)) > 0.08;
       const dimensionsLabel = hasDimensions ? ` (${header.resolution})` : '';
-      await logger.log(`📐 ความยาววิดีโอ ${formatDurationShort(duration)}${dimensionsLabel} -> สร้าง Sprite Sheet 5x5 (ดึงทุก ${stepSec.toFixed(1)}s)...`);
+      await logger.log(`📐 ความยาววิดีโอ ${formatDurationShort(duration)}${dimensionsLabel} -> กำลังสร้าง Sprite Sheet 5×5 (ทั้งหมด 25 ภาพ • ดึงทุก ${stepSec.toFixed(1)}s)...`);
 
       // High-detail 5x5 grid (320x180 per tile = 1600x900) for Gemini Vision
-      // Portrait / non-16:9 clips use blurred ambient edge fill so tiles fill the grid without black pillarbox bars
-      const gridFilter = `[0:V:0]fps=1/${stepSec.toFixed(4)},setsar=1,split=2[bg_src][fg_src];[bg_src]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,gblur=sigma=18,eq=brightness=-0.22:saturation=0.85[bg];[fg_src]scale=320:180:force_original_aspect_ratio=decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,tile=5x5`;
-      await runFFmpegWithProgress(
-        useAmbientFill
-          ? [
-              '-y', '-i', localVideoPath,
-              '-filter_complex', gridFilter,
-              '-frames:v', '1',
-              '-update', '1',
-              '-q:v', '2',
-              framesPath,
-            ]
-          : [
-              '-y', '-i', localVideoPath,
-              '-map', '0:V:0',
-              '-vf', `fps=1/${stepSec.toFixed(4)},scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=5x5`,
-              '-frames:v', '1',
-              '-update', '1',
-              '-q:v', '2',
-              framesPath,
-            ],
-        {
-          durationSec: duration,
-          stepLabel: 'สร้าง Sprite Grid 5x5 (1600x900)',
+      // Fast input-seek per tile (parallel across CPU cores) with live X/25 frame progress;
+      // falls back to sequential filter pass only if fast-seek fails on an unusual container.
+      try {
+        await extractSpriteGridFastSeek({
+          localVideoPath,
+          framesPath,
+          tempDir,
+          duration,
+          useAmbientFill,
+          cols: 5,
+          rows: 5,
           logger,
-        }
-      );
+        });
+      } catch (fastErr) {
+        await logger.log(`⚠️ Fast-seek สกัดภาพสะดุด (${fastErr.message}) — สลับไปโหมดสกัดแบบต่อเนื่อง 25 ภาพ...`, { level: 'warn' });
+        const gridFilter = `[0:V:0]fps=1/${stepSec.toFixed(4)},setsar=1,split=2[bg_src][fg_src];[bg_src]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,gblur=sigma=18,eq=brightness=-0.22:saturation=0.85[bg];[fg_src]scale=320:180:force_original_aspect_ratio=decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,tile=5x5`;
+        await runFFmpegWithProgress(
+          useAmbientFill
+            ? [
+                '-y', '-i', localVideoPath,
+                '-filter_complex', gridFilter,
+                '-frames:v', '1',
+                '-update', '1',
+                '-q:v', '2',
+                framesPath,
+              ]
+            : [
+                '-y', '-i', localVideoPath,
+                '-map', '0:V:0',
+                '-vf', `fps=1/${stepSec.toFixed(4)},scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=5x5`,
+                '-frames:v', '1',
+                '-update', '1',
+                '-q:v', '2',
+                framesPath,
+              ],
+          {
+            durationSec: duration,
+            stepLabel: 'สร้าง Sprite Grid 5x5 (25 ภาพ • 1600x900)',
+            logger,
+          }
+        );
+      }
     } else {
       // Fallback if video is already READY and /raw/ was cleaned up: use sprite_hd_001.jpg or sprite_sd_001.jpg from stream folder
       await logger.log('🔎 กำลังค้นหาไฟล์ Sprite Sheet เดิมจากโฟลเดอร์ /streams...');
