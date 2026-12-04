@@ -21,6 +21,7 @@ import {
 import { formatResolutionBadge, encodeVideoSlug, isMusicVideo, isMatureVideo, getVideoResumeTime, RESTRICTED_POSTER } from '@/lib/videoUtils';
 import { formatThaiRelativeTime, formatThaiViews } from '@/lib/formatThaiMeta';
 import { parseDescriptionImages } from '@/lib/descriptionImages.mjs';
+import { MATURE_CHANGE_EVENT, MATURE_SYNC_STORAGE_KEY } from '@/lib/posterPreference';
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import { prewarmVideoSourceClient, preloadHlsModule } from '@/lib/playbackResolver';
 import { primeGlobalWatchVideo } from '@/context/GlobalPlayerContext';
@@ -51,25 +52,38 @@ export default function ResultsClient({ initialQuery = '' }) {
   const [durationFilter, setDurationFilter] = useState('all'); // all, short (<4m), medium (4-20m), long (>20m)
   const [featureFilter, setFeatureFilter] = useState('all'); // all, 4k, 60fps
 
-  // Load videos from API
+  // Load videos from API and reload whenever mature feed visibility changes
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/videos', { cache: 'no-store' })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!cancelled && data?.data && Array.isArray(data.data)) {
-          setVideos(data.data);
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to load search videos:', err);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const loadVideos = () => {
+      fetch('/api/videos', { cache: 'no-store' })
+        .then((res) => res.json())
+        .then((data) => {
+          if (!cancelled && data?.data && Array.isArray(data.data)) {
+            setVideos(data.data);
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to load search videos:', err);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    };
+
+    const onStorage = (event) => {
+      if (event?.key && event.key !== MATURE_SYNC_STORAGE_KEY) return;
+      loadVideos();
+    };
+
+    loadVideos();
+    window.addEventListener(MATURE_CHANGE_EVENT, loadVideos);
+    window.addEventListener('storage', onStorage);
 
     return () => {
       cancelled = true;
+      window.removeEventListener(MATURE_CHANGE_EVENT, loadVideos);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 

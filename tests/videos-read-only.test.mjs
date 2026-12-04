@@ -6,7 +6,12 @@ import test from 'node:test';
 const source = await fs.readFile(new URL('../src/app/api/videos/route.js', import.meta.url), 'utf8');
 
 // Run the actual handler body with every import replaced: no database or network is reachable.
-function loadHandler({ userId = null, queryError = null } = {}) {
+function loadHandler({
+  userId = null,
+  queryError = null,
+  rows = [],
+  maturePref = { mode: 'hidden', showInFeed: false, showPosters: false, duration: null, expiresAt: null, ageVerified: false },
+} = {}) {
   const queries = [];
   let connections = 0;
   const sql = async (strings) => {
@@ -14,10 +19,12 @@ function loadHandler({ userId = null, queryError = null } = {}) {
     queries.push(query);
     assert.match(query, /^SELECT\b/, 'GET must only issue read queries');
     if (queryError) throw queryError;
+    if (/FROM videos v\b/.test(query)) return rows;
     return [];
   };
   const dependencies = {
     apiError: () => Response.json({ success: false, data: [] }, { status: 500 }),
+    isMatureVideo: (v) => String(v?.content_rating || '').toLowerCase() === 'mature',
     protectVideoPoster: value => value,
     NextResponse: { json: (body, options) => Response.json(body, options) },
     cookies: async () => ({ get: () => undefined }),
@@ -28,7 +35,7 @@ function loadHandler({ userId = null, queryError = null } = {}) {
     isMusicVideo: () => false,
     buildUserTasteProfile: () => ({}),
     rankHomeFeedVideos: rows => rows,
-    POSTER_PREFERENCE: 'fixture',
+    resolveServerMaturePreference: async () => maturePref,
   };
   const body = source.replace(/^import .*;\r?\n/gm, '').replace('export async function GET', 'async function GET');
   const GET = compileFunction(`${body}\nreturn GET;`, Object.keys(dependencies))(...Object.values(dependencies));
@@ -68,4 +75,36 @@ test('anonymous library requests still require authentication', async () => {
   const response = await fixture.GET(new Request('https://fixture.invalid/api/videos?mine=1'));
   assert.equal(response.status, 401);
   assert.deepEqual(fixture.queries, []);
+});
+
+test('public feed hides mature videos by default while Studio (?mine=1) and unlocked feed keep them', async () => {
+  const sampleRows = [
+    { id: 1, title: 'Normal Clip', content_rating: 'all', status: 'READY', visibility: 'public' },
+    { id: 2, title: 'Mature Clip', content_rating: 'mature', status: 'READY', visibility: 'public' },
+  ];
+
+  // Default hidden mode excludes mature video from public feed
+  const hiddenFeed = loadHandler({ userId: 2, rows: sampleRows });
+  const hiddenRes = await hiddenFeed.GET(new Request('https://fixture.invalid/api/videos'));
+  assert.equal(hiddenRes.status, 200);
+  const hiddenJson = await hiddenRes.json();
+  assert.deepEqual(hiddenJson.data.map((v) => v.id), [1]);
+
+  // Unlocked feed (masked or visible) includes mature video
+  const unlockedFeed = loadHandler({
+    userId: 2,
+    rows: sampleRows,
+    maturePref: { mode: 'masked', showInFeed: true, showPosters: false, duration: 'session', expiresAt: null, ageVerified: true },
+  });
+  const unlockedRes = await unlockedFeed.GET(new Request('https://fixture.invalid/api/videos'));
+  assert.equal(unlockedRes.status, 200);
+  const unlockedJson = await unlockedRes.json();
+  assert.deepEqual(unlockedJson.data.map((v) => v.id), [1, 2]);
+
+  // Owner Studio (?mine=1) always includes owner's mature videos even when feed mode is hidden
+  const studioFeed = loadHandler({ userId: 2, rows: sampleRows });
+  const studioRes = await studioFeed.GET(new Request('https://fixture.invalid/api/videos?mine=1'));
+  assert.equal(studioRes.status, 200);
+  const studioJson = await studioRes.json();
+  assert.deepEqual(studioJson.data.map((v) => v.id), [1, 2]);
 });

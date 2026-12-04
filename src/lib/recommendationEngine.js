@@ -1,4 +1,4 @@
-import { isMatureVideo, isMusicVideo } from './videoUtils';
+import { isMatureVideo, isMusicVideo } from './videoUtils.js';
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'official', 'video',
@@ -296,6 +296,7 @@ export function rankRelatedVideos(
     subscribedChannelIds = null,
     likedVideoIds = null,
     notInterestedIds = null,
+    allowMature = true,
     seed = 0,
     limit = 48,
   } = {}
@@ -325,6 +326,7 @@ export function rankRelatedVideos(
     if (seenIds.has(vId)) continue;
     if (v.status && v.status !== 'READY') continue;
     if (v.visibility && v.visibility !== 'public') continue;
+    if (!allowMature && isMatureVideo(v)) continue;
     seenIds.add(vId);
     validCandidates.push(v);
   }
@@ -502,7 +504,7 @@ export function buildUserTasteProfile(
 export function rankHomeFeedVideos(
   candidates = [],
   userProfile = null,
-  { allow18Plus = false, seed = 0, nowMs = Date.now(), limit = 200 } = {}
+  { allow18Plus = false, includeMature = true, seed = 0, nowMs = Date.now(), limit = 200 } = {}
 ) {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
 
@@ -518,6 +520,7 @@ export function rankHomeFeedVideos(
     if (!v || !v.id) continue;
     if (v.status && v.status !== 'READY') continue;
     if (v.visibility && v.visibility !== 'public') continue;
+    if (!includeMature && isMatureVideo(v)) continue;
 
     const vId = String(v.id);
     if (hiddenSet && hiddenSet.has(vId)) continue;

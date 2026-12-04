@@ -1,6 +1,6 @@
 import { getCachedServerSession, isAdmin } from '@/lib/access';
 import { canViewVideo } from '@/lib/videoVisibility';
-import { POSTER_PREFERENCE } from '@/lib/posterPreference';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
 import { protectVideoPoster } from '@/lib/videoUtils';
 import { notFound, redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
@@ -386,9 +386,11 @@ export default async function WatchPage({ params, searchParams }) {
       } catch (_) {}
     }
 
+    const maturePref = await resolveServerMaturePreference(cookieStore, userId, sql);
     relatedVideos = rankRelatedVideos(video, mappedRelated, {
       subscribedChannelIds,
       notInterestedIds,
+      allowMature: maturePref.showInFeed,
       limit: 48,
     });
     }
@@ -422,7 +424,8 @@ export default async function WatchPage({ params, searchParams }) {
 
   const isMusic = isMusicVideo(video);
   const resolvedTime = isMusic ? 0 : initialTime;
-  const showAdultPosters = Boolean(userId) && cookieStore.get(POSTER_PREFERENCE)?.value === '1';
+  const resolvedMaturePref = await resolveServerMaturePreference(cookieStore, userId, getDb());
+  const showAdultPosters = resolvedMaturePref.showPosters;
   const ssrWarmSource = getCachedVideoSourceSync(numericId, {
     showAdultPreviews: showAdultPosters,
     version: requestedVersion || video?.active_version?.versionKey || video?.active_version?.id || null,

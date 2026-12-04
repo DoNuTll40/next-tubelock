@@ -1,8 +1,10 @@
 import { notFound } from 'next/navigation';
+import { cookies } from 'next/headers';
 import { getDb } from '@/lib/db';
 import { getCachedServerSession } from '@/lib/access';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
 import { normalizeHandleInput } from '@/lib/channelHandle';
-import { encodeVideoSlug, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
+import { encodeVideoSlug, isMatureVideo, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
 import { ensurePlaylistSchema, listPlaylists } from '@/lib/playlists';
 import ChannelClient from './ChannelClient';
 
@@ -45,8 +47,12 @@ export default async function ChannelPage({ params }) {
   }
 
   const sql = getDb();
-  const session = await getCachedServerSession();
+  const [session, cookieStore] = await Promise.all([
+    getCachedServerSession(),
+    cookies(),
+  ]);
   const viewerId = session?.id ?? null;
+  const maturePref = await resolveServerMaturePreference(cookieStore, viewerId, sql);
 
   const channelRows = await sql`
     SELECT id, name, picture, handle, bio, banner_url, created_at
@@ -111,7 +117,11 @@ export default async function ChannelPage({ params }) {
     })(),
   ]);
 
-  const videos = videoRows.map((row) => {
+  const visibleVideoRows = maturePref.showInFeed
+    ? videoRows
+    : videoRows.filter((row) => !isMatureVideo(row));
+
+  const videos = visibleVideoRows.map((row) => {
     const views = Number(row.views_count || 0);
     const item = protectVideoPoster(row);
     const isItemMusic = isMusicVideo(item);

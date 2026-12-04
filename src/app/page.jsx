@@ -1,18 +1,27 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import VideoCard from '@/components/VideoCard';
 import CategoryChips from '@/components/CategoryChips';
 import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import FeedSkeleton from '@/components/FeedSkeleton';
-import { Film, Loader2 } from 'lucide-react';
-import { formatResolutionBadge } from '@/lib/videoUtils';
+import { Eye, EyeOff, Film, Loader2, LockKeyhole } from 'lucide-react';
+import { formatResolutionBadge, isMatureVideo } from '@/lib/videoUtils';
+import {
+  FEED_CACHE_KEY,
+  formatMatureUnlockSummary,
+  MATURE_CHANGE_EVENT,
+  MATURE_MODES,
+  MATURE_SYNC_STORAGE_KEY,
+  readMatureDisplayPreference,
+} from '@/lib/posterPreference';
+import { useMaturePreference } from '@/lib/usePosterPreference';
 
 import { useViewMode } from '@/context/ViewModeContext';
 
 // Window-level SPA feed cache + scroll/category restoration (survives route transitions & HMR chunk reloads!)
-const FEED_CACHE_KEY = '__TUBELOCK_FEED_CACHE__';
 const FEED_CACHE_FRESH_MS = 10 * 60_000;
 
 function readFeedCache() {
@@ -23,15 +32,27 @@ function readFeedCache() {
 function writeFeedCache(patch) {
   if (typeof window === 'undefined') return;
   window[FEED_CACHE_KEY] = {
-    ...(window[FEED_CACHE_KEY] || { videos: null, fetchedAt: 0, scrollY: 0, category: 'all' }),
+    ...(window[FEED_CACHE_KEY] || { videos: null, fetchedAt: 0, scrollY: 0, category: 'all', matureMode: MATURE_MODES.HIDDEN }),
     ...patch,
   };
 }
 
 export default function FeedPage() {
   const { isMobile } = useViewMode();
-  const [videos, setVideos] = useState(() => readFeedCache()?.videos || []);
-  const [loading, setLoading] = useState(() => !Array.isArray(readFeedCache()?.videos));
+  const maturePref = useMaturePreference();
+  const [videos, setVideos] = useState(() => {
+    const cache = readFeedCache();
+    const currentMode = readMatureDisplayPreference().mode;
+    if (Array.isArray(cache?.videos) && cache?.matureMode === currentMode) {
+      return cache.videos;
+    }
+    return [];
+  });
+  const [loading, setLoading] = useState(() => {
+    const cache = readFeedCache();
+    const currentMode = readMatureDisplayPreference().mode;
+    return !(Array.isArray(cache?.videos) && cache?.matureMode === currentMode);
+  });
   const [activeCategory, setActiveCategory] = useState(() => readFeedCache()?.category || 'all');
 
   useEffect(() => {
@@ -83,10 +104,11 @@ export default function FeedPage() {
       if (showSkeleton) {
         setLoading(true);
       }
+      const modeSnapshot = readMatureDisplayPreference().mode;
       const res = await fetch('/api/videos', { cache: 'no-store' });
       const json = await res.json();
       const nextVideos = json?.data || [];
-      writeFeedCache({ videos: nextVideos, fetchedAt: Date.now() });
+      writeFeedCache({ videos: nextVideos, fetchedAt: Date.now(), matureMode: modeSnapshot });
       setVideos(nextVideos);
     } catch (err) {
       console.error('Failed to load feed videos:', err);
@@ -99,9 +121,11 @@ export default function FeedPage() {
 
   useEffect(() => {
     const cache = readFeedCache();
+    const currentMode = readMatureDisplayPreference().mode;
     const isCacheFresh =
       Array.isArray(cache?.videos) &&
       cache.videos.length > 0 &&
+      cache.matureMode === currentMode &&
       Date.now() - (cache.fetchedAt || 0) < FEED_CACHE_FRESH_MS;
     if (isCacheFresh) return;
 
@@ -110,6 +134,32 @@ export default function FeedPage() {
     }, 0);
     return () => clearTimeout(timer);
   }, [loadData]);
+
+  // Immediately refresh the feed when mature feed mode changes (Quick-Hide, Settings, other tab, or 1h auto-relock)
+  useEffect(() => {
+    const onMatureChange = (event) => {
+      if (event?.type === 'storage' && event?.key && event.key !== MATURE_SYNC_STORAGE_KEY) {
+        return;
+      }
+      const nextPref = readMatureDisplayPreference();
+      if (!nextPref.showInFeed) {
+        setVideos((prev) => prev.filter((v) => !isMatureVideo(v)));
+      }
+      loadData(false);
+    };
+
+    window.addEventListener(MATURE_CHANGE_EVENT, onMatureChange);
+    window.addEventListener('storage', onMatureChange);
+    return () => {
+      window.removeEventListener(MATURE_CHANGE_EVENT, onMatureChange);
+      window.removeEventListener('storage', onMatureChange);
+    };
+  }, [loadData]);
+
+  const handleQuickHideMature = useCallback(() => {
+    setVideos((prev) => prev.filter((v) => !isMatureVideo(v)));
+    maturePref.hideNow();
+  }, [maturePref]);
 
   // Touch Handlers for Mobile Pull to Refresh
   const handleTouchStart = (e) => {
@@ -209,10 +259,41 @@ export default function FeedPage() {
       style={{ overscrollBehaviorY: 'contain' }}
       className="flex flex-col w-full min-h-[85vh]"
     >
-      {/* Category Chips Bar (YouTube Sticky Filter) */}
+      {/* Category Chips Bar (YouTube Sticky Filter + Quick-Hide 18+ indicator when active) */}
       <CategoryChips
         activeCategory={activeCategory}
         onSelectCategory={setActiveCategory}
+        rightSlot={
+          maturePref.showInFeed ? (
+            <div className="inline-flex items-center gap-1 rounded-full border border-[#FF7A00]/30 bg-[#FFF3E6] pl-2.5 pr-1 py-1 text-[11px] font-semibold text-[#A84400] dark:border-[#FF963D]/30 dark:bg-[#2B1E14] dark:text-[#FFB067]">
+              <Link
+                href="/settings?system"
+                title="จัดการการแสดงผลเนื้อหา 18+"
+                className="inline-flex items-center gap-1.5 hover:opacity-80 transition"
+              >
+                {maturePref.showPosters ? (
+                  <Eye aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <LockKeyhole aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="whitespace-nowrap">18+ ในฟีด</span>
+                <span className="hidden md:inline text-[10px] font-medium opacity-80 whitespace-nowrap">
+                  · {formatMatureUnlockSummary(maturePref, maturePref.nowMs)}
+                </span>
+              </Link>
+              <button
+                type="button"
+                onClick={handleQuickHideMature}
+                aria-label="ซ่อนเนื้อหา 18+ ออกจากฟีดทันที"
+                title="ซ่อนเนื้อหา 18+ ออกจากฟีดทันที"
+                className="ml-1 inline-flex items-center gap-1 rounded-full bg-[#FF7A00] hover:bg-[#E56E00] text-white px-2.5 py-0.5 text-[11px] font-bold transition active:scale-95 cursor-pointer"
+              >
+                <EyeOff aria-hidden="true" className="w-3 h-3 shrink-0" />
+                <span>ซ่อน</span>
+              </button>
+            </div>
+          ) : null
+        }
       />
 
       {/* Pull-to-Refresh Spinner emerging cleanly from underneath Sticky Header (z-35 < Navbar z-40) */}

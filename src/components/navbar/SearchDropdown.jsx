@@ -3,6 +3,7 @@
 import BrowserMediaImage from '@/components/BrowserMediaImage';
 import React, { useState, useEffect, useRef } from 'react';
 import { History, Search, X } from 'lucide-react';
+import { MATURE_CHANGE_EVENT, MATURE_SYNC_STORAGE_KEY } from '@/lib/posterPreference';
 
 // Default initial search history matching YouTube style & local database videos
 const DEFAULT_HISTORY = [];
@@ -63,6 +64,24 @@ export default function SearchDropdown({
     const timer = setTimeout(checkScroll, 60);
     return () => clearTimeout(timer);
   }, [history, videos, searchQuery, isOpen]);
+
+  // Invalidate cached video suggestions immediately if mature visibility changes or expires
+  useEffect(() => {
+    const invalidate = (event) => {
+      if (event?.type === 'storage' && event?.key && event.key !== MATURE_SYNC_STORAGE_KEY) {
+        return;
+      }
+      searchCache.videos = null;
+      searchCache.videosAt = 0;
+      setVideos([]);
+    };
+    window.addEventListener(MATURE_CHANGE_EVENT, invalidate);
+    window.addEventListener('storage', invalidate);
+    return () => {
+      window.removeEventListener(MATURE_CHANGE_EVENT, invalidate);
+      window.removeEventListener('storage', invalidate);
+    };
+  }, []);
 
   // Lazy-load history & video suggestions ONLY when search dropdown is actually opened (0 DB hits on /watch load!)
   useEffect(() => {

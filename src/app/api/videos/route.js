@@ -1,12 +1,11 @@
 import { apiError } from '@/lib/apiError';
-import { protectVideoPoster } from '@/lib/videoUtils';
+import { isMatureVideo, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getDb } from '@/lib/db';
 import { isAdmin, accessError, getServerSessionByToken } from '@/lib/access';
-import { isMusicVideo } from '@/lib/videoUtils';
 import { buildUserTasteProfile, rankHomeFeedVideos } from '@/lib/recommendationEngine';
-import { POSTER_PREFERENCE } from '@/lib/posterPreference';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
 
 export async function GET(request) {
   try {
@@ -195,10 +194,14 @@ export async function GET(request) {
       };
     });
 
-    let rankedRows = sanitizedRows;
+    const maturePref = await resolveServerMaturePreference(cookieStore, userId, sql);
+    const visibleRows = maturePref.showInFeed
+      ? sanitizedRows
+      : sanitizedRows.filter((v) => !isMatureVideo(v));
+
+    let rankedRows = visibleRows;
     try {
-      const cookieStore = await cookies();
-      const allow18Plus = Boolean(userId) && cookieStore.get(POSTER_PREFERENCE)?.value === '1';
+      const allow18Plus = maturePref.showInFeed;
       // Hourly deterministic seed so feed stays stable during scrolling but refreshes gently over time
       const hourSeed = Math.floor(Date.now() / (1000 * 60 * 60));
 
@@ -214,19 +217,21 @@ export async function GET(request) {
           sql`SELECT video_id FROM user_video_feedback WHERE user_id = ${userId};`.catch(() => []),
         ]);
 
-        const userProfile = buildUserTasteProfile(sanitizedRows, {
+        const userProfile = buildUserTasteProfile(visibleRows, {
           subscribedChannelIds: subRows.map((r) => r.channel_id),
           likedVideoIds: likedRows.map((r) => r.video_id),
           notInterestedIds: feedbackRows.map((r) => r.video_id),
         });
 
-        rankedRows = rankHomeFeedVideos(sanitizedRows, userProfile, {
+        rankedRows = rankHomeFeedVideos(visibleRows, userProfile, {
           allow18Plus,
+          includeMature: maturePref.showInFeed,
           seed: hourSeed,
         });
       } else {
-        rankedRows = rankHomeFeedVideos(sanitizedRows, null, {
+        rankedRows = rankHomeFeedVideos(visibleRows, null, {
           allow18Plus: false,
+          includeMature: false,
           seed: hourSeed,
         });
       }

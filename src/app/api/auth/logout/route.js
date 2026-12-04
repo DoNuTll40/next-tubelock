@@ -1,5 +1,6 @@
 import { safeReturnUrl } from '@/lib/oauthState';
 import { evictCachedServerSession } from '@/lib/access';
+import { MATURE_FEED_COOKIE, MATURE_META_COOKIE, POSTER_PREFERENCE } from '@/lib/posterPreference';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getDb } from '@/lib/db';
@@ -27,14 +28,17 @@ export async function GET(request) {
         }
     }
 
-    // Clear cookie
-    cookieStore.set('tubelock_session', '', {
-        httpOnly: true,
+    // Clear session & mature content unlock cookies on logout
+    const expiredOpts = {
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
         maxAge: 0,
         path: '/',
-    });
+    };
+    cookieStore.set('tubelock_session', '', { ...expiredOpts, httpOnly: true });
+    cookieStore.set(MATURE_FEED_COOKIE, '', expiredOpts);
+    cookieStore.set(MATURE_META_COOKIE, '', expiredOpts);
+    cookieStore.set(POSTER_PREFERENCE, '', expiredOpts);
 
     return NextResponse.redirect(safeReturnUrl(redirectTo, request.url, '/login'));
 }

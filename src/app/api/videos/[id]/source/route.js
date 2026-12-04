@@ -1,10 +1,11 @@
 import { getSessionUserId, isAdmin } from '@/lib/access';
 import { apiError } from '@/lib/apiError';
 import { getDb } from '@/lib/db';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
 import { NextResponse } from 'next/server';
 import { decodeVideoSlug } from '@/lib/videoUtils';
 import { canViewVideo } from '@/lib/videoVisibility';
-import { POSTER_PREFERENCE } from '@/lib/posterPreference';
+import { readMaturePreferenceFromCookieStore } from '@/lib/posterPreference';
 import { protectSourcePreviews, resolveVideoSourceServer } from '@/lib/videoSourceService';
 
 export const dynamic = 'force-dynamic';
@@ -52,9 +53,14 @@ export async function GET(request, context) {
     if (!canViewVideo(policy, viewerUserId, isAdmin(viewerUserId))) {
       return NextResponse.json({ success: false, error: 'วิดีโอนี้ตั้งค่าเป็นส่วนตัว' }, { status: 403, headers: timing('access') });
     }
-    const wantsAdultPreviews = searchParams.get('previews') === '1' &&
-      request.cookies.get(POSTER_PREFERENCE)?.value === '1';
-    const showAdultPreviews = wantsAdultPreviews && Boolean(viewerUserId);
+    const cookiePref = searchParams.get('previews') === '1'
+      ? readMaturePreferenceFromCookieStore(request.cookies)
+      : null;
+    const showAdultPreviews = Boolean(
+      cookiePref?.showPosters &&
+      viewerUserId &&
+      (await resolveServerMaturePreference(request.cookies, viewerUserId, sql)).showPosters
+    );
 
     const { data, path, notReady } = await resolveVideoSourceServer(id, {
       forceFresh,

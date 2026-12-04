@@ -1,6 +1,6 @@
 'use client';
 
-import { savePosterPreference, syncPosterPreferenceCookie } from '@/lib/posterPreference';
+import { clearMatureDisplayPreference } from '@/lib/posterPreference';
 import { useState, useEffect, useRef, useCallback, useId, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -101,7 +101,7 @@ function SettingsContent() {
   const [defaultFit, setDefaultFit] = useState('fit');
   const [seekStep, setSeekStep] = useState(10);
   const [autoStats, setAutoStats] = useState(false);
-  const [allow18Plus, setAllow18Plus] = useState(false);
+  const [ageVerifiedAt, setAgeVerifiedAt] = useState(null);
 
   // Stats Summary
   const [videoCount, setVideoCount] = useState(0);
@@ -178,16 +178,11 @@ function SettingsContent() {
       try {
         setLoading(true);
 
-        let local18Plus = false;
         let localPlayer = {};
         if (typeof window !== 'undefined') {
-          local18Plus = localStorage.getItem('tubelock_allow_18plus') === '1';
           try {
             localPlayer = JSON.parse(localStorage.getItem('tubelock_settings') || '{}') || {};
           } catch {}
-          if (isMounted) {
-            setAllow18Plus(local18Plus);
-          }
         }
 
         const [settingsRes, videosRes] = await Promise.all([
@@ -213,9 +208,10 @@ function SettingsContent() {
           setSeekStep(resolvedSeek);
           setAutoStats(resolvedStats);
 
-          if (typeof userPrefs?.allow_18plus === 'boolean') {
-            setAllow18Plus(userPrefs.allow_18plus);
-            savePosterPreference(userPrefs.allow_18plus);
+          if (typeof userPrefs?.mature_age_verified_at === 'string' && userPrefs.mature_age_verified_at) {
+            setAgeVerifiedAt(userPrefs.mature_age_verified_at);
+          } else {
+            setAgeVerifiedAt(null);
           }
           if (userPrefs?.theme && ['light', 'dark', 'auto'].includes(userPrefs.theme)) {
             setTheme(userPrefs.theme);
@@ -279,13 +275,35 @@ function SettingsContent() {
     }, 400);
   }, [volume, autoplay, defaultSpeed, defaultFit, seekStep, autoStats, syncPreferencesToDb]);
 
-  const handleToggle18Plus = useCallback((checked) => {
-    setAllow18Plus(checked);
+  const handleVerifyAdultAge = useCallback(async (ageVerification) => {
+    setSaveStatus('saving');
     try {
-      savePosterPreference(checked);
-    } catch {}
-    void syncPreferencesToDb({ allow_18plus: checked });
-  }, [syncPreferencesToDb]);
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mature_age_verification: ageVerification }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setSaveStatus('idle');
+        return {
+          ok: false,
+          error: json?.error || 'ไม่สามารถยืนยันอายุได้ กรุณาตรวจสอบวันเกิดอีกครั้ง',
+        };
+      }
+      const verifiedTs = json?.userPreferences?.mature_age_verified_at || new Date().toISOString();
+      setAgeVerifiedAt(verifiedTs);
+      setSaveStatus('saved');
+      clearTimeout(statusClearTimerRef.current);
+      statusClearTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2200);
+      return { ok: true };
+    } catch {
+      setSaveStatus('error');
+      clearTimeout(statusClearTimerRef.current);
+      statusClearTimerRef.current = setTimeout(() => setSaveStatus('idle'), 3500);
+      return { ok: false, error: 'เกิดข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง' };
+    }
+  }, []);
 
   const handleThemeSync = useCallback((nextTheme) => {
     void syncPreferencesToDb({ theme: nextTheme });
@@ -307,7 +325,7 @@ function SettingsContent() {
   const handleFactoryReset = () => {
     if (window.confirm('⚠️ ล้างข้อมูลทั้งหมดในเครื่อง คืนค่าเริ่มต้น และออกจากระบบ?')) {
       localStorage.clear();
-      syncPosterPreferenceCookie(false);
+      clearMatureDisplayPreference();
       sessionStorage.clear();
       router.push('/');
     }
@@ -346,8 +364,8 @@ function SettingsContent() {
         return (
           <SystemSection
             showHeading={!isMobile}
-            allow18Plus={allow18Plus}
-            setAllow18Plus={handleToggle18Plus}
+            isAgeVerified={Boolean(ageVerifiedAt)}
+            onVerifyAge={handleVerifyAdultAge}
             handleClearHistory={handleClearHistory}
             handleFactoryReset={handleFactoryReset}
           />

@@ -1,9 +1,11 @@
 import { apiError } from '@/lib/apiError';
 import { parseDescriptionImages } from '@/lib/descriptionImages.mjs';
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import { getDb } from '@/lib/db';
 import { getCachedServerSession } from '@/lib/access';
-import { encodeVideoSlug, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
+import { encodeVideoSlug, isMatureVideo, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,8 +35,12 @@ export async function GET(request, context) {
     const lowerTag = cleanTag.toLowerCase();
     const descPattern = `%#${cleanTag}%`;
     const sql = getDb();
-    const session = await getCachedServerSession();
+    const [session, cookieStore] = await Promise.all([
+      getCachedServerSession(),
+      cookies(),
+    ]);
     const userId = session?.id ?? null;
+    const maturePref = await resolveServerMaturePreference(cookieStore, userId, sql);
 
     const rows = userId
       ? await sql`
@@ -87,6 +93,7 @@ export async function GET(request, context) {
 
     // Verify exact tag match (so #4EVE doesn't accidentally match #4EVEFan from ILIKE)
     const matched = rows.filter((row) => {
+      if (!maturePref.showInFeed && isMatureVideo(row)) return false;
       const arrayMatch = Array.isArray(row.tags) && row.tags.some(
         (t) => String(t || '').replace(/^#+/, '').trim().toLowerCase() === lowerTag
       );
@@ -122,6 +129,8 @@ export async function GET(request, context) {
       videoCount: videos.length,
       channelCount: channelSet.size,
       videos,
+    }, {
+      headers: { 'Cache-Control': 'private, no-store' },
     });
   } catch (err) {
     return apiError(err, { context: 'GET /api/hashtag/[tag]' });

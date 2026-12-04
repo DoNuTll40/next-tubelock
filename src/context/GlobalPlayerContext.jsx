@@ -17,7 +17,7 @@ import VideoPlayer from '@/components/VideoPlayer';
 import AmbientLight from '@/components/player/AmbientLight';
 import FloatingMiniplayerShell from '@/components/player/FloatingMiniplayerShell';
 import { usePosterReveal } from '@/lib/usePosterReveal';
-import { usePosterPreference } from '@/lib/usePosterPreference';
+import { useMaturePreference, usePosterPreference } from '@/lib/usePosterPreference';
 import {
   resolveClientPlaybackSource,
   fetchVideoSourceClient,
@@ -238,6 +238,7 @@ export function GlobalPlayerProvider({ children }) {
   const candidatePoolRef = useRef(new Map());
   const sessionWatchedIdsRef = useRef(new Set());
   const rankedMetaKeyRef = useRef('');
+  const allowMatureInFeedRef = useRef(false);
   const rankedSeedRef = useRef(0);
   const playlistStateRef = useRef(null);
   const playlistRequestRef = useRef(null);
@@ -768,6 +769,7 @@ export function GlobalPlayerProvider({ children }) {
         {
           sessionWatchedIds: sessionWatchedIdsRef.current,
           lastVideoId: prevVideo?.id ?? null,
+          allowMature: allowMatureInFeedRef.current,
           seed: nextSeed,
           limit: 48,
         }
@@ -1020,6 +1022,7 @@ export function GlobalPlayerProvider({ children }) {
         Array.from(candidatePoolRef.current.values()),
         {
           sessionWatchedIds: sessionWatchedIdsRef.current,
+          allowMature: allowMatureInFeedRef.current,
           seed: 0,
           limit: 48,
         }
@@ -1117,6 +1120,24 @@ export function GlobalPlayerProvider({ children }) {
 
   const isMusic = isMusicVideo(video);
   const matureVideo = isMatureVideo(video);
+  const maturePref = useMaturePreference(ssrShowAdultPosters);
+  useLayoutEffect(() => {
+    allowMatureInFeedRef.current = maturePref.showInFeed;
+  }, [maturePref.showInFeed]);
+
+  useEffect(() => {
+    const activeVideo = currentVideoRef.current;
+    if (!activeVideo?.id || candidatePoolRef.current.size === 0) return;
+    setRelatedVideos(
+      rankRelatedVideos(activeVideo, Array.from(candidatePoolRef.current.values()), {
+        sessionWatchedIds: sessionWatchedIdsRef.current,
+        allowMature: maturePref.showInFeed,
+        seed: rankedSeedRef.current,
+        limit: 48,
+      })
+    );
+  }, [maturePref.showInFeed]);
+
   const showAdultPoster = usePosterPreference(matureVideo, ssrShowAdultPosters);
   const { poster: revealedPoster } = usePosterReveal(
     matureVideo ? video?.id : null,
@@ -1239,6 +1260,7 @@ export function GlobalPlayerProvider({ children }) {
             setRelatedVideos(
               rankRelatedVideos(mergedVideo, Array.from(candidatePoolRef.current.values()), {
                 sessionWatchedIds: sessionWatchedIdsRef.current,
+                allowMature: allowMatureInFeedRef.current,
                 seed: rankedSeedRef.current,
                 limit: 48,
               })

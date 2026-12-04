@@ -1,7 +1,8 @@
 import { getSessionUserId, isAdmin } from '@/lib/access';
 import { getDb } from '@/lib/db';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
 import { getGraphToken, getUserDriveId } from '@/lib/onedriveServer';
-import { POSTER_PREFERENCE } from '@/lib/posterPreference';
+import { readMaturePreferenceFromCookieStore } from '@/lib/posterPreference';
 import { isMatureVideo, RESTRICTED_POSTER } from '@/lib/videoUtils';
 import { assetCache, isTempauthValid, sourceCache } from '@/lib/videoSourceService';
 import { canViewVideo } from '@/lib/videoVisibility';
@@ -23,11 +24,16 @@ function respondWithPoster(url, asImage) {
 }
 
 export async function GET(request, { params }) {
-  if (request.cookies.get(POSTER_PREFERENCE)?.value !== '1') {
+  const cookiePref = readMaturePreferenceFromCookieStore(request.cookies);
+  if (!cookiePref.showPosters) {
     return respondWithPoster(RESTRICTED_POSTER, true);
   }
   const userId = await getSessionUserId();
   if (!userId) {
+    return respondWithPoster(RESTRICTED_POSTER, true);
+  }
+  const verifiedPref = await resolveServerMaturePreference(request.cookies, userId, getDb());
+  if (!verifiedPref.showPosters) {
     return respondWithPoster(RESTRICTED_POSTER, true);
   }
   return loadPoster(request, params, userId, true);

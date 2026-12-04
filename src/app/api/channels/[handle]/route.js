@@ -1,9 +1,11 @@
 import { apiError } from '@/lib/apiError';
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import { getDb } from '@/lib/db';
 import { getCachedServerSession } from '@/lib/access';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
 import { normalizeHandleInput } from '@/lib/channelHandle';
-import { encodeVideoSlug, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
+import { encodeVideoSlug, isMatureVideo, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,8 +18,12 @@ export async function GET(request, context) {
     }
 
     const sql = getDb();
-    const session = await getCachedServerSession();
+    const [session, cookieStore] = await Promise.all([
+      getCachedServerSession(),
+      cookies(),
+    ]);
     const viewerId = session?.id ?? null;
+    const maturePref = await resolveServerMaturePreference(cookieStore, viewerId, sql);
 
     const channelRows = await sql`
       SELECT id, name, picture, handle, bio, banner_url, created_at
@@ -97,7 +103,10 @@ export async function GET(request, context) {
     ]);
 
     let totalViews = 0;
-    const videos = videoRows.map((row) => {
+    const visibleVideoRows = maturePref.showInFeed
+      ? videoRows
+      : videoRows.filter((row) => !isMatureVideo(row));
+    const videos = visibleVideoRows.map((row) => {
       const views = Number(row.views_count || 0);
       totalViews += views;
       const item = protectVideoPoster(row);
@@ -143,6 +152,8 @@ export async function GET(request, context) {
         coverThumbnail: p.cover_thumbnail || '',
         updatedAt: p.updated_at ? new Date(p.updated_at).toISOString() : null,
       })),
+    }, {
+      headers: { 'Cache-Control': 'private, no-store' },
     });
   } catch (err) {
     return apiError(err, { context: 'GET /api/channels/[handle]' });

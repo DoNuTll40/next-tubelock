@@ -1,6 +1,7 @@
 import { getSessionUserId, isAdmin, accessError } from '@/lib/access';
 import { apiError } from '@/lib/apiError';
 import { getDb } from '@/lib/db';
+import { validateAdultBirthDate } from '@/lib/posterPreference';
 import { NextResponse } from 'next/server';
 
 // Default fallback configs in case DB is unreachable or keys are missing
@@ -122,7 +123,27 @@ export async function PATCH(request) {
     if (actor == null) return accessError(401);
 
     const body = await request.json();
-    const patch = sanitizeUserPreferences(body?.preferences ?? body);
+    const rawPrefs = body?.preferences ?? body;
+    const patch = sanitizeUserPreferences(rawPrefs);
+
+    const ageVerification = body?.mature_age_verification ?? rawPrefs?.mature_age_verification;
+    if (ageVerification !== undefined) {
+      if (!ageVerification || typeof ageVerification !== 'object' || ageVerification.acceptedTerms !== true) {
+        return NextResponse.json(
+          { success: false, error: 'กรุณายอมรับเงื่อนไขการแสดงเนื้อหาจำกัดอายุ 18+ ก่อนยืนยัน' },
+          { status: 400 }
+        );
+      }
+      const check = validateAdultBirthDate(ageVerification);
+      if (!check.valid) {
+        return NextResponse.json(
+          { success: false, error: check.message, reason: check.reason },
+          { status: 400 }
+        );
+      }
+      // Privacy-first: persist only the verification timestamp, never the raw birth date.
+      patch.mature_age_verified_at = new Date().toISOString();
+    }
 
     if (Object.keys(patch).length === 0) {
       return NextResponse.json(

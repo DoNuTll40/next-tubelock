@@ -19,7 +19,7 @@ const CATEGORIES = [
   { id: 'direct', label: 'Direct Stream' },
 ];
 
-export default function CategoryChips({ activeCategory = 'all', onSelectCategory }) {
+export default function CategoryChips({ activeCategory = 'all', onSelectCategory, rightSlot = null }) {
   const scrollRef = useRef(null);
   const [showLeftArrow, setShowLeftArrow] = useState(false);
   const [showRightArrow, setShowRightArrow] = useState(false);
@@ -50,44 +50,52 @@ export default function CategoryChips({ activeCategory = 'all', onSelectCategory
 
   return (
     <div className="sticky top-14 z-30 w-full bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md py-2 px-4 sm:px-6 border-b border-[#EFECE6] dark:border-white/10 select-none shadow-xs transition-colors">
-      <div className="relative flex items-center max-w-full">
-        {/* Left Arrow (Desktop) */}
-        {showLeftArrow && (
-          <div className="hidden sm:flex absolute left-0 top-0 bottom-0 items-center pr-4 bg-gradient-to-r from-[#FBF9F5] via-[#FBF9F5] dark:from-[#0F0F0F] dark:via-[#0F0F0F] to-transparent z-10">
-            <button
-              type="button"
-              aria-label="เลื่อนหมวดหมู่ไปทางซ้าย"
-              onClick={() => scroll('left')}
-              className="w-8 h-8 rounded-full bg-white dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 shadow-md flex items-center justify-center hover:bg-[#F5F2EB] dark:hover:bg-[#2e2e2e] active:scale-95 transition text-[#212529] dark:text-[#F1F1F1] cursor-pointer"
-            >
-              <ChevronLeft aria-hidden="true" className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+      <div className="flex items-center gap-2 max-w-full">
+        <div className="relative flex items-center flex-1 min-w-0">
+          {/* Left Arrow (Desktop) */}
+          {showLeftArrow && (
+            <div className="hidden sm:flex absolute left-0 top-0 bottom-0 items-center pr-4 bg-gradient-to-r from-[#FBF9F5] via-[#FBF9F5] dark:from-[#0F0F0F] dark:via-[#0F0F0F] to-transparent z-10">
+              <button
+                type="button"
+                aria-label="เลื่อนหมวดหมู่ไปทางซ้าย"
+                onClick={() => scroll('left')}
+                className="w-8 h-8 rounded-full bg-white dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 shadow-md flex items-center justify-center hover:bg-[#F5F2EB] dark:hover:bg-[#2e2e2e] active:scale-95 transition text-[#212529] dark:text-[#F1F1F1] cursor-pointer"
+              >
+                <ChevronLeft aria-hidden="true" className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-        <AnimatedTabs
-          scrollRef={scrollRef}
-          onScroll={updateArrows}
-          tabs={CATEGORIES}
-          value={activeCategory}
-          onChange={onSelectCategory}
-          label="หมวดหมู่วิดีโอ"
-          variant="pill"
-          behavior="filter"
-          className="w-full px-1 py-0.5"
-        />
+          <AnimatedTabs
+            scrollRef={scrollRef}
+            onScroll={updateArrows}
+            tabs={CATEGORIES}
+            value={activeCategory}
+            onChange={onSelectCategory}
+            label="หมวดหมู่วิดีโอ"
+            variant="pill"
+            behavior="filter"
+            className="w-full px-1 py-0.5"
+          />
 
-        {/* Right Arrow (Desktop) */}
-        {showRightArrow && (
-          <div className="hidden sm:flex absolute right-0 top-0 bottom-0 items-center pl-4 bg-gradient-to-l from-[#FBF9F5] via-[#FBF9F5] dark:from-[#0F0F0F] dark:via-[#0F0F0F] to-transparent z-10">
-            <button
-              type="button"
-              aria-label="เลื่อนหมวดหมู่ไปทางขวา"
-              onClick={() => scroll('right')}
-              className="w-8 h-8 rounded-full bg-white dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 shadow-md flex items-center justify-center hover:bg-[#F5F2EB] dark:hover:bg-[#2e2e2e] active:scale-95 transition text-[#212529] dark:text-[#F1F1F1] cursor-pointer"
-            >
-              <ChevronRight aria-hidden="true" className="w-4 h-4" />
-            </button>
+          {/* Right Arrow (Desktop) */}
+          {showRightArrow && (
+            <div className="hidden sm:flex absolute right-0 top-0 bottom-0 items-center pl-4 bg-gradient-to-l from-[#FBF9F5] via-[#FBF9F5] dark:from-[#0F0F0F] dark:via-[#0F0F0F] to-transparent z-10">
+              <button
+                type="button"
+                aria-label="เลื่อนหมวดหมู่ไปทางขวา"
+                onClick={() => scroll('right')}
+                className="w-8 h-8 rounded-full bg-white dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 shadow-md flex items-center justify-center hover:bg-[#F5F2EB] dark:hover:bg-[#2e2e2e] active:scale-95 transition text-[#212529] dark:text-[#F1F1F1] cursor-pointer"
+              >
+                <ChevronRight aria-hidden="true" className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {rightSlot && (
+          <div className="shrink-0 pl-2 border-l border-[#EFECE6] dark:border-white/10">
+            {rightSlot}
           </div>
         )}
       </div>

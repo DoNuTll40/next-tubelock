@@ -1,8 +1,10 @@
 import { notFound } from 'next/navigation';
+import { cookies } from 'next/headers';
 import { parseDescriptionImages } from '@/lib/descriptionImages.mjs';
 import { getDb } from '@/lib/db';
 import { getCachedServerSession } from '@/lib/access';
-import { encodeVideoSlug, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
+import { resolveServerMaturePreference } from '@/lib/matureAccess';
+import { encodeVideoSlug, isMatureVideo, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
 import HashtagClient from './HashtagClient';
 
 export const dynamic = 'force-dynamic';
@@ -45,8 +47,12 @@ export default async function HashtagPage({ params }) {
   const lowerTag = cleanTag.toLowerCase();
   const descPattern = `%#${cleanTag}%`;
   const sql = getDb();
-  const session = await getCachedServerSession();
+  const [session, cookieStore] = await Promise.all([
+    getCachedServerSession(),
+    cookies(),
+  ]);
   const userId = session?.id ?? null;
+  const maturePref = await resolveServerMaturePreference(cookieStore, userId, sql);
 
   let videos = [];
   let channelCount = 0;
@@ -102,6 +108,7 @@ export default async function HashtagPage({ params }) {
         `;
 
     const matched = rows.filter((row) => {
+      if (!maturePref.showInFeed && isMatureVideo(row)) return false;
       const arrayMatch = Array.isArray(row.tags) && row.tags.some(
         (t) => String(t || '').replace(/^#+/, '').trim().toLowerCase() === lowerTag
       );
