@@ -26,6 +26,7 @@ export default function UploadSidebar({
   isRawUploaded,
   audioStatus,
   subtitleStatus,
+  subtitleMeta = null,
   spriteSheetStatus,
   ratingCheckStatus,
   contentRating,
@@ -49,9 +50,25 @@ export default function UploadSidebar({
   // Task 1: Subtitle
   const getSubBadge = () => {
     const liveSub = workerDetails?.subtitles?.message || '';
+    const cpDone = Number(subtitleMeta?.completedChunks || 0);
+    const cpTotal = Number(subtitleMeta?.totalChunks || 0);
     if (subtitleStatus === 'ready') return { label: 'เสร็จแล้ว', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400', desc: liveSub || 'สร้างซับ .SRT / .VTT สำเร็จ' };
-    if (subtitleStatus === 'processing' || audioStatus === 'extracting') return { label: 'กำลังทำ', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400', desc: liveSub || 'กำลังสกัดเสียงและสร้างซับ...' };
-    if (audioStatus === 'failed' || subtitleStatus === 'failed') return { label: 'ไม่สำเร็จ', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-400', desc: liveSub || 'ลองสั่งใหม่อีกครั้งใน Step 2' };
+    if (subtitleStatus === 'paused_quota') {
+      return {
+        label: cpTotal > 0 ? `พักรอโควตา ${cpDone}/${cpTotal}` : 'พักรอโควตา',
+        cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+        desc: subtitleMeta?.issue?.title || liveSub || 'โควตารายวันเต็ม — เซฟ Checkpoint ไว้แล้ว กดทำต่อได้ใน Step 2',
+      };
+    }
+    if (subtitleStatus === 'extracting' || subtitleStatus === 'processing' || audioStatus === 'extracting') {
+      return {
+        label: cpTotal > 0 ? `${cpDone}/${cpTotal} ช่วง` : 'กำลังทำ',
+        cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+        desc: liveSub || 'กำลังสกัดเสียงและสร้างซับ...',
+      };
+    }
+    if (subtitleStatus === 'cancelled') return { label: 'ถูกยกเลิก', cls: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300', desc: liveSub || 'กดสั่งทำซับใหม่ได้ใน Step 2 หรือ Studio' };
+    if (audioStatus === 'failed' || subtitleStatus === 'failed') return { label: 'ไม่สำเร็จ', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-400', desc: subtitleMeta?.issue?.title || liveSub || 'ลองสั่งใหม่อีกครั้งใน Step 2' };
     return { label: 'รอสั่งงาน', cls: 'bg-white dark:bg-[#181818] text-[#8C857B] dark:text-[#9A9A9A] border border-[#EFECE6] dark:border-white/10', desc: 'สั่งงานได้ที่ Step 2 หรือรันตอนเผยแพร่' };
   };
 

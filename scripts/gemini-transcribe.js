@@ -1,3 +1,5 @@
+import { isDailyQuotaExceeded, parseRetryAfterSeconds } from '../src/lib/subtitleCheckpoint.mjs';
+
 const API = 'https://generativelanguage.googleapis.com';
 export const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
@@ -71,14 +73,24 @@ export async function transcribeAudio(audio, offsetMs, apiKey, request, { langua
     body: JSON.stringify({ file: { display_name: 'TubeLock subtitle audio' } }),
   });
   const uploadUrl = start.headers.get('x-goog-upload-url');
-  if (!start.ok || !uploadUrl) throw new Error(`Gemini upload start: HTTP ${start.status}`);
+  if (!start.ok || !uploadUrl) {
+    const err = new Error(`Gemini upload start: HTTP ${start.status}`);
+    err.httpStatus = start.status;
+    err.model = TRANSCRIBE_MODEL;
+    throw err;
+  }
 
   const upload = await request(uploadUrl, {
     method: 'POST',
     headers: { 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
     body: audio,
   }, 1);
-  if (!upload.ok) throw new Error(`Gemini audio upload: HTTP ${upload.status}`);
+  if (!upload.ok) {
+    const err = new Error(`Gemini audio upload: HTTP ${upload.status}`);
+    err.httpStatus = upload.status;
+    err.model = TRANSCRIBE_MODEL;
+    throw err;
+  }
   const { file } = await upload.json();
   if (!file?.uri || !file?.name) throw new Error('Gemini upload returned no file reference');
 
@@ -100,8 +112,23 @@ export async function transcribeAudio(audio, offsetMs, apiKey, request, { langua
       }),
     }, 3, 2500, 180000, { retryOnTimeout: false, rateLimitDelayMs: 62000 });
     if (!result.ok) {
-      const error = await result.json().catch(() => null);
-      throw new Error(`Gemini Transcribe HTTP ${result.status}: ${error?.error?.message || result.statusText}`);
+      const rawText = await result.text().catch(() => '');
+      let errorMsg = result.statusText;
+      try {
+        const parsed = JSON.parse(rawText);
+        errorMsg = parsed?.error?.message || errorMsg;
+      } catch (_) {}
+      const retryAfterSec = parseRetryAfterSeconds(result.headers?.get?.('Retry-After'), rawText);
+      const err = new Error(`Gemini Transcribe HTTP ${result.status}: ${errorMsg}`);
+      err.httpStatus = result.status;
+      err.retryAfterSec = retryAfterSec;
+      err.isDailyQuotaExceeded = isDailyQuotaExceeded({
+        httpStatus: result.status,
+        retryAfterSec,
+        errorText: rawText || errorMsg,
+      });
+      err.model = TRANSCRIBE_MODEL;
+      throw err;
     }
     return transcriptToCues(await result.json(), offsetMs);
   } finally {

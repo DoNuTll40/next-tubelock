@@ -138,7 +138,9 @@ export default function UploadPage() {
   const [subtitleMode, setSubtitleMode] = useState('auto');
   const [manualSubtitleFile, setManualSubtitleFile] = useState(null);
   const [customPrompt, setCustomPrompt] = useState('');
-  const [subtitleStatus, setSubtitleStatus] = useState('waiting'); // 'waiting' | 'processing' | 'ready' | 'failed'
+  const [subtitleStatus, setSubtitleStatus] = useState('waiting'); // 'waiting' | 'extracting' | 'processing' | 'paused_quota' | 'ready' | 'failed' | 'cancelled'
+  const [subtitleMeta, setSubtitleMeta] = useState(null);
+  const [isDispatchingSubtitles, setIsDispatchingSubtitles] = useState(false);
   const [generatedSubtitleSrt, setGeneratedSubtitleSrt] = useState('');
   const [subtitleTracks, setSubtitleTracks] = useState([]);
 
@@ -292,11 +294,16 @@ export default function UploadPage() {
 
       let revisions = {};
       let requestPending = false;
+      let lastSubtitleSync = 0;
       pollingTimerRef.current = setInterval(async () => {
         if (requestPending || (typeof document !== 'undefined' && document.hidden)) return;
         requestPending = true;
         try {
           const params = new URLSearchParams();
+          if (Date.now() - lastSubtitleSync >= 15000) {
+            params.set('syncSubtitles', '1');
+            lastSubtitleSync = Date.now();
+          }
           if (revisions.subtitles) params.set('subtitlesRevision', revisions.subtitles);
           if (revisions.logs) params.set('logsRevision', revisions.logs);
           if (revisions.meta) params.set('metaRevision', revisions.meta);
@@ -317,6 +324,7 @@ export default function UploadPage() {
           // Workflow #1: Audio & Subtitles status
           if (vid.audioStatus) setAudioStatus(vid.audioStatus);
           if (vid.subtitleStatus) setSubtitleStatus(vid.subtitleStatus);
+          if (vid.subtitleMeta !== undefined) setSubtitleMeta(vid.subtitleMeta);
           if (typeof vid.subtitleSrt === 'string') setGeneratedSubtitleSrt(vid.subtitleSrt);
           if (Array.isArray(vid.subtitleTracks)) setSubtitleTracks(vid.subtitleTracks);
 
@@ -365,7 +373,10 @@ export default function UploadPage() {
             }));
           }
 
-          const isSubStillRunning = vid.subtitleStatus === 'processing' || vid.audioStatus === 'extracting';
+          const isSubStillRunning =
+            vid.subtitleStatus === 'extracting' ||
+            vid.subtitleStatus === 'processing' ||
+            vid.audioStatus === 'extracting';
           const isRatingStillRunning = vid.ratingCheckStatus === 'analyzing' || vid.spriteStatus === 'generating';
           const isThumbStillRunning = vid.thumbnailStatus === 'generating';
 
@@ -607,6 +618,7 @@ export default function UploadPage() {
         }
         setAudioStatus(job.audioStatus);
         setSubtitleStatus(job.subtitleStatus);
+        setSubtitleMeta(job.subtitleMeta || null);
         setGeneratedSubtitleSrt(job.subtitleSrt);
         setSubtitleTracks(Array.isArray(job.subtitleTracks) ? job.subtitleTracks : []);
         setSpriteSheetStatus(job.spriteStatus);
@@ -879,6 +891,8 @@ export default function UploadPage() {
     setActiveStep(1);
     setManualSubtitleFile(null);
     setSubtitleStatus('waiting');
+    setSubtitleMeta(null);
+    setIsDispatchingSubtitles(false);
     setGeneratedSubtitleSrt('');
     setContentRating('all');
     setVisibility('public');
@@ -1062,6 +1076,53 @@ export default function UploadPage() {
     setIsDragOver(false);
     const dropped = e.dataTransfer.files?.[0];
     if (dropped) handleFile(dropped);
+  };
+
+  // Dispatch Workflow #1: Audio Extraction & AI Subtitles (supports resuming from checkpoint or starting fresh)
+  const handleDispatchSubtitles = async ({ resumeMode = 'resume' } = {}) => {
+    const vidId = activeVideoIdRef.current || activeVideoId;
+    if (!vidId || isDispatchingSubtitles) return;
+    if (subtitleStatus === 'extracting' || subtitleStatus === 'processing' || audioStatus === 'extracting') return;
+
+    setIsDispatchingSubtitles(true);
+    setSubtitleStatus('extracting');
+    setAudioStatus((prev) => (prev === 'ready' ? 'ready' : 'extracting'));
+    if (resumeMode === 'fresh') {
+      setSubtitleMeta(null);
+    } else {
+      setSubtitleMeta((prev) => (prev ? { ...prev, state: 'running', issue: null } : prev));
+    }
+    addLog(
+      resumeMode === 'fresh'
+        ? '🚀 ส่งคำสั่งสร้างซับไตเติลใหม่ตั้งแต่ต้น (ล้าง Checkpoint) ไปยัง GitHub Actions...'
+        : '🚀 ส่งคำสั่งสร้าง/ทำซับไตเติลต่อจาก Checkpoint ไปยัง GitHub Actions...'
+    );
+
+    try {
+      const res = await fetch('/api/upload/dispatch-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: vidId,
+          workflowType: 'audio_subtitles',
+          rawFileName,
+          sourceLanguage: sourceLanguageRef.current || sourceLanguage || '',
+          customPrompt,
+          resumeMode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'ไม่สามารถส่งคำสั่งสร้างซับไตเติลได้');
+      }
+      addLog(`✅ ${data.message || 'ส่งคำสั่งสร้างซับไตเติลสำเร็จ'}`);
+      startPollingStatus(vidId);
+    } catch (err) {
+      setSubtitleStatus('failed');
+      addLog(`❌ สั่งสร้างซับไตเติลไม่สำเร็จ: ${err.message}`);
+    } finally {
+      setIsDispatchingSubtitles(false);
+    }
   };
 
   // Dispatch Workflow #2: Detailed Sprite Sheet Grid & Content Rating AI Verification
@@ -1286,8 +1347,18 @@ export default function UploadPage() {
           ? 'ข้าม (ไม่มีเสียงพูด)'
           : !hasSourceLanguage
           ? 'รอเลือกภาษาตั้งต้น'
-          : subtitleStatus === 'processing' || audioStatus === 'extracting'
-          ? 'กำลังถอดเสียง...'
+          : subtitleStatus === 'paused_quota'
+          ? subtitleMeta?.totalChunks > 0
+            ? `พักรอโควตา (${subtitleMeta.completedChunks || 0}/${subtitleMeta.totalChunks})`
+            : 'พักรอโควตา'
+          : subtitleStatus === 'failed'
+          ? 'สร้างซับไม่สำเร็จ'
+          : subtitleStatus === 'cancelled'
+          ? 'ยกเลิกแล้ว'
+          : subtitleStatus === 'extracting' || subtitleStatus === 'processing' || audioStatus === 'extracting'
+          ? subtitleMeta?.totalChunks > 0
+            ? `กำลังถอดเสียง (${subtitleMeta.completedChunks || 0}/${subtitleMeta.totalChunks})`
+            : 'กำลังถอดเสียง...'
           : `พร้อมสร้างซับ (${selectedSourceLang.shortLabel})`,
     },
     3: {
@@ -1719,6 +1790,7 @@ export default function UploadPage() {
 
                 {activeStep === 2 && (
                   <StepSubtitles
+                    videoId={activeVideoId}
                     sourceLanguage={sourceLanguage}
                     setSourceLanguage={(val) => {
                       const next = normalizeVideoLanguageCode(val);
@@ -1733,6 +1805,12 @@ export default function UploadPage() {
                     setCustomPrompt={setCustomPrompt}
                     generatedSubtitleSrt={generatedSubtitleSrt}
                     subtitleTracks={subtitleTracks}
+                    subtitleStatus={subtitleStatus}
+                    audioStatus={audioStatus}
+                    subtitleMeta={subtitleMeta}
+                    workerDetail={latestWorkerBySource.subtitles?.message || ''}
+                    isDispatchingSubtitles={isDispatchingSubtitles}
+                    onDispatchSubtitles={activeVideoId ? handleDispatchSubtitles : null}
                     onAddLog={addLog}
                   />
                 )}
@@ -1859,6 +1937,7 @@ export default function UploadPage() {
                   isRawUploaded={isRawUploaded}
                   audioStatus={audioStatus}
                   subtitleStatus={subtitleStatus}
+                  subtitleMeta={subtitleMeta}
                   spriteSheetStatus={spriteSheetStatus}
                   ratingCheckStatus={ratingCheckStatus}
                   contentRating={contentRating}

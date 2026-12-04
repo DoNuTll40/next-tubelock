@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: ''
+      resume_mode:
+        description: 'Checkpoint mode: "resume" (default, continue from saved checkpoint) or "fresh" (restart from chunk 1)'
+        required: false
+        type: string
+        default: 'resume'
 
 concurrency:
   group: audio-sub-vid-${{ inputs.video_id }}
@@ -39,9 +44,9 @@ concurrency:
 
 jobs:
   extract-and-subtitle:
-    name: "Audio & AI Subtitles #${{ inputs.video_id }} (Gemini 3.8 Flash)"
+    name: "Audio & AI Subtitles #${{ inputs.video_id }} (Gemini 3.5 Transcribe + Gemini 4 Neon)"
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
 
     steps:
       - name: Checkout Repository
@@ -83,5 +88,6 @@ jobs:
           RAW_FILE_NAME: ${{ inputs.raw_file_name }}
           SOURCE_LANGUAGE: ${{ inputs.source_language }}
           CUSTOM_PROMPT: ${{ inputs.custom_prompt }}
+          RESUME_MODE: ${{ inputs.resume_mode }}
         run: |
           node scripts/audio-subtitle-worker.js

@@ -660,7 +660,11 @@ function StudioEditorInner() {
       transcodeProgress: 5,
     });
 
-  const handleDispatchSubtitles = ({ sourceLanguage: chosenLang = '', customPrompt = '' } = {}) => {
+  const handleDispatchSubtitles = ({
+    sourceLanguage: chosenLang = '',
+    customPrompt = '',
+    resumeMode = 'resume',
+  } = {}) => {
     statusRevisionsRef.current = {
       ...(statusRevisionsRef.current || {}),
       logs: '',
@@ -671,12 +675,18 @@ function StudioEditorInner() {
         workflowType: 'audio_subtitles',
         sourceLanguage: chosenLang || sourceLanguage || '',
         customPrompt: customPrompt || '',
+        resumeMode,
       },
       setIsDispatchingSubtitles,
       {
-        audioStatus: 'extracting',
+        audioStatus: video?.audioStatus === 'ready' ? 'ready' : 'extracting',
         subtitleStatus: 'extracting',
         ...(chosenLang ? { sourceLanguage: chosenLang } : {}),
+        ...(resumeMode === 'fresh'
+          ? { subtitleMeta: null }
+          : video?.subtitleMeta
+            ? { subtitleMeta: { ...video.subtitleMeta, state: 'running', issue: null } }
+            : {}),
       }
     );
   };
@@ -831,7 +841,12 @@ function StudioEditorInner() {
                 id: 'subtitles',
                 label: 'คำบรรยาย',
                 icon: <Captions aria-hidden="true" className="size-4 shrink-0" />,
-                badge: subtitleTracks.length || undefined,
+                badge:
+                  video.subtitleStatus === 'paused_quota'
+                    ? 'พัก'
+                    : video.subtitleStatus === 'failed'
+                      ? '!'
+                      : subtitleTracks.length || undefined,
               },
               {
                 id: 'versions',
@@ -1032,6 +1047,7 @@ function StudioEditorInner() {
                   onChangeTracks={setSubtitleTracks}
                   subtitleStatus={video.subtitleStatus || 'waiting'}
                   audioStatus={video.audioStatus || 'waiting'}
+                  subtitleMeta={video.subtitleMeta || null}
                   workerDetail={video.stageDetail || ''}
                   sourceLanguage={sourceLanguage || video.sourceLanguage || ''}
                   workerLogs={Array.isArray(video.workerLogs) ? video.workerLogs : []}
@@ -1154,15 +1170,43 @@ function StudioEditorInner() {
 
                 <div className="pt-2.5 border-t border-[#EFECE6] dark:border-white/10 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Captions className="w-4 h-4 text-sky-500 shrink-0" />
-                    <div>
+                    <Captions
+                      className={`w-4 h-4 shrink-0 ${
+                        video.subtitleStatus === 'paused_quota'
+                          ? 'text-amber-500'
+                          : video.subtitleStatus === 'failed'
+                            ? 'text-rose-500'
+                            : 'text-sky-500'
+                      }`}
+                    />
+                    <div className="min-w-0">
                       <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
                         คำบรรยาย (CC)
                       </div>
-                      <div className="font-semibold">
-                        {subtitleTracks.length > 0
-                          ? `${subtitleTracks.length} แทร็กพร้อมใช้งาน`
-                          : 'ยังไม่มีซับไตเติล'}
+                      <div
+                        className={`font-semibold truncate ${
+                          video.subtitleStatus === 'paused_quota'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : video.subtitleStatus === 'failed'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : ''
+                        }`}
+                      >
+                        {video.subtitleStatus === 'paused_quota'
+                          ? video.subtitleMeta?.totalChunks > 0
+                            ? `พักรอโควตา (${video.subtitleMeta.completedChunks || 0}/${video.subtitleMeta.totalChunks})`
+                            : 'พักรอโควตารายวัน'
+                          : video.subtitleStatus === 'failed'
+                            ? 'สร้างซับไม่สำเร็จ'
+                            : video.subtitleStatus === 'cancelled'
+                              ? 'งานซับถูกยกเลิก'
+                              : ['extracting', 'processing'].includes(video.subtitleStatus)
+                                ? video.subtitleMeta?.totalChunks > 0
+                                  ? `กำลังทำซับ (${video.subtitleMeta.completedChunks || 0}/${video.subtitleMeta.totalChunks})`
+                                  : 'กำลังสร้างซับ...'
+                                : subtitleTracks.length > 0
+                                  ? `${subtitleTracks.length} แทร็กพร้อมใช้งาน`
+                                  : 'ยังไม่มีซับไตเติล'}
                       </div>
                     </div>
                   </div>
@@ -1171,7 +1215,7 @@ function StudioEditorInner() {
                     onClick={() => handleSelectTab('subtitles')}
                     className="text-[11px] font-semibold text-[#FF7A00] hover:underline cursor-pointer shrink-0"
                   >
-                    แก้ไขซับ
+                    {['paused_quota', 'failed', 'cancelled'].includes(video.subtitleStatus) ? 'จัดการ/ทำต่อ' : 'แก้ไขซับ'}
                   </button>
                 </div>
 

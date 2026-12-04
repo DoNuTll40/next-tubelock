@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  MAX_RETRY_AFTER_WAIT_SEC,
+  classifySubtitleError,
+  createEmptyCheckpoint,
+  flattenCheckpointCues,
+  formatSubtitleClock,
+  formatThaiCountdown,
+  isCheckpointCompatible,
+  isDailyQuotaExceeded,
+  normalizeResumeMode,
+  parseRetryAfterSeconds,
+  summarizeCheckpoint,
+} from '../src/lib/subtitleCheckpoint.mjs';
+import { TRANSCRIBE_MODEL, transcribeAudio } from '../scripts/gemini-transcribe.js';
+
+test('parseRetryAfterSeconds handles numeric headers, HTTP dates, and Gemini JSON retryDelay', () => {
+  const nowMs = Date.parse('2026-12-04T09:32:44.000Z');
+  assert.equal(parseRetryAfterSeconds('80779', '', nowMs), 80779);
+  assert.equal(parseRetryAfterSeconds('56', '', nowMs), 56);
+  assert.equal(
+    parseRetryAfterSeconds('Fri, 04 Dec 2026 09:34:44 GMT', '', nowMs),
+    120
+  );
+  assert.equal(
+    parseRetryAfterSeconds('', '{"error":{"details":[{"retryDelay":"80779.4s"}]}}', nowMs),
+    80780
+  );
+  assert.equal(parseRetryAfterSeconds('', 'Quota exceeded. Please retry in 54.2s', nowMs), 55);
+  assert.equal(parseRetryAfterSeconds('', '', nowMs), 0);
+});
+
+test('isDailyQuotaExceeded separates daily RPD exhaustion from short TPM bursts', () => {
+  assert.equal(MAX_RETRY_AFTER_WAIT_SEC, 120);
+  assert.equal(isDailyQuotaExceeded({ httpStatus: 429, retryAfterSec: 80779 }), true);
+  assert.equal(isDailyQuotaExceeded({ httpStatus: 429, retryAfterSec: 60 }), false);
+  assert.equal(
+    isDailyQuotaExceeded({ httpStatus: 429, retryAfterSec: 0, errorText: 'GenerateRequestsPerDay exceeded' }),
+    true
+  );
+  assert.equal(isDailyQuotaExceeded({ httpStatus: 503, retryAfterSec: 80779 }), false);
+});
+
+test('checkpoint compatibility, summary, and chronological cue merging work for long 43-chunk videos', () => {
+  const cp = createEmptyCheckpoint({
+    videoId: 923,
+    model: TRANSCRIBE_MODEL,
+    chunkSeconds: 300,
+    sourceLanguage: 'ja',
+    audioDurationSec: 12654,
+    totalChunks: 43,
+  });
+  for (let i = 1; i <= 35; i++) {
+    cp.chunks[String(i)] = {
+      startSec: (i - 1) * 300,
+      endSec: i * 300,
+      cues: [{ startMs: (i - 1) * 300000 + 1000, endMs: (i - 1) * 300000 + 4000, text: `line-${i}` }],
+    };
+  }
+
+  assert.equal(
+    isCheckpointCompatible(cp, {
+      model: TRANSCRIBE_MODEL,
+      chunkSeconds: 300,
+      sourceLanguage: 'ja',
+      audioDurationSec: 12654.4,
+      totalChunks: 43,
+    }),
+    true
+  );
+  // Changing spoken language or duration invalidates checkpoint
+  assert.equal(
+    isCheckpointCompatible(cp, {
+      model: TRANSCRIBE_MODEL,
+      chunkSeconds: 300,
+      sourceLanguage: 'en',
+      audioDurationSec: 12654,
+      totalChunks: 43,
+    }),
+    false
+  );
+  assert.equal(
+    isCheckpointCompatible(cp, {
+      model: TRANSCRIBE_MODEL,
+      chunkSeconds: 300,
+      sourceLanguage: 'ja',
+      audioDurationSec: 9000,
+      totalChunks: 43,
+    }),
+    false
+  );
+
+  const summary = summarizeCheckpoint(cp, 43, 12654);
+  assert.equal(summary.completedChunks, 35);
+  assert.equal(summary.totalChunks, 43);
+  assert.equal(summary.nextChunkIndex, 36);
+  assert.equal(summary.remainingChunks, 8);
+  assert.equal(summary.completedDurationSec, 10500);
+  assert.equal(summary.cuesCount, 35);
+  assert.equal(summary.percent, 81);
+  assert.equal(formatSubtitleClock(summary.completedDurationSec), '2:55:00');
+  assert.equal(formatThaiCountdown(80779), '22 ชม. 27 นาที');
+
+  const merged = flattenCheckpointCues(cp, 43);
+  assert.equal(merged.length, 35);
+  assert.equal(merged[0].text, 'line-1');
+  assert.equal(merged[34].text, 'line-35');
+});
+
+test('classifySubtitleError produces paused_quota with exact reset time and resume instructions for 429 daily quota', () => {
+  const nowMs = Date.parse('2026-12-04T09:32:44.000Z');
+  const err = new Error('Gemini Transcribe HTTP 429: Resource has been exhausted');
+  err.httpStatus = 429;
+  err.retryAfterSec = 80779;
+  err.isDailyQuotaExceeded = true;
+  err.model = TRANSCRIBE_MODEL;
+
+  const { subtitleStatus, issue } = classifySubtitleError(
+    err,
+    {
+      phase: 'asr',
+      model: TRANSCRIBE_MODEL,
+      chunkIndex: 36,
+      totalChunks: 43,
+      chunkRange: '2:55:00–3:00:00',
+      completedChunks: 35,
+      completedDurationSec: 10500,
+      totalDurationSec: 12654,
+      hasCheckpoint: true,
+    },
+    nowMs
+  );
+
+  assert.equal(subtitleStatus, 'paused_quota');
+  assert.equal(issue.code, 'QUOTA_DAILY_EXCEEDED');
+  assert.equal(issue.httpStatus, 429);
+  assert.equal(issue.failedChunkIndex, 36);
+  assert.equal(issue.retryAfterSec, 80779);
+  assert.equal(issue.retryAvailableAt, new Date(nowMs + 80779 * 1000).toISOString());
+  assert.equal(issue.canResume, true);
+  assert.match(issue.recommendedAction, /36\/43/);
+  assert.equal(normalizeResumeMode('fresh'), 'fresh');
+  assert.equal(normalizeResumeMode('anything-else'), 'resume');
+});
+
+test('classifySubtitleError marks translation failure with preserved ASR checkpoint as resumable', () => {
+  const { subtitleStatus, issue } = classifySubtitleError(
+    new Error('แปล ชุด 12/20 ไม่สำเร็จ: HTTP 503'),
+    {
+      phase: 'translate',
+      model: 'gemini-4-neon',
+      totalChunks: 43,
+      completedChunks: 43,
+      hasCheckpoint: true,
+    }
+  );
+  assert.equal(subtitleStatus, 'failed');
+  assert.equal(issue.code, 'TRANSLATE_ERROR');
+  assert.equal(issue.canResume, true);
+  assert.match(issue.recommendedAction, /Checkpoint/);
+});
+
+test('transcribeAudio propagates structured daily-quota 429 metadata and cleans up uploaded file', async () => {
+  const calls = [];
+  const fakeRequest = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET' });
+    if (url.includes('/upload/v1beta/files')) {
+      return new Response('', {
+        status: 200,
+        headers: { 'x-goog-upload-url': 'https://example.test/upload-session' },
+      });
+    }
+    if (url === 'https://example.test/upload-session') {
+      return new Response(
+        JSON.stringify({ file: { uri: 'https://example.test/files/f1', name: 'files/f1', mimeType: 'audio/mpeg' } }),
+        { status: 200 }
+      );
+    }
+    if (url.endsWith('/v1beta/interactions')) {
+      return new Response(
+        JSON.stringify({ error: { message: 'Quota exceeded for GenerateRequestsPerDay' } }),
+        { status: 429, headers: { 'Retry-After': '80779' } }
+      );
+    }
+    return new Response('', { status: 200 });
+  };
+
+  await assert.rejects(
+    () => transcribeAudio(Buffer.from('fake-mp3'), 0, 'test-key', fakeRequest, { languageCode: 'ja-JP' }),
+    (err) => {
+      assert.equal(err.httpStatus, 429);
+      assert.equal(err.retryAfterSec, 80779);
+      assert.equal(err.isDailyQuotaExceeded, true);
+      assert.equal(err.model, TRANSCRIBE_MODEL);
+      return true;
+    }
+  );
+  assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/v1beta/files/f1')));
+});

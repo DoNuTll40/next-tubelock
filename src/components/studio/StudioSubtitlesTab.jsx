@@ -193,6 +193,7 @@ export default function StudioSubtitlesTab({
   onChangeTracks,
   subtitleStatus = 'waiting',
   audioStatus = 'waiting',
+  subtitleMeta = null,
   workerDetail = '',
   sourceLanguage = '',
   workerLogs = [],
@@ -495,10 +496,18 @@ export default function StudioSubtitlesTab({
     isDispatchingSubtitles ||
     audioStatus === 'extracting' ||
     ['extracting', 'processing'].includes(subtitleStatus);
+  const hasSavedCheckpoint = Boolean(
+    subtitleMeta?.hasCheckpoint && Number(subtitleMeta?.completedChunks || 0) > 0
+  );
+  const totalChunks = Number(subtitleMeta?.totalChunks || 0);
+  const nextChunkIndex =
+    Number(subtitleMeta?.nextChunkIndex || 0) ||
+    Math.min(totalChunks || 1, Number(subtitleMeta?.completedChunks || 0) + 1);
+  const latestSubtitleLog = subtitleLogs[subtitleLogs.length - 1]?.message || workerDetail;
   const isLogsVisible =
     showLogsOverride !== null
       ? showLogsOverride
-      : isAiRunning || subtitleStatus === 'failed';
+      : isAiRunning || ['failed', 'paused_quota', 'cancelled'].includes(subtitleStatus);
   const safeBaseName = (videoTitle || 'subtitles').replace(/[^a-zA-Z0-9ก-๙_-]/g, '_').slice(0, 50);
 
   useEffect(() => {
@@ -507,11 +516,12 @@ export default function StudioSubtitlesTab({
     }
   }, [subtitleLogs.length, isLogsVisible]);
 
-  const handleStartRegenerate = async () => {
+  const handleDispatchSubtitleRun = async (resumeMode = 'resume') => {
     if (!onRegenerateSubtitles || isAiRunning) return;
     setShowLogsOverride(true);
     await onRegenerateSubtitles({
       sourceLanguage: sourceLanguage || '',
+      resumeMode,
     });
   };
 
@@ -569,7 +579,7 @@ export default function StudioSubtitlesTab({
               <button
                 type="button"
                 disabled={isAiRunning}
-                onClick={handleStartRegenerate}
+                onClick={() => handleDispatchSubtitleRun('resume')}
                 className="px-3 py-1.5 rounded-xl border bg-[#FF7A00]/10 hover:bg-[#FF7A00]/18 border-[#FF7A00]/30 text-[#FF7A00] text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {isAiRunning ? (
@@ -577,7 +587,15 @@ export default function StudioSubtitlesTab({
                 ) : (
                   <Sparkles className="w-3.5 h-3.5" />
                 )}
-                <span>{isAiRunning ? 'กำลังทำซับใหม่...' : 'ทำซับใหม่ด้วย AI'}</span>
+                <span>
+                  {isAiRunning
+                    ? 'กำลังทำซับ...'
+                    : hasSavedCheckpoint && totalChunks > 0 && Number(subtitleMeta?.completedChunks || 0) < totalChunks
+                      ? `ทำซับต่อ (ช่วง ${nextChunkIndex}/${totalChunks})`
+                      : hasSavedCheckpoint
+                        ? 'ทำซับต่อจาก Checkpoint'
+                        : 'ทำซับใหม่ด้วย AI'}
+                </span>
               </button>
             )}
             {subtitleLogs.length > 0 && (
@@ -610,13 +628,17 @@ export default function StudioSubtitlesTab({
           </div>
         </div>
 
-        {/* Active AI Subtitle Job Card */}
-        {isAiRunning && (
-          <SubtitleGenerationCard
-            cancelUrl={videoId ? `/api/videos/${videoId}/cancel-subtitles` : undefined}
-            workerDetail={workerDetail}
-          />
-        )}
+        {/* AI Subtitle Status, Quota Pause & Recovery Card */}
+        <SubtitleGenerationCard
+          subtitleStatus={subtitleStatus}
+          audioStatus={audioStatus}
+          subtitleMeta={subtitleMeta}
+          cancelUrl={videoId ? `/api/videos/${videoId}/cancel-subtitles` : undefined}
+          workerDetail={latestSubtitleLog}
+          isDispatching={isDispatchingSubtitles}
+          onResume={onRegenerateSubtitles ? () => handleDispatchSubtitleRun('resume') : null}
+          onRestartFresh={onRegenerateSubtitles ? () => handleDispatchSubtitleRun('fresh') : null}
+        />
 
         {/* Live Subtitle Worker Log Console */}
         {isLogsVisible && (isAiRunning || subtitleLogs.length > 0) && (
@@ -631,9 +653,19 @@ export default function StudioSubtitlesTab({
                     กำลังทำงาน
                   </span>
                 )}
+                {!isAiRunning && subtitleStatus === 'paused_quota' && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px]">
+                    พักรอโควตา
+                  </span>
+                )}
                 {!isAiRunning && subtitleStatus === 'failed' && (
                   <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-400 text-[10px]">
                     ล้มเหลว
+                  </span>
+                )}
+                {!isAiRunning && subtitleStatus === 'cancelled' && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-zinc-500/25 text-zinc-300 text-[10px]">
+                    ถูกยกเลิก
                   </span>
                 )}
               </div>

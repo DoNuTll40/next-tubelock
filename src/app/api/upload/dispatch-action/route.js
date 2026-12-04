@@ -5,6 +5,7 @@ import { getDb } from '@/lib/db';
 import { appendWorkerLog } from '@/lib/workerLogs';
 import { dispatchSpriteRating, resolveRatingModel } from '@/lib/ratingWorkflow';
 import { markSubtitleDispatchFailed, normalizeSubtitlePrompt, triggerGitHubWorkflow } from '@/lib/subtitleWorkflow';
+import { normalizeResumeMode } from '@/lib/subtitleCheckpoint.mjs';
 import { getRawUploadMismatch } from '@/lib/uploadVerification';
 import { CONTENT_RATINGS } from '@/lib/videoEditorUtils';
 import { normalizeVideoLanguageCode, getVideoLanguage } from '@/lib/videoLanguages';
@@ -25,6 +26,7 @@ export async function POST(request) {
       autoApply = true,
       sourceLanguage = '',
       customPrompt = '',
+      resumeMode = 'resume',
     } = body;
     const parsedVersionId = versionId != null ? parseInt(versionId, 10) : null;
 
@@ -94,10 +96,12 @@ export async function POST(request) {
         );
       }
 
+      const normalizedResumeMode = normalizeResumeMode(resumeMode);
+      const nextAudioStatus = video.audio_status === 'ready' ? 'ready' : 'extracting';
       const subtitleJobId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-ai`;
       await sql`
         UPDATE videos
-        SET audio_status = 'extracting',
+        SET audio_status = CASE WHEN audio_status = 'ready' THEN 'ready' ELSE 'extracting' END,
             subtitle_status = 'extracting',
             subtitle_job_id = ${subtitleJobId},
             source_language = CASE WHEN ${resolvedLang} <> '' THEN ${resolvedLang} ELSE source_language END,
@@ -112,11 +116,15 @@ export async function POST(request) {
           raw_file_name: String(effectiveRawName),
           source_language: String(resolvedLang),
           custom_prompt: normalizeSubtitlePrompt(customPrompt),
+          resume_mode: normalizedResumeMode,
         });
         await appendWorkerLog(sql, videoId, {
           source: 'sub',
           label: 'เสียง & ซับไตเติล AI',
-          message: `🚀 ส่งคำสั่งทำซับใหม่ (ภาษา: ${langMeta ? langMeta.label : 'ตรวจอัตโนมัติ'}) เข้าคิว GitHub Actions — รอ Runner รับงาน...`,
+          message:
+            normalizedResumeMode === 'fresh'
+              ? `🚀 ส่งคำสั่งทำซับใหม่ตั้งแต่ต้น (ล้าง Checkpoint • ภาษา: ${langMeta ? langMeta.label : 'ตรวจอัตโนมัติ'}) เข้าคิว GitHub Actions — รอ Runner รับงาน...`
+              : `🚀 ส่งคำสั่งสร้าง/ทำซับต่อ (รองรับ Checkpoint อัตโนมัติ • ภาษา: ${langMeta ? langMeta.label : 'ตรวจอัตโนมัติ'}) เข้าคิว GitHub Actions — รอ Runner รับงาน...`,
         });
       } catch (wfErr) {
         await markSubtitleDispatchFailed(sql, videoId, subtitleJobId, video.audio_status)
@@ -135,9 +143,13 @@ export async function POST(request) {
         videoId,
         workflowType,
         subtitleJobId,
-        audioStatus: 'extracting',
+        resumeMode: normalizedResumeMode,
+        audioStatus: nextAudioStatus,
         subtitleStatus: 'extracting',
-        message: 'ส่งคำสั่งถอดเสียงและสร้างซับไตเติลใหม่ไปยัง GitHub Actions เรียบร้อยแล้ว',
+        message:
+          normalizedResumeMode === 'fresh'
+            ? 'ส่งคำสั่งเริ่มสร้างซับไตเติลใหม่ตั้งแต่ต้นไปยัง GitHub Actions เรียบร้อยแล้ว'
+            : 'ส่งคำสั่งสร้าง/สานต่อซับไตเติลไปยัง GitHub Actions เรียบร้อยแล้ว',
       });
     }
 

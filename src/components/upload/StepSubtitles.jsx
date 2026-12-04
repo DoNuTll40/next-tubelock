@@ -7,6 +7,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import VideoLanguagePicker from '@/components/upload/VideoLanguagePicker';
+import SubtitleGenerationCard from '@/components/SubtitleGenerationCard';
 import { AnimatedTabs, AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import { getVideoLanguage } from '@/lib/videoLanguages';
 
@@ -17,6 +18,7 @@ const SUBTITLE_MODES = [
 ];
 
 export default function StepSubtitles({
+  videoId = null,
   sourceLanguage = '',
   setSourceLanguage,
   subtitleMode,
@@ -27,6 +29,12 @@ export default function StepSubtitles({
   setCustomPrompt,
   generatedSubtitleSrt,
   subtitleTracks = [],
+  subtitleStatus = 'waiting',
+  audioStatus = 'waiting',
+  subtitleMeta = null,
+  workerDetail = '',
+  isDispatchingSubtitles = false,
+  onDispatchSubtitles = null,
   onAddLog,
 }) {
   const [previewTrackId, setPreviewTrackId] = useState('th');
@@ -170,6 +178,18 @@ export default function StepSubtitles({
           </label>
         )}
       </AnimatedTabPanel>
+
+      {/* Live Subtitle Job Progress, Quota Pause & Direct Recovery Controls */}
+      <SubtitleGenerationCard
+        subtitleStatus={subtitleStatus}
+        audioStatus={audioStatus}
+        subtitleMeta={subtitleMeta}
+        workerDetail={workerDetail}
+        cancelUrl={videoId ? `/api/videos/${videoId}/cancel-subtitles` : undefined}
+        isDispatching={isDispatchingSubtitles}
+        onResume={onDispatchSubtitles ? () => onDispatchSubtitles({ resumeMode: 'resume' }) : null}
+        onRestartFresh={onDispatchSubtitles ? () => onDispatchSubtitles({ resumeMode: 'fresh' }) : null}
+      />
 
       {(generatedSubtitleSrt || subtitleTracks.length > 0) && (
         <div className="p-4 rounded-xl bg-[#F4F0E8] dark:bg-[#222222] border border-emerald-500/30 space-y-2.5">
