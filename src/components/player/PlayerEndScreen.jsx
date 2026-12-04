@@ -134,7 +134,7 @@ function EndScreenCard({ video: v, isThirdOnMobile, onPreWarm, isFullscreen = fa
     <div
       onMouseEnter={() => onPreWarm(v.id)}
       className={`relative group flex flex-col cursor-pointer ${isFullscreen ? 'p-2 sm:p-2.5 -m-2 sm:-m-2.5' : 'p-1.5 sm:p-1.5 -m-2 sm:-m-2.5'
-        } rounded-2xl yt-card-hover transition-all duration-200 ${isThirdOnMobile ? 'hidden md:flex' : 'flex'
+        } rounded-2xl yt-card-hover ${isThirdOnMobile ? 'hidden md:flex' : 'flex'
         }`}
       style={cardHoverStyle}
     >
@@ -350,7 +350,10 @@ function MobileEndScreenPrompt({ video: v, isFullscreen = false, onPreWarm, onSe
       </div>
 
       {/* Single Featured Video Row */}
-      <div className={`flex items-center w-full max-w-3xl mx-auto my-auto min-h-0 ${isFullscreen ? 'gap-5 sm:gap-7' : 'gap-3.5'}`}>
+      <div
+        className={`yt-card-hover mx-auto my-auto flex min-h-0 w-full max-w-3xl items-center rounded-xl p-1 ${isFullscreen ? 'gap-5 sm:gap-7' : 'gap-3.5'}`}
+        style={{ '--hover-tint-light': 'rgb(255 255 255 / 0.1)', '--hover-tint-dark': 'rgb(255 255 255 / 0.1)' }}
+      >
         <div
           className={`relative aspect-video rounded-xl overflow-hidden bg-zinc-900 border border-white/15 shrink-0 shadow-2xl ${
             isFullscreen ? 'w-[45%] max-w-[330px]' : 'w-[44%] max-w-[172px]'

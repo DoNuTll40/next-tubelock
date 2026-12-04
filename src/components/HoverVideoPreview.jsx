@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import styles from './HoverVideoPreview.module.css';
+import VideoCardProgress from './VideoCardProgress';
 import {
   computePreviewReelPlan,
   getPreviewSegmentState,
@@ -12,6 +13,36 @@ import {
   fetchVideoPreviewClient,
   invalidatePreviewPayload,
 } from '@/lib/hoverPreviewPreference';
+
+function PreviewLoadingBadge({ compact }) {
+  return (
+    <span className={`${styles.loader} ${compact ? styles.compact : ''}`}>
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false" className={styles.icon}>
+        <path d="M7.5 5V4a2 2 0 0 1 2-2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2" stroke="currentColor" strokeWidth="1.25" opacity="0.38" />
+        <rect x="3" y="6" width="16" height="14" rx="3" stroke="currentColor" strokeWidth="1.35" opacity="0.55" />
+        <rect
+          x="3"
+          y="6"
+          width="16"
+          height="14"
+          rx="3"
+          pathLength="100"
+          stroke="#FFAE67"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeDasharray="25 75"
+          className={styles.sweep}
+        />
+        <path d="M9.2 9.4v5l4.1-2.5z" fill="#FFE1C3" />
+        <g stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className={styles.segments}>
+          <path d="M6.1 16.9h2.1" />
+          <path d="M10 16.9h2.1" />
+          <path d="M13.9 16.9H16" />
+        </g>
+      </svg>
+    </span>
+  );
+}
 
 /**
  * Fast, zero-stutter Hover / Mobile Auto-Preview Video layer.
@@ -29,35 +60,14 @@ function HoverVideoPreviewPlayer({
   revealedManually,
   fit = 'cover',
   compactBar = false,
-  onReadyChange,
+  onProgressChange,
 }) {
   const videoRef = useRef(null);
-  const playbackModeRef = useRef(null); // 'mp4' | 'hls' | 'direct_mp4' | null
-  const segmentDurationsRef = useRef([]);
-  const onReadyChangeRef = useRef(onReadyChange);
-  useEffect(() => {
-    onReadyChangeRef.current = onReadyChange;
-  }, [onReadyChange]);
-
   const [isReady, setIsReady] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const duration = Number(video?.duration || 0);
   const mp4Plan = useMemo(() => computePreviewReelPlan(duration), [duration]);
-
-  const [barState, setBarState] = useState(() => ({
-    segmentIndex: 0,
-    segmentCount: Math.max(1, Math.min(8, mp4Plan?.clipCount || 6)),
-    segmentProgress: 0,
-  }));
-
-  useEffect(() => {
-    onReadyChangeRef.current?.(isReady);
-  }, [isReady]);
-
-  useEffect(() => () => {
-    onReadyChangeRef.current?.(false);
-  }, []);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -68,6 +78,9 @@ function HoverVideoPreviewPlayer({
     let hlsInstance = null;
     let highlightBlobUrl = null;
     let rafId = null;
+    let playbackMode = null;
+    let segmentDurations = [];
+    let lastProgress = null;
 
     const stopProgressLoop = () => {
       if (rafId != null) {
@@ -76,9 +89,18 @@ function HoverVideoPreviewPlayer({
       }
     };
 
-    const cleanupPlayback = () => {
-      cancelled = true;
+    const resetProgress = () => {
+      if (!lastProgress) return;
+      lastProgress = null;
+      onProgressChange(null);
+    };
+
+    const releaseMedia = () => {
       stopProgressLoop();
+      resetProgress();
+      el.onplaying = null;
+      el.onwaiting = null;
+      el.onerror = null;
       if (hlsInstance) {
         try { hlsInstance.destroy(); } catch {}
         hlsInstance = null;
@@ -94,6 +116,11 @@ function HoverVideoPreviewPlayer({
       } catch {}
     };
 
+    const cleanupPlayback = () => {
+      cancelled = true;
+      releaseMedia();
+    };
+
     const onVisibilityChange = () => {
       if (document.hidden) cleanupPlayback();
     };
@@ -103,44 +130,24 @@ function HoverVideoPreviewPlayer({
       stopProgressLoop();
       const tick = () => {
         if (cancelled) return;
-        const mode = playbackModeRef.current;
-        const t = el.currentTime || 0;
-        const dur = el.duration || 0;
+        const time = el.currentTime || 0;
+        const progress = playbackMode === 'hls'
+          ? getSegmentProgressFromDurations(time, segmentDurations)
+          : getPreviewSegmentState(time, el.duration, playbackMode === 'mp4' ? mp4Plan : null);
 
-        if (mode === 'hls' && segmentDurationsRef.current.length > 0) {
-          const next = getSegmentProgressFromDurations(t, segmentDurationsRef.current);
-          setBarState((prev) =>
-            prev.segmentIndex === next.segmentIndex &&
-            prev.segmentCount === next.segmentCount &&
-            Math.abs(prev.segmentProgress - next.segmentProgress) < 0.008
-              ? prev
-              : next
-          );
-        } else if (mode === 'mp4') {
-          const next = getPreviewSegmentState(t, dur, mp4Plan);
-          setBarState((prev) =>
-            prev.segmentIndex === next.segmentIndex &&
-            prev.segmentCount === next.segmentCount &&
-            Math.abs(prev.segmentProgress - next.segmentProgress) < 0.008
-              ? prev
-              : {
-                  segmentIndex: next.segmentIndex,
-                  segmentCount: next.segmentCount,
-                  segmentProgress: next.segmentProgress,
-                }
-          );
-        } else if (mode === 'direct_mp4' && dur > 0) {
-          const pct = Math.min(1, Math.max(0, t / dur));
-          setBarState((prev) =>
-            prev.segmentCount === 1 && Math.abs(prev.segmentProgress - pct) < 0.008
-              ? prev
-              : { segmentIndex: 0, segmentCount: 1, segmentProgress: pct }
-          );
+        if (
+          !lastProgress ||
+          progress.segmentIndex !== lastProgress.segmentIndex ||
+          progress.segmentCount !== lastProgress.segmentCount ||
+          Math.abs(progress.segmentProgress - lastProgress.segmentProgress) >= 0.008
+        ) {
+          lastProgress = progress;
+          onProgressChange(progress);
         }
 
         rafId = requestAnimationFrame(tick);
       };
-      rafId = requestAnimationFrame(tick);
+      tick();
     };
 
     const markPlaying = () => {
@@ -156,19 +163,32 @@ function HoverVideoPreviewPlayer({
 
     const markFailed = () => {
       if (!cancelled) {
+        stopProgressLoop();
+        resetProgress();
         setIsBuffering(false);
         setLoadFailed(true);
       }
     };
 
+    const refreshPlayback = async (allowRetry) => {
+      if (cancelled) return;
+      releaseMedia();
+      setIsReady(false);
+      setIsBuffering(false);
+      if (!allowRetry) {
+        markFailed();
+        return;
+      }
+
+      invalidatePreviewPayload(videoId);
+      const unmasked = Boolean(isMature && !allow18Plus && revealedManually);
+      const fresh = await fetchVideoPreviewClient(videoId, { unmasked, forceFresh: true });
+      if (!cancelled) await playPayload(fresh, { allowRetry: false });
+    };
+
     const startMp4Playback = (mp4Url, { isDirectFull = false, allowRetry = true } = {}) => {
       if (cancelled) return;
-      playbackModeRef.current = isDirectFull ? 'direct_mp4' : 'mp4';
-      setBarState({
-        segmentIndex: 0,
-        segmentCount: isDirectFull ? 1 : Math.max(1, mp4Plan?.clipCount || 1),
-        segmentProgress: 0,
-      });
+      playbackMode = isDirectFull ? 'direct_mp4' : 'mp4';
 
       el.loop = true;
       el.muted = true;
@@ -183,22 +203,13 @@ function HoverVideoPreviewPlayer({
         el.play().catch(() => {});
       };
 
-      const handleError = async () => {
+      const handleError = () => {
         if (cancelled) return;
         el.removeEventListener('playing', markPlaying);
         el.removeEventListener('waiting', markWaiting);
         el.removeEventListener('loadedmetadata', handleLoadedMeta);
         el.removeEventListener('error', handleError);
-        if (allowRetry) {
-          invalidatePreviewPayload(videoId);
-          const unmasked = Boolean(isMature && !allow18Plus && revealedManually);
-          const fresh = await fetchVideoPreviewClient(videoId, { unmasked, forceFresh: true });
-          if (!cancelled && fresh?.available) {
-            await playPayload(fresh, { allowRetry: false });
-            return;
-          }
-        }
-        markFailed();
+        void refreshPlayback(allowRetry);
       };
 
       el.addEventListener('playing', markPlaying);
@@ -208,21 +219,15 @@ function HoverVideoPreviewPlayer({
       el.play().catch(() => {});
     };
 
-    const startHlsPlayback = async (payload, hlsModulePromise) => {
+    const startHlsPlayback = async (payload, hlsModulePromise, allowRetry) => {
       if (cancelled || !payload?.playlistText) {
         markFailed();
         return;
       }
-      playbackModeRef.current = 'hls';
-      const durations = Array.isArray(payload.segmentDurations) && payload.segmentDurations.length > 0
+      playbackMode = 'hls';
+      segmentDurations = Array.isArray(payload.segmentDurations) && payload.segmentDurations.length > 0
         ? payload.segmentDurations
         : Array.from({ length: Math.max(1, payload.segmentCount || 6) }, () => 4);
-      segmentDurationsRef.current = durations;
-      setBarState({
-        segmentIndex: 0,
-        segmentCount: durations.length,
-        segmentProgress: 0,
-      });
 
       highlightBlobUrl = URL.createObjectURL(
         new Blob([payload.playlistText], { type: 'application/vnd.apple.mpegurl' })
@@ -236,6 +241,13 @@ function HoverVideoPreviewPlayer({
 
       const Hls = await hlsModulePromise;
       if (cancelled) return;
+
+      let failed = false;
+      const handleError = () => {
+        if (cancelled || failed) return;
+        failed = true;
+        void refreshPlayback(allowRetry);
+      };
 
       if (Hls && Hls.isSupported()) {
         let recoveredMediaError = false;
@@ -264,12 +276,11 @@ function HoverVideoPreviewPlayer({
               return;
             } catch {}
           }
-          markFailed();
-          cleanupPlayback();
+          handleError();
         });
       } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
         el.src = highlightBlobUrl;
-        el.onerror = markFailed;
+        el.onerror = handleError;
         el.play().catch(() => {});
       } else {
         markFailed();
@@ -286,7 +297,7 @@ function HoverVideoPreviewPlayer({
       } else if (payload.mode === 'direct_mp4' && payload.url) {
         startMp4Playback(payload.url, { isDirectFull: true, allowRetry });
       } else if (payload.mode === 'hls' && payload.playlistText) {
-        await startHlsPlayback(payload, hlsModulePromise || preloadHlsModule());
+        await startHlsPlayback(payload, hlsModulePromise || preloadHlsModule().catch(() => null), allowRetry);
       } else {
         markFailed();
       }
@@ -311,29 +322,16 @@ function HoverVideoPreviewPlayer({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       cleanupPlayback();
     };
-  }, [video?.id, isMature, allow18Plus, revealedManually, mp4Plan]);
+  }, [video?.id, isMature, allow18Plus, revealedManually, mp4Plan, onProgressChange]);
 
-  const showSpinner = !loadFailed && (!isReady || isBuffering);
-  const barInsetClass = compactBar ? 'left-2 right-2 bottom-1 gap-1' : 'left-3 right-3 bottom-1.5 gap-1';
-  const trackHeightClass = compactBar ? 'h-[3.5px]' : 'h-1';
+  const showLoadingBadge = !loadFailed && (!isReady || isBuffering);
 
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none select-none absolute inset-0 z-[15] overflow-hidden"
     >
-      {/* Top-right loading / buffering spinner so user clearly knows the preview player is loading */}
-      {showSpinner && (
-        <div
-          className={`absolute z-30 flex items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 shadow-sm transition-opacity duration-150 ${
-            compactBar ? 'top-1.5 right-1.5 w-6 h-6' : 'top-2.5 right-2.5 w-7 h-7'
-          }`}
-        >
-          <Loader2
-            className={`text-white animate-spin ${compactBar ? 'w-3.5 h-3.5' : 'w-4 h-4'}`}
-          />
-        </div>
-      )}
+      {showLoadingBadge && <PreviewLoadingBadge compact={compactBar} />}
 
       {/* Moving preview video layer (stays invisible until first frame plays -> zero black flash) */}
       <div
@@ -356,37 +354,18 @@ function HoverVideoPreviewPlayer({
         <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/60 via-black/20 to-transparent" />
       </div>
 
-      {/* Rounded-full pill segmented progress bar (NO top-right timer pill; full clip duration remains) */}
-      {isReady && (
-        <div
-          className={`absolute ${barInsetClass} z-20 flex items-center`}
-        >
-          {Array.from({ length: barState.segmentCount }).map((_, idx) => {
-            const fillPct =
-              idx < barState.segmentIndex
-                ? 100
-                : idx === barState.segmentIndex
-                  ? Math.round(barState.segmentProgress * 100)
-                  : 0;
-            return (
-              <div
-                key={idx}
-                className={`flex-1 ${trackHeightClass} rounded-full bg-white/30 overflow-hidden backdrop-blur-[1px]`}
-              >
-                <div
-                  className="h-full rounded-full bg-[#FF7A00] will-change-[width]"
-                  style={{ width: `${fillPct}%` }}
-                />
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }
 
-export default function HoverVideoPreview({ active, ...props }) {
-  if (!active) return null;
-  return <HoverVideoPreviewPlayer {...props} />;
+export default function HoverVideoPreview({ active, savedProgress, compactBar, ...props }) {
+  const progressRef = useRef(null);
+  const onProgressChange = useCallback((progress) => progressRef.current?.update(progress), []);
+
+  return (
+    <>
+      {active && <HoverVideoPreviewPlayer {...props} compactBar={compactBar} onProgressChange={onProgressChange} />}
+      <VideoCardProgress ref={progressRef} savedProgress={savedProgress} compact={compactBar} />
+    </>
+  );
 }

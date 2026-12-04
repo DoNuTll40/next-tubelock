@@ -404,7 +404,7 @@ function StudioVideoRow({
 
   return (
     <div
-      className={`group relative rounded-2xl bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 hover:border-[#D8D1C7] dark:hover:border-white/25 p-3 sm:px-4 sm:py-3 shadow-xs transition flex flex-col sm:flex-row sm:items-center gap-3.5 ${
+      className={`group relative rounded-2xl bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 hover:border-[#D8D1C7] dark:hover:border-white/25 p-3 sm:px-4 sm:py-3 shadow-xs yt-card-hover flex flex-col sm:flex-row sm:items-center gap-3.5 ${
         isMenuOpen ? 'z-30' : ''
       }`}
     >

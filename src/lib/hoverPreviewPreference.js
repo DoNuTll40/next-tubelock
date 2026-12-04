@@ -198,6 +198,113 @@ export function useFeedPreviewMode() {
   );
 }
 
+const DESKTOP_SETTLE_MS = 140;
+const desktopTargets = new Map();
+let desktopPointer = null;
+let desktopCandidate = null;
+let desktopFrame = null;
+let desktopTimer = null;
+
+function desktopOwnerAtPointer() {
+  if (!desktopPointer || document.hidden || !document.hasFocus()) return null;
+  const hit = document.elementFromPoint(desktopPointer.x, desktopPointer.y);
+  const card = hit?.closest('[data-hover-preview-card]');
+  const ownerId = desktopTargets.get(card);
+  if (!ownerId || card.getAttribute('data-hover-preview-card') !== 'enabled') return null;
+
+  const control = hit.closest('a, button, input, select, textarea, [role="button"], [role="menu"]');
+  return !control || control.hasAttribute('data-video-card-link') ? ownerId : null;
+}
+
+function stopDesktopPreview() {
+  if (desktopFrame !== null) cancelAnimationFrame(desktopFrame);
+  if (desktopTimer !== null) clearTimeout(desktopTimer);
+  desktopFrame = null;
+  desktopTimer = null;
+  desktopCandidate = null;
+  if (activePreviewSource === 'desktop') clearAllActivePreviews();
+}
+
+function checkDesktopPreview() {
+  desktopFrame = null;
+  const next = desktopOwnerAtPointer();
+  if (next === desktopCandidate) return;
+
+  stopDesktopPreview();
+  desktopCandidate = next;
+  if (!next) return;
+  if (activePreviewSource === 'mobile') clearAllActivePreviews();
+  desktopTimer = setTimeout(() => {
+    desktopTimer = null;
+    if (desktopOwnerAtPointer() === next) claimActivePreview(next, 'desktop');
+    else desktopCandidate = null;
+  }, DESKTOP_SETTLE_MS);
+}
+
+export function scheduleDesktopPreview() {
+  if (desktopPointer && desktopFrame === null) desktopFrame = requestAnimationFrame(checkDesktopPreview);
+}
+
+function handleDesktopPointer(event) {
+  if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
+  if (event.buttons) return;
+  desktopPointer = { x: event.clientX, y: event.clientY };
+  scheduleDesktopPreview();
+}
+
+function handlePreviewPointerDown(event) {
+  if (event.pointerType === 'touch') desktopPointer = null;
+  stopDesktopPreview();
+}
+
+function handleDesktopPointerOut(event) {
+  if (event.relatedTarget || (event.pointerType !== 'mouse' && event.pointerType !== 'pen')) return;
+  desktopPointer = null;
+  stopDesktopPreview();
+}
+
+function handleDesktopVisibility() {
+  if (document.hidden) stopDesktopPreview();
+  else scheduleDesktopPreview();
+}
+
+export function registerDesktopPreviewTarget(ownerId, element) {
+  if (!element) return () => {};
+  desktopTargets.set(element, ownerId);
+  if (desktopTargets.size === 1) {
+    window.addEventListener('pointermove', handleDesktopPointer, { passive: true });
+    window.addEventListener('pointerover', handleDesktopPointer, { passive: true });
+    window.addEventListener('pointerout', handleDesktopPointerOut, { passive: true });
+    window.addEventListener('pointerdown', handlePreviewPointerDown, { capture: true, passive: true });
+    window.addEventListener('scroll', scheduleDesktopPreview, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleDesktopPreview);
+    window.addEventListener('focus', scheduleDesktopPreview);
+    window.addEventListener('blur', stopDesktopPreview);
+    document.addEventListener('visibilitychange', handleDesktopVisibility);
+  }
+  scheduleDesktopPreview();
+
+  return () => {
+    desktopTargets.delete(element);
+    if (desktopCandidate === ownerId) stopDesktopPreview();
+    if (desktopTargets.size > 0) {
+      scheduleDesktopPreview();
+      return;
+    }
+    desktopPointer = null;
+    stopDesktopPreview();
+    window.removeEventListener('pointermove', handleDesktopPointer);
+    window.removeEventListener('pointerover', handleDesktopPointer);
+    window.removeEventListener('pointerout', handleDesktopPointerOut);
+    window.removeEventListener('pointerdown', handlePreviewPointerDown, true);
+    window.removeEventListener('scroll', scheduleDesktopPreview, true);
+    window.removeEventListener('resize', scheduleDesktopPreview);
+    window.removeEventListener('focus', scheduleDesktopPreview);
+    window.removeEventListener('blur', stopDesktopPreview);
+    document.removeEventListener('visibilitychange', handleDesktopVisibility);
+  };
+}
+
 // ==========================================
 // Shared Mobile Scroll-Stop Viewport Coordinator (YouTube Mobile Style)
 // Single IntersectionObserver + passive scroll listener shared across all cards.
@@ -262,7 +369,7 @@ export function useIsMobilePreviewSuppressed() {
 
 function pickBestMobileCard() {
   if (typeof window === 'undefined' || document.hidden) return;
-  if (readFeedPreviewModeSnapshot() !== 'mobile' || isMobilePreviewSuppressed()) {
+  if (desktopPointer || readFeedPreviewModeSnapshot() !== 'mobile' || isMobilePreviewSuppressed()) {
     if (activePreviewSource === 'mobile') clearAllActivePreviews();
     return;
   }

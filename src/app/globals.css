@@ -252,18 +252,53 @@ html[data-theme-reveal]::view-transition-old(root) {
   }
 }
 
-/* YouTube-style Dynamic Card Hover */
 .yt-card-hover {
-  background-color: transparent;
-  transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1);
+  --card-hover-tint: var(--hover-tint-light, rgba(92, 63, 34, 0.08));
+  --card-hover-inset: 9px;
+  --card-hover-opacity: 0;
+  --card-hover-duration: 135ms;
+  position: relative;
+  isolation: isolate;
+  transition: border-color 220ms ease-out;
 }
 
-.yt-card-hover:hover {
-  background-color: var(--hover-tint-light, rgba(0, 0, 0, 0.05));
+.dark .yt-card-hover {
+  --card-hover-tint: var(--hover-tint-dark, rgba(255, 226, 196, 0.09));
 }
 
-.dark .yt-card-hover:hover {
-  background-color: var(--hover-tint-dark, rgba(255, 255, 255, 0.08));
+/* Let the tinted surface expand without moving the thumbnail or changing the hit area. */
+.yt-card-hover::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: var(--card-hover-inset);
+  border-radius: var(--card-hover-radius, inherit);
+  background-color: var(--card-hover-tint);
+  opacity: var(--card-hover-opacity);
+  pointer-events: none;
+  transition: inset var(--card-hover-duration) cubic-bezier(0.22, 0.65, 0.36, 1),
+    opacity var(--card-hover-duration) ease-out, background-color 220ms ease-out;
+}
+
+.yt-card-hover:has(:focus-visible) {
+  --card-hover-inset: calc(-1 * var(--card-hover-outset, 3px));
+  --card-hover-opacity: 1;
+  --card-hover-duration: 215ms;
+}
+
+@media (any-hover: hover) {
+  .yt-card-hover:hover {
+    --card-hover-inset: calc(-1 * var(--card-hover-outset, 3px));
+    --card-hover-opacity: 1;
+    --card-hover-duration: 215ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yt-card-hover,
+  .yt-card-hover::before {
+    transition: none;
+  }
 }
 
 /* Watch Playlist Panel: Cover-extracted dynamic theming (matches VideoCard colorExtractor) */

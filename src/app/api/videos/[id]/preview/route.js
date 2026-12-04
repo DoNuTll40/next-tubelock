@@ -228,8 +228,9 @@ async function resolvePreviewPayloadUncached(video, duration) {
     }
   }
 
-  // Tier 3D: Direct MP4 without HLS folder
-  if (effectiveSourceType === 'mp4' && effectiveItemId && !effectiveFolderId) {
+  // OneDrive records use 'file' for standalone media, with 'mp4' on legacy rows.
+  const isDirectFile = effectiveSourceType === 'file' || effectiveSourceType === 'mp4';
+  if (isDirectFile && effectiveItemId && !effectiveFolderId) {
     const token = await getGraphToken();
     const driveId = encodeURIComponent(await getUserDriveId(token));
     const res = await fetch(

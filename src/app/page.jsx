@@ -9,7 +9,7 @@ import CategoryChips from '@/components/CategoryChips';
 import MatureFeedFlameIcon from '@/components/icons/MatureFeedFlameIcon';
 import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import FeedSkeleton from '@/components/FeedSkeleton';
-import { Eye, EyeOff, Film, Loader2, LockKeyhole } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Film, Loader2, LockKeyhole } from 'lucide-react';
 import { formatResolutionBadge, isMatureVideo } from '@/lib/videoUtils';
 import { getActiveVideoUpload } from '@/lib/videoUploadProgress';
 import {
@@ -405,18 +405,25 @@ export default function FeedPage() {
           /* SKELETON LOADING GRID with GSAP Shimmer Wave */
           <FeedSkeleton count={8} />
         ) : filteredVideos.length === 0 ? (
-          <div className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl p-12 text-center flex flex-col items-center gap-3 text-[#6C757D] dark:text-[#AAAAAA] select-none my-8 max-w-lg mx-auto">
-            <Film className="w-10 h-10 text-[#C4BEB4] dark:text-[#666666] stroke-[1.5]" />
-            <p className="text-sm">ไม่พบวิดีโอในหมวดหมู่นี้</p>
-            {activeCategory !== 'all' && (
-              <button
-                type="button"
-                onClick={() => setActiveCategory('all')}
-                className="mt-1 px-4 py-2 rounded-xl bg-[#F5F2EB] dark:bg-white/10 text-[#212529] dark:text-[#F1F1F1] text-xs font-semibold hover:bg-[#EFECE6] dark:hover:bg-white/15 cursor-pointer"
-              >
-                ดูทั้งหมด
-              </button>
-            )}
+          <div className={`flex items-start gap-3 px-4 pt-8 pb-12 sm:gap-4 sm:px-2 sm:pt-10 ${isMobile ? 'mx-auto max-w-xl' : ''}`}>
+            <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#FF7A00]/10 text-[#A84400] dark:bg-[#FF963D]/12 dark:text-[#FFB067]">
+              <Film aria-hidden="true" className="size-5 stroke-[1.65]" />
+            </span>
+            <div className="min-w-0 pt-2">
+              <h2 className="text-base leading-snug font-semibold text-[#212529] sm:text-lg dark:text-[#F1F1F1]">
+                {activeCategory === 'all' ? 'ยังไม่มีวิดีโอในฟีด' : 'ยังไม่มีวิดีโอในหมวดนี้'}
+              </h2>
+              {activeCategory !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveCategory('all')}
+                  className="mt-0.5 -ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-full px-2.5 text-sm font-medium text-[#A84400] transition-colors hover:bg-[#FF7A00]/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF7A00] dark:text-[#FFB067] cursor-pointer"
+                >
+                  <ArrowLeft aria-hidden="true" className="size-3.5" />
+                  ดูวิดีโอทั้งหมด
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           /* YOUTUBE PC & MOBILE RESPONSIVE VIDEO GRID */

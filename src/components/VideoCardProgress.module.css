@@ -1,0 +1,38 @@
+.track {
+  --progress-split: 0;
+  --preview-inset: 12px;
+  --preview-lift: 6px;
+  --preview-height-reduction: 0px;
+  --visible-progress: calc(var(--saved-progress) * (1 - var(--progress-split)) + var(--reel-progress) * var(--progress-split));
+  position: absolute;
+  z-index: 30;
+  inset-inline: calc(var(--preview-inset) * var(--progress-split));
+  bottom: calc(var(--preview-lift) * var(--progress-split));
+  display: flex;
+  gap: calc(4px * var(--progress-split));
+  height: calc(4px - var(--preview-height-reduction) * var(--progress-split));
+  opacity: calc(var(--saved-opacity) * (1 - var(--progress-split)) + var(--progress-split));
+  pointer-events: none;
+}
+
+.compact {
+  --preview-inset: 8px;
+  --preview-lift: 4px;
+  --preview-height-reduction: 0.5px;
+}
+
+.segment {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: calc(2px * var(--progress-split));
+  background: color-mix(in srgb, #0006, #ffffff4d calc(100% * var(--progress-split)));
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  width: clamp(0%, calc((var(--visible-progress) * var(--segment-count) - var(--segment-index)) * 100%), 100%);
+  border-radius: inherit;
+  background: #ff7a00;
+}

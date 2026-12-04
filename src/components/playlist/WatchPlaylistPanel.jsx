@@ -199,7 +199,7 @@ function PlaylistRow({ video, index, active, rowRef, onSelect, onColorExtracted 
         style={rowHoverStyle}
         className={`flex w-full cursor-pointer items-center gap-2.5 border-l-2 px-2.5 py-2 text-left ${active
             ? 'yt-playlist-active-row'
-            : 'border-transparent yt-card-hover'
+            : 'border-transparent yt-card-hover [--card-hover-outset:0px] [--card-hover-radius:8px]'
           }`}
       >
         <span className="grid w-6 shrink-0 place-items-center font-mono text-xs text-[#6C655D] dark:text-[#AAAAAA]">

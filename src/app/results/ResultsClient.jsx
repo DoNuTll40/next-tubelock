@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { formatResolutionBadge, encodeVideoSlug, isMusicVideo, isMatureVideo, getVideoResumeTime, RESTRICTED_POSTER } from '@/lib/videoUtils';
 import { formatThaiRelativeTime, formatThaiViews } from '@/lib/formatThaiMeta';
+import { extractDominantColor } from '@/lib/colorExtractor';
 import { parseDescriptionImages } from '@/lib/descriptionImages.mjs';
 import { MATURE_CHANGE_EVENT, MATURE_SYNC_STORAGE_KEY } from '@/lib/posterPreference';
 import { usePosterPreference } from '@/lib/usePosterPreference';
@@ -486,6 +487,7 @@ export default function ResultsClient({ initialQuery = '' }) {
 function HorizontalVideoCard({ video }) {
   const [imgError, setImgError] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [posterTint, setPosterTint] = useState(null);
   const menuRef = useRef(null);
 
   const formatDuration = (sec) => {
@@ -540,6 +542,8 @@ function HorizontalVideoCard({ video }) {
   const effectiveThumbnail = isMature
     ? (allow18Plus && safeId ? `/api/videos/${safeId}/poster` : RESTRICTED_POSTER)
     : (video.thumbnail_url || (video.id ? `/streams/stream_vid_${video.id}/poster.jpg` : null));
+  const canSamplePoster = !imgError && effectiveThumbnail && !(isMature && !allow18Plus);
+  const hoverColor = canSamplePoster && posterTint?.source === effectiveThumbnail ? posterTint.color : null;
   const is4K = resBadge === '4K' || (video.title && video.title.toLowerCase().includes('4k'));
   const is60Fps = (video.fps && Number(video.fps) >= 59) || (video.title && video.title.toLowerCase().includes('60'));
 
@@ -559,7 +563,8 @@ function HorizontalVideoCard({ video }) {
 
   return (
     <div
-      className="group flex flex-col sm:flex-row gap-4 relative select-none"
+      className={`group relative -m-2 flex select-none flex-col gap-4 rounded-2xl p-2 yt-card-hover sm:flex-row ${showMenu ? 'z-30' : ''}`}
+      style={hoverColor ? { '--hover-tint-light': hoverColor.lightBg, '--hover-tint-dark': hoverColor.darkBg } : undefined}
       onMouseEnter={handlePrewarmCard}
       onMouseDown={handlePrewarmCard}
     >
@@ -573,6 +578,10 @@ function HorizontalVideoCard({ video }) {
           <BrowserMediaImage
             src={effectiveThumbnail}
             alt={video.title}
+            onLoad={canSamplePoster ? (event) => {
+              const color = extractDominantColor(event.currentTarget);
+              if (color) setPosterTint({ source: effectiveThumbnail, color });
+            } : undefined}
             onError={() => setImgError(true)}
             className="w-full h-full object-cover transition-transform duration-300"
             loading="lazy"
