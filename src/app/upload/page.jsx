@@ -906,6 +906,7 @@ export default function UploadPage() {
       return;
     }
     if (
+      !accountQuota?.unlimited &&
       typeof accountQuota?.remainingBytes === 'number' &&
       selectedFile.size > accountQuota.remainingBytes
     ) {
@@ -1504,15 +1505,22 @@ export default function UploadPage() {
                     </div>
                     <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
                       {quotaLoading
-                        ? 'กำลังตรวจสอบโควตาบัญชี...'
+                        ? 'กำลังตรวจสอบข้อมูลพื้นที่บัญชี...'
                         : accountQuota
-                          ? `ใช้ไป ${accountQuota.usedGB.toFixed(2)} GB จาก ${accountQuota.quotaGB} GB • คงเหลือ ${accountQuota.remainingGB.toFixed(2)} GB`
-                          : 'โควตาบัญชี 128 GB • อัปโหลดสูงสุด 64 GB ต่อไฟล์'}
+                          ? accountQuota.unlimited || accountQuota.quotaGB == null
+                            ? `ใช้ไป ${accountQuota.usedGB.toFixed(2)} GB (${accountQuota.videoCount} คลิป) • ไม่จำกัดต่อบัญชี`
+                            : `ใช้ไป ${accountQuota.usedGB.toFixed(2)} GB จาก ${accountQuota.quotaGB} GB • คงเหลือ ${accountQuota.remainingGB.toFixed(2)} GB`
+                          : 'ไม่จำกัดต่อบัญชี • อัปโหลดสูงสุด 64 GB ต่อไฟล์'}
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold">
+                    {!accountQuota || accountQuota.unlimited || accountQuota.quotaGB == null
+                      ? 'ไม่จำกัดต่อบัญชี'
+                      : `โควตา ${accountQuota.quotaGB} GB`}
+                  </span>
                   <span className="px-2.5 py-1 rounded-full bg-[#F5F2EB] dark:bg-white/10 text-[11px] font-mono font-semibold text-[#6C655D] dark:text-[#CCCCCC]">
                     สูงสุด {accountQuota?.maxUploadGB ?? 64} GB / ไฟล์
                   </span>
@@ -1525,26 +1533,26 @@ export default function UploadPage() {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <div className="w-full h-2 rounded-full bg-[#F4F0E8] dark:bg-white/10 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      (accountQuota?.usedPercentage || 0) >= 95
-                        ? 'bg-rose-500'
-                        : (accountQuota?.usedPercentage || 0) >= 80
-                          ? 'bg-amber-500'
-                          : 'bg-[#FF7A00]'
-                    }`}
-                    style={{
-                      width: `${
-                        accountQuota && accountQuota.usedPercentage > 0
-                          ? Math.max(accountQuota.usedPercentage, 1.5)
-                          : 0
-                      }%`,
-                    }}
-                  />
-                </div>
-                {accountQuota && (
+              {accountQuota && !accountQuota.unlimited && accountQuota.quotaGB != null && (
+                <div className="space-y-1.5">
+                  <div className="w-full h-2 rounded-full bg-[#F4F0E8] dark:bg-white/10 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        (accountQuota.usedPercentage || 0) >= 95
+                          ? 'bg-rose-500'
+                          : (accountQuota.usedPercentage || 0) >= 80
+                            ? 'bg-amber-500'
+                            : 'bg-[#FF7A00]'
+                      }`}
+                      style={{
+                        width: `${
+                          accountQuota.usedPercentage > 0
+                            ? Math.max(accountQuota.usedPercentage, 1.5)
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
                   <div className="flex items-center justify-between text-[11px] text-[#8C857B] dark:text-[#9A9A9A] font-mono">
                     <span>
                       {accountQuota.videoCount} คลิปในโควตา ({accountQuota.usedPercentage.toFixed(1)}%)
@@ -1559,8 +1567,8 @@ export default function UploadPage() {
                       ว่าง {accountQuota.remainingGB.toFixed(2)} GB
                     </span>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {/* Pre-Upload Speed & Chunk Configuration */}

@@ -8,9 +8,20 @@ function bytesFromEnv(name, defaultGiB) {
   return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : defaultGiB * GIB;
 }
 
-// Default: up to 64 GiB per video upload, 128 GiB total quota per account (overridable via env)
+function optionalQuotaBytesFromEnv(name) {
+  const raw = String(process.env[name] ?? '').trim().toLowerCase();
+  if (!raw || raw === '0' || raw === 'unlimited' || raw === 'none' || raw === 'infinity') {
+    return null;
+  }
+  const configuredGiB = Number(raw);
+  const bytes = Math.floor(configuredGiB * GIB);
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+}
+
+// Default: up to 64 GiB per video upload, unlimited total storage quota per account (overridable via env)
 export const MAX_UPLOAD_BYTES = bytesFromEnv('TUBELOCK_MAX_UPLOAD_GIB', 64);
-export const USER_STORAGE_QUOTA_BYTES = bytesFromEnv('TUBELOCK_USER_STORAGE_GIB', 128);
+export const USER_STORAGE_QUOTA_BYTES = optionalQuotaBytesFromEnv('TUBELOCK_USER_STORAGE_GIB');
+export const IS_ACCOUNT_QUOTA_UNLIMITED = USER_STORAGE_QUOTA_BYTES == null;
 
 export function formatQuotaGiB(bytes) {
   const gib = Number(bytes || 0) / GIB;
@@ -156,12 +167,16 @@ export async function getAccountQuotaSummary(
   const activeReservations = Number(reserveRows?.[0]?.active_reservations || 0);
   const usedBytes = allocatedBytes + reservedBytes;
   const quotaBytes = USER_STORAGE_QUOTA_BYTES;
-  const remainingBytes = Math.max(0, quotaBytes - usedBytes);
-  const usedPercentage = quotaBytes > 0
-    ? Number(Math.min(100, (usedBytes / quotaBytes) * 100).toFixed(1))
-    : 0;
+  const unlimited = quotaBytes == null;
+  const remainingBytes = unlimited ? null : Math.max(0, quotaBytes - usedBytes);
+  const usedPercentage = unlimited
+    ? null
+    : quotaBytes > 0
+      ? Number(Math.min(100, (usedBytes / quotaBytes) * 100).toFixed(1))
+      : 0;
 
   return {
+    unlimited,
     usedBytes,
     allocatedBytes,
     reservedBytes,
@@ -171,8 +186,8 @@ export async function getAccountQuotaSummary(
     usedGB: Number((usedBytes / GIB).toFixed(2)),
     allocatedGB: Number((allocatedBytes / GIB).toFixed(2)),
     reservedGB: Number((reservedBytes / GIB).toFixed(2)),
-    quotaGB: Number((quotaBytes / GIB).toFixed(2)),
-    remainingGB: Number((remainingBytes / GIB).toFixed(2)),
+    quotaGB: unlimited ? null : Number((quotaBytes / GIB).toFixed(2)),
+    remainingGB: unlimited ? null : Number((remainingBytes / GIB).toFixed(2)),
     maxUploadGB: Number((MAX_UPLOAD_BYTES / GIB).toFixed(2)),
     usedPercentage,
     videoCount,
@@ -181,6 +196,14 @@ export async function getAccountQuotaSummary(
 }
 
 export async function reserveUploadCapacity(sql, ownerId, rawFileName, fileSize) {
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) return false;
+  if (USER_STORAGE_QUOTA_BYTES == null) {
+    await sql`
+      INSERT INTO upload_reservations (raw_file_name, user_id, file_size_bytes)
+      VALUES (${rawFileName}::text, ${ownerId}::int, ${fileSize}::bigint);
+    `;
+    return true;
+  }
   if (fileSize > USER_STORAGE_QUOTA_BYTES) return false;
   const storageUsage = await getUserStorageUsage(sql, ownerId);
   const [result] = await sql`

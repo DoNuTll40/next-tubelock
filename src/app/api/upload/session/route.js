@@ -106,7 +106,9 @@ export async function POST(request) {
     if (!(await reserveUploadCapacity(sql, ownerId, uniqueRawFileName, fileSize))) {
       return NextResponse.json({
         success: false,
-        error: `พื้นที่จัดเก็บของบัญชีไม่เพียงพอสำหรับไฟล์นี้ (โควตาบัญชี ${formatQuotaGiB(USER_STORAGE_QUOTA_BYTES)} GB)`,
+        error: USER_STORAGE_QUOTA_BYTES != null
+          ? `พื้นที่จัดเก็บของบัญชีไม่เพียงพอสำหรับไฟล์นี้ (โควตาบัญชี ${formatQuotaGiB(USER_STORAGE_QUOTA_BYTES)} GB)`
+          : 'ไม่สามารถจองพื้นที่อัปโหลดสำหรับไฟล์นี้ได้',
         maxFileSize: MAX_UPLOAD_BYTES,
         quotaBytes: USER_STORAGE_QUOTA_BYTES,
       }, { status: 413 });
