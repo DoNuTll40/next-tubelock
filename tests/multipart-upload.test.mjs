@@ -55,6 +55,7 @@ test('locateRawSourceOnOneDrive + downloadRawSourceFromOneDrive reassemble 4 par
       return new Response(JSON.stringify({ id: 'folder-1', name: 'sample.mp4', folder: { childCount: 4 }, size: original.length }), { status: 200 });
     }
     if (u.includes('/root:/raw/sample.mp4:/children')) {
+      assert.equal(u.includes('$select='), false, '/children must not pass $select because SharePoint strips @microsoft.graph.downloadUrl');
       const children = [2, 0, 3, 1].map((idx) => ({
         id: `p-${idx}`,
         name: `part_${String(idx).padStart(2, '0')}.bin`,
@@ -105,5 +106,44 @@ test('locateRawSourceOnOneDrive + downloadRawSourceFromOneDrive reassemble 4 par
   } finally {
     globalThis.fetch = originalFetch;
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('locateRawSourceOnOneDrive falls back to per-item GET when /children omits downloadUrl', async () => {
+  const originalFetch = globalThis.fetch;
+  const fallbackHits = [];
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/root:/raw/fallback.mp4?select=')) {
+      return new Response(JSON.stringify({ id: 'folder-fb', name: 'fallback.mp4', folder: { childCount: 2 }, size: 2048 }), { status: 200 });
+    }
+    if (u.includes('/root:/raw/fallback.mp4:/children')) {
+      return new Response(JSON.stringify({
+        value: [
+          { id: 'item-0', name: 'part_00.bin', size: 1024, file: {} },
+          { id: 'item-1', name: 'part_01.bin', size: 1024, file: {} },
+        ],
+      }), { status: 200 });
+    }
+    const itemMatch = u.match(/\/items\/(item-\d+)\?select=/);
+    if (itemMatch) {
+      fallbackHits.push(itemMatch[1]);
+      return new Response(JSON.stringify({
+        id: itemMatch[1],
+        '@microsoft.graph.downloadUrl': `https://mock.onedrive.invalid/fallback/${itemMatch[1]}`,
+      }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  try {
+    const located = await locateRawSourceOnOneDrive('mock-token', 'drive-1', 'fallback.mp4');
+    assert.equal(located.isMultipart, true);
+    assert.equal(located.totalBytes, 2048);
+    assert.deepEqual(fallbackHits.sort(), ['item-0', 'item-1']);
+    assert.equal(located.parts[0].downloadUrl, 'https://mock.onedrive.invalid/fallback/item-0');
+    assert.equal(located.parts[1].downloadUrl, 'https://mock.onedrive.invalid/fallback/item-1');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

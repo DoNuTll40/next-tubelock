@@ -331,7 +331,16 @@ export async function locateRawSourceOnOneDrive(token, driveId, rawFileName) {
 
   const item = itemRes.data;
   if (!item.folder) {
-    const downloadUrl = item['@microsoft.graph.downloadUrl'];
+    let downloadUrl = item['@microsoft.graph.downloadUrl'];
+    if (!downloadUrl && item.id) {
+      const fallbackRes = await fetchJsonWithRetry(
+        `https://graph.microsoft.com/v1.0/drives/${driveId}/items/${item.id}?select=id,name,size,@microsoft.graph.downloadUrl`,
+        token
+      );
+      if (fallbackRes.ok) {
+        downloadUrl = fallbackRes.data?.['@microsoft.graph.downloadUrl'] || null;
+      }
+    }
     if (!downloadUrl) {
       throw new Error(`ไม่สามารถรับลิงก์ดาวน์โหลด /raw/${rawFileName}`);
     }
@@ -344,9 +353,11 @@ export async function locateRawSourceOnOneDrive(token, driveId, rawFileName) {
     };
   }
 
-  // Multi-part folder: list all part_XX.bin children (paginated) and sort ascending by numeric index
+  // Multi-part folder: list all part_XX.bin children (paginated) and sort ascending by numeric index.
+  // NOTE: Do NOT pass `$select` to `/children` — SharePoint/OneDrive Graph API strips
+  // `@microsoft.graph.downloadUrl` from `/children` responses when `$select` is present.
   const collected = [];
-  let pageUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodedName}:/children?$select=id,name,size,file,@microsoft.graph.downloadUrl`;
+  let pageUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/raw/${encodedName}:/children`;
   while (pageUrl) {
     const pageRes = await fetchJsonWithRetry(pageUrl, token);
     if (!pageRes.ok) {
@@ -360,7 +371,7 @@ export async function locateRawSourceOnOneDrive(token, driveId, rawFileName) {
         id: child.id,
         name: child.name,
         size: Number(child.size || 0),
-        downloadUrl: child['@microsoft.graph.downloadUrl'],
+        downloadUrl: child['@microsoft.graph.downloadUrl'] || null,
       });
     }
     pageUrl = pageRes.data?.['@odata.nextLink'] || null;
@@ -369,6 +380,22 @@ export async function locateRawSourceOnOneDrive(token, driveId, rawFileName) {
   collected.sort((a, b) => a.index - b.index);
   if (collected.length === 0) {
     throw new Error(`ไม่พบไฟล์ส่วนย่อย (part_*.bin) ในโฟลเดอร์ /raw/${rawFileName}`);
+  }
+
+  // Fallback: if Graph omitted `@microsoft.graph.downloadUrl` on any child, resolve it via single-item GET.
+  const missingUrls = collected.filter((part) => !part.downloadUrl && part.id);
+  if (missingUrls.length > 0) {
+    await Promise.all(
+      missingUrls.map(async (part) => {
+        const partRes = await fetchJsonWithRetry(
+          `https://graph.microsoft.com/v1.0/drives/${driveId}/items/${part.id}?select=id,name,size,@microsoft.graph.downloadUrl`,
+          token
+        );
+        if (partRes.ok && partRes.data?.['@microsoft.graph.downloadUrl']) {
+          part.downloadUrl = partRes.data['@microsoft.graph.downloadUrl'];
+        }
+      })
+    );
   }
 
   let runningOffset = 0;
