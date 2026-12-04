@@ -57,6 +57,13 @@ test('parseMaturePreferenceFromValues handles hidden, masked, visible, timed 1h,
   assert.equal(activeOneHour.duration, MATURE_UNLOCK_DURATIONS.ONE_HOUR);
   assert.equal(activeOneHour.expiresAt, now + 1_800_000);
   assert.equal(formatMatureUnlockSummary(activeOneHour, now), 'เหลืออีก 30 นาที');
+  assert.equal(
+    formatMatureUnlockSummary(
+      parseMaturePreferenceFromValues('visible', `1h:${now + 3_620_000}`, now),
+      now
+    ),
+    'เหลืออีก 60 นาที'
+  );
 
   const expiredOneHour = parseMaturePreferenceFromValues('visible', `1h:${now - 1000}`, now);
   assert.equal(expiredOneHour.mode, MATURE_MODES.HIDDEN);

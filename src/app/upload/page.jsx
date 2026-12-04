@@ -9,6 +9,7 @@ import {
   ListOrdered,
   MoreHorizontal,
   Loader2,
+  HardDrive,
 } from 'lucide-react';
 import { extractVideoMetadata } from '@/lib/uploader';
 import { DESCRIPTION_TEXT_LIMIT, descriptionDocumentText, serializeDescriptionDocument } from '@/lib/descriptionDocument.mjs';
@@ -89,8 +90,28 @@ export default function UploadPage() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [showOverflowMenu]);
 
-  // Queue Count for top bar indicator
+  // Queue Count & Per-Account Storage Quota
   const [queueCount, setQueueCount] = useState(0);
+  const [accountQuota, setAccountQuota] = useState(null);
+  const [quotaLoading, setQuotaLoading] = useState(true);
+
+  const loadAccountQuota = useCallback(async () => {
+    try {
+      const res = await fetch('/api/upload/quota', { cache: 'no-store' });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.quota) {
+        setAccountQuota(json.quota);
+      }
+    } catch {
+      // Non-fatal: server still enforces quota on session creation
+    } finally {
+      setQuotaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAccountQuota();
+  }, [loadAccountQuota]);
 
   // File & Source Metadata State
   const [isRestoring, setIsRestoring] = useState(true);
@@ -616,7 +637,9 @@ export default function UploadPage() {
 
       if (!sessionRes.ok) {
         const errJson = await sessionRes.json().catch(() => ({}));
-        throw new Error(`[OneDrive Session Error] ${errJson.error || errJson.details || sessionRes.statusText}`);
+        const err = new Error(`[OneDrive Session Error] ${errJson.error || errJson.details || sessionRes.statusText}`);
+        err.status = sessionRes.status;
+        throw err;
       }
 
       const sessionData = await sessionRes.json();
@@ -731,6 +754,7 @@ export default function UploadPage() {
       setUploadStats((prev) => ({ ...prev, percent: 100, uploadedBytes: totalSize, etaSeconds: 0 }));
       setStageDetail('อัปโหลดวิดีโอขึ้น OneDrive ครบ 100% พร้อมให้ GitHub Actions ดึงข้อมูลได้ทันที');
       addLog(`✅ อัปโหลดวิดีโอขึ้น OneDrive (/raw/${serverRawName}) สำเร็จ 100%! พร้อมรัน GitHub Actions`);
+      void loadAccountQuota();
 
       // Immediately dispatch 3-segment thumbnail extractor in the background
       void handleDispatchThumbnails(videoId, serverRawName, { quietIfNotDeployed: true });
@@ -743,7 +767,11 @@ export default function UploadPage() {
         addLog(`🛑 ยกเลิกการอัปโหลดขึ้น OneDrive ตามคำสั่งผู้ใช้เรียบร้อย`);
         return;
       }
-      console.error('[Immediate OneDrive Upload Error]:', err);
+      if (err?.status === 413 || err?.status === 400 || err?.status === 429) {
+        console.warn('[Immediate OneDrive Upload Rejected]:', err.message);
+      } else {
+        console.error('[Immediate OneDrive Upload Error]:', err);
+      }
       setErrorMsg(err.message);
       addLog(`❌ อัปโหลดขึ้น OneDrive ล้มเหลว: ${err.message}`);
     }
@@ -826,11 +854,33 @@ export default function UploadPage() {
     setSpriteSheetStatus('waiting');
     setLogs([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
+    void loadAccountQuota();
   };
 
   // Handle File Selection
   const handleFile = async (selectedFile) => {
     if (!selectedFile) return;
+
+    // Pre-flight check against per-file limit and per-account quota before entering wizard
+    const sizeFormatted = formatBytes(selectedFile.size);
+    if (accountQuota?.maxUploadBytes && selectedFile.size > accountQuota.maxUploadBytes) {
+      setErrorMsg(
+        `ไฟล์ "${selectedFile.name}" (${sizeFormatted}) มีขนาดเกินขีดจำกัดการอัปโหลดสูงสุด ${accountQuota.maxUploadGB} GB ต่อไฟล์`
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    if (
+      typeof accountQuota?.remainingBytes === 'number' &&
+      selectedFile.size > accountQuota.remainingBytes
+    ) {
+      setErrorMsg(
+        `พื้นที่โควตาบัญชีไม่เพียงพอสำหรับไฟล์ "${selectedFile.name}" (${sizeFormatted}) — เหลือพื้นที่ ${accountQuota.remainingGB.toFixed(2)} GB จากโควตา ${accountQuota.quotaGB} GB`
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     selectedPlaylistIdsRef.current = [];
     setSelectedPlaylistIds([]);
     setErrorMsg(null);
@@ -845,7 +895,6 @@ export default function UploadPage() {
     setDescription(defaultDesc);
     descriptionRef.current = defaultDesc;
 
-    const sizeFormatted = formatBytes(selectedFile.size);
     const lastModifiedDate = selectedFile.lastModified
       ? new Date(selectedFile.lastModified).toLocaleDateString('th-TH', {
         year: 'numeric',
@@ -1388,7 +1437,7 @@ export default function UploadPage() {
                 ลากไฟล์วิดีโอมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์
               </h2>
               <p className="text-xs sm:text-sm text-[#6C655D] dark:text-[#AAAAAA] max-w-md mx-auto mb-6 leading-relaxed">
-                รองรับ MP4, MKV, MOV, WebM เมื่อเลือกไฟล์แล้วสามารถตั้งค่ารายละเอียด สั่ง AI ถอดเสียง และกำหนดเรตเนื้อหาได้ทันที
+                รองรับ MP4, MKV, MOV, WebM สูงสุดไฟล์ละ {accountQuota?.maxUploadGB ?? 64} GB • เมื่อเลือกไฟล์แล้วสามารถตั้งค่ารายละเอียด สั่ง AI ถอดเสียง และกำหนดเรตเนื้อหาได้ทันที
               </p>
 
               <button
@@ -1397,6 +1446,78 @@ export default function UploadPage() {
               >
                 เลือกไฟล์วิดีโอจากเครื่อง
               </button>
+            </div>
+
+            {/* Per-Account Storage Quota Card */}
+            <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-[#FF7A00]/12 text-[#FF7A00] flex items-center justify-center shrink-0">
+                    <HardDrive className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
+                      โควตาพื้นที่จัดเก็บของบัญชีคุณ
+                    </div>
+                    <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
+                      {quotaLoading
+                        ? 'กำลังตรวจสอบโควตาบัญชี...'
+                        : accountQuota
+                          ? `ใช้ไป ${accountQuota.usedGB.toFixed(2)} GB จาก ${accountQuota.quotaGB} GB • คงเหลือ ${accountQuota.remainingGB.toFixed(2)} GB`
+                          : 'โควตาบัญชี 128 GB • อัปโหลดสูงสุด 64 GB ต่อไฟล์'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2.5 py-1 rounded-full bg-[#F5F2EB] dark:bg-white/10 text-[11px] font-mono font-semibold text-[#6C655D] dark:text-[#CCCCCC]">
+                    สูงสุด {accountQuota?.maxUploadGB ?? 64} GB / ไฟล์
+                  </span>
+                  <Link
+                    href="/settings?onedrive"
+                    className="px-2.5 py-1 rounded-full bg-[#FF7A00]/10 hover:bg-[#FF7A00]/20 text-[#C55700] dark:text-[#FF963D] text-[11px] font-semibold transition"
+                  >
+                    จัดการพื้นที่
+                  </Link>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="w-full h-2 rounded-full bg-[#F4F0E8] dark:bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      (accountQuota?.usedPercentage || 0) >= 95
+                        ? 'bg-rose-500'
+                        : (accountQuota?.usedPercentage || 0) >= 80
+                          ? 'bg-amber-500'
+                          : 'bg-[#FF7A00]'
+                    }`}
+                    style={{
+                      width: `${
+                        accountQuota && accountQuota.usedPercentage > 0
+                          ? Math.max(accountQuota.usedPercentage, 1.5)
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                {accountQuota && (
+                  <div className="flex items-center justify-between text-[11px] text-[#8C857B] dark:text-[#9A9A9A] font-mono">
+                    <span>
+                      {accountQuota.videoCount} คลิปในโควตา ({accountQuota.usedPercentage.toFixed(1)}%)
+                    </span>
+                    <span
+                      className={
+                        accountQuota.remainingGB < 5
+                          ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                          : 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                      }
+                    >
+                      ว่าง {accountQuota.remainingGB.toFixed(2)} GB
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Pre-Upload Chunk Size Configuration (Moved from Step 4) */}

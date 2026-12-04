@@ -16,6 +16,8 @@ import {
   ExternalLink,
   AlertTriangle,
   Database,
+  UploadCloud,
+  UserCheck,
 } from 'lucide-react';
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import { formatThaiRelativeTime } from '@/lib/formatThaiMeta';
@@ -156,6 +158,31 @@ export default function StorageSection() {
   const myPct = Math.min(100, (myUsedGB / totalGB) * 100);
   const otherPct = Math.min(Math.max(0, 100 - myPct), (otherCloudGB / totalGB) * 100);
 
+  const accountQuota = data?.accountQuota || {
+    usedGB: Number(myUsedGB.toFixed(2)),
+    allocatedGB: Number(myUsedGB.toFixed(2)),
+    reservedGB: 0,
+    quotaGB: 128,
+    remainingGB: Math.max(0, Number((128 - myUsedGB).toFixed(2))),
+    maxUploadGB: 64,
+    usedPercentage: Number(Math.min(100, (myUsedGB / 128) * 100).toFixed(1)),
+    videoCount: groupedFolders.length,
+    activeReservations: 0,
+  };
+  const accountQuotaPct = Math.min(100, Math.max(0, Number(accountQuota.usedPercentage || 0)));
+  const accountBarColor =
+    accountQuotaPct >= 95
+      ? 'bg-rose-500'
+      : accountQuotaPct >= 80
+        ? 'bg-amber-500'
+        : 'bg-[#FF7A00]';
+  const accountBadgeTone =
+    accountQuotaPct >= 95
+      ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/25'
+      : accountQuotaPct >= 80
+        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25'
+        : 'bg-[#FF7A00]/10 text-[#FF7A00] border-[#FF7A00]/20';
+
   const maxFolderMB = useMemo(
     () => Math.max(1, ...groupedFolders.map((f) => Number(f.totalSizeMB) || 0)),
     [groupedFolders]
@@ -214,8 +241,104 @@ export default function StorageSection() {
         </button>
       </div>
 
-      {/* ── Storage Overview Card ──────────────────────────────────── */}
+      {/* ── Per-Account Storage Quota Card (128 GB per account) ────── */}
+      <div className="rounded-2xl bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-[#FF7A00]/12 text-[#FF7A00] flex items-center justify-center shrink-0">
+              <UserCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#212529] dark:text-[#F1F1F1] leading-tight">
+                โควตาพื้นที่ของบัญชีฉัน
+              </h3>
+              <p className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
+                จัดสรร {Number(accountQuota.quotaGB || 128).toLocaleString('th-TH')} GB ต่อบัญชี · อัปโหลดได้สูงสุด {Number(accountQuota.maxUploadGB || 64).toLocaleString('th-TH')} GB ต่อไฟล์
+              </p>
+            </div>
+          </div>
+
+          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border font-mono ${accountBadgeTone}`}>
+            ใช้ไป {accountQuotaPct.toFixed(1)}%
+          </span>
+        </div>
+
+        {/* Big Account Quota Usage + Bar */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className="text-2xl sm:text-3xl font-black font-mono tracking-tight text-[#212529] dark:text-white">
+                {Number(accountQuota.usedGB || 0).toFixed(2)}
+                <span className="text-sm sm:text-base font-bold text-[#8C857B] dark:text-[#9A9A9A] ml-1">GB</span>
+              </span>
+              <span className="text-xs sm:text-sm text-[#8C857B] dark:text-[#9A9A9A]">
+                จากโควตาบัญชี {Number(accountQuota.quotaGB || 128).toLocaleString('th-TH')} GB
+              </span>
+            </div>
+            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 font-mono">
+              คงเหลือ {Number(accountQuota.remainingGB || 0).toFixed(2)} GB
+            </span>
+          </div>
+
+          <div className="w-full h-3 bg-[#EFECE6] dark:bg-white/10 rounded-full overflow-hidden p-0.5">
+            <div
+              className={`h-full rounded-full transition-all duration-700 ${accountBarColor}`}
+              style={{ width: `${accountQuotaPct > 0 ? Math.max(accountQuotaPct, 1.5) : 0}%` }}
+            />
+          </div>
+        </div>
+
+        {/* 3 Account Quota Stat Tiles */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="rounded-xl bg-[#FFF8F2] dark:bg-[#FF7A00]/[0.07] border border-[#FF7A00]/20 p-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-[#FF7A00]/15 text-[#FF7A00] flex items-center justify-center shrink-0">
+              <HardDrive className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <span className="text-[11px] text-[#8C857B] dark:text-[#AAAAAA] block">โควตาคงเหลือในบัญชี</span>
+              <span className="text-sm font-bold font-mono text-[#212529] dark:text-[#F1F1F1]">
+                {Number(accountQuota.remainingGB || 0).toFixed(2)} GB
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#FAF8F4] dark:bg-white/[0.04] border border-[#EFECE6] dark:border-white/5 p-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-500 flex items-center justify-center shrink-0">
+              <UploadCloud className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <span className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] block">อัปโหลดสูงสุดต่อไฟล์</span>
+              <span className="text-sm font-bold font-mono text-[#212529] dark:text-[#F1F1F1]">
+                {Number(accountQuota.maxUploadGB || 64).toLocaleString('th-TH')} GB
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#FAF8F4] dark:bg-white/[0.04] border border-[#EFECE6] dark:border-white/5 p-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
+              <Film className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <span className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] block">วิดีโอที่นับในโควตา</span>
+              <span className="text-sm font-bold font-mono text-[#212529] dark:text-[#F1F1F1]">
+                {Number(accountQuota.videoCount || 0).toLocaleString('th-TH')} คลิป
+              </span>
+              {Number(accountQuota.reservedGB || 0) > 0 && (
+                <span className="text-[10px] text-amber-600 dark:text-amber-400 block">
+                  (จองระหว่างอัปโหลด {Number(accountQuota.reservedGB).toFixed(2)} GB)
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Storage Overview Card (Shared Cloud Drive) ─────────────── */}
       <div className="rounded-2xl bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 p-5 sm:p-6 shadow-xs space-y-5">
+        <div className="flex items-center gap-2 text-xs font-bold text-[#8C857B] dark:text-[#9A9A9A] uppercase tracking-wider">
+          <Cloud className="w-3.5 h-3.5 text-sky-500" />
+          <span>ภาพรวมพื้นที่คลาวด์ OneDrive รวมทั้งระบบ</span>
+        </div>
         {/* Top Row: Big Usage + Percent Pill */}
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <div className="flex items-baseline gap-2.5 flex-wrap">

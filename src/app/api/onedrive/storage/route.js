@@ -1,6 +1,7 @@
 import { apiError } from '@/lib/apiError';
 import { getSessionUserId } from '@/lib/access';
 import { getDb } from '@/lib/db';
+import { getAccountQuotaSummary } from '@/lib/uploadLimits';
 import { encodeVideoSlug, isMatureVideo } from '@/lib/videoUtils';
 
 export async function GET() {
@@ -129,6 +130,7 @@ export async function GET() {
         let totalHlsBytes = 0;
         let myHlsBytes = 0;
         const myUniqueVideoIds = new Set();
+        const myVideoBytesMap = {};
         const myStreamFolders = [];
 
         for (const folder of rawFolders) {
@@ -142,6 +144,7 @@ export async function GET() {
             if (isMine) {
                 myHlsBytes += folderBytes;
                 myUniqueVideoIds.add(meta.videoId);
+                myVideoBytesMap[meta.videoId] = (myVideoBytesMap[meta.videoId] || 0) + folderBytes;
                 myStreamFolders.push({
                     id: folder.id,
                     name: folder.name,
@@ -166,6 +169,16 @@ export async function GET() {
         const myUsedMB = Number((myHlsBytes / 1024 ** 2).toFixed(2));
         const otherCloudGB = Number(Math.max(0, Number(bytesToGB(usedBytes)) - myUsedGB).toFixed(2));
 
+        let accountQuota = null;
+        try {
+            const sql = getDb();
+            accountQuota = await getAccountQuotaSummary(sql, actor, {
+                preloadedStorageUsage: { videoBytes: myVideoBytesMap, rawBytes: {} },
+            });
+        } catch (quotaErr) {
+            console.warn('[OneDrive Storage] Skip accountQuota calculation:', quotaErr?.message);
+        }
+
         return Response.json({
             success: true,
             storage: {
@@ -176,6 +189,7 @@ export async function GET() {
                 totalHlsGB,
                 otherCloudGB,
             },
+            accountQuota,
             myStorage: {
                 usedGB: myUsedGB,
                 usedMB: myUsedMB,
@@ -186,6 +200,8 @@ export async function GET() {
                 totalStreams: myStreamFolders.length,
                 items: myStreamFolders,
             },
+        }, {
+            headers: { 'Cache-Control': 'private, no-store' },
         });
     } catch (error) {
         return apiError(error, { context: 'GET /api/onedrive/storage' });

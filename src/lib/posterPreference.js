@@ -298,7 +298,7 @@ export function formatMatureUnlockSummary(pref, nowMs = Date.now()) {
   if (!pref || !pref.showInFeed) return 'ซ่อนจากฟีดทั้งหมด';
   if (pref.duration === MATURE_UNLOCK_DURATIONS.ONE_HOUR && pref.expiresAt) {
     const diffMs = Math.max(0, pref.expiresAt - nowMs);
-    const mins = Math.ceil(diffMs / 60000);
+    const mins = Math.min(60, Math.ceil(diffMs / 60000));
     if (mins <= 1) return 'เหลือน้อยกว่า 1 นาที';
     return `เหลืออีก ${mins} นาที`;
   }

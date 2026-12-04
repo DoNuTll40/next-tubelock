@@ -38,6 +38,38 @@ const M3_EMPHASIZED_ACCELERATE = [0.3, 0.0, 0.8, 0.15];
 const M3_SHEET_SNAP_SPRING = { type: 'spring', stiffness: 460, damping: 38, mass: 0.85 };
 const SELECTION_SPRING = { type: 'spring', stiffness: 430, damping: 34 };
 
+let activeScrollLocks = 0;
+let savedBodyOverflow = '';
+let savedBodyPaddingRight = '';
+
+function acquireBodyScrollLock() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  const html = document.documentElement;
+  const body = document.body;
+
+  if (activeScrollLocks === 0) {
+    savedBodyOverflow = body.style.overflow;
+    savedBodyPaddingRight = body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - html.clientWidth;
+    body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+  }
+  activeScrollLocks += 1;
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeScrollLocks = Math.max(0, activeScrollLocks - 1);
+    if (activeScrollLocks === 0) {
+      body.style.overflow = savedBodyOverflow;
+      body.style.paddingRight = savedBodyPaddingRight;
+    }
+  };
+}
+
 const THAI_MONTHS = [
   'มกราคม',
   'กุมภาพันธ์',
@@ -130,25 +162,6 @@ function MatureContentModalDialog({
       onClose?.();
     }
   }, [submitting, onClose]);
-
-  // Lock main page scrollbar on body ONLY (matches PlayerSettingsModal so <html class="h-full"> never jumps scrollTop to 0)
-  useEffect(() => {
-    const html = document.documentElement;
-    const body = document.body;
-    const scrollbarWidth = window.innerWidth - html.clientWidth;
-    const prevBodyOverflow = body.style.overflow;
-    const prevBodyPaddingRight = body.style.paddingRight;
-
-    body.style.overflow = 'hidden';
-    if (scrollbarWidth > 0) {
-      body.style.paddingRight = `${scrollbarWidth}px`;
-    }
-
-    return () => {
-      body.style.overflow = prevBodyOverflow;
-      body.style.paddingRight = prevBodyPaddingRight;
-    };
-  }, []);
 
   // Escape key dismissal (if a Select listbox is open, let Select close first)
   useEffect(() => {
@@ -665,13 +678,20 @@ export default function MatureContentModal({
   onConfirm,
 }) {
   const portalTarget = useSyncExternalStore(subscribeNoop, getClientBody, getServerBody);
+
+  // Manage body scroll lock strictly on the outer `isOpen` flag so AnimatePresence exit/remount can never leave overflow:hidden behind
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    return acquireBodyScrollLock();
+  }, [isOpen]);
+
   if (!portalTarget) return null;
 
   return createPortal(
     <AnimatePresence>
       {isOpen && (
         <MatureContentModalDialog
-          key={`${targetMode}-${currentDuration || 'default'}-${isAgeVerified ? 'v' : 'u'}`}
+          key="mature-content-dialog"
           targetMode={targetMode}
           currentDuration={currentDuration}
           isAgeVerified={isAgeVerified}

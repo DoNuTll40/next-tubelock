@@ -1,6 +1,6 @@
-import { getGraphToken, getUserDriveId } from './onedriveServer';
+import { getGraphToken, getUserDriveId } from './onedriveServer.js';
 
-const GIB = 1024 ** 3;
+export const GIB = 1024 ** 3;
 
 function bytesFromEnv(name, defaultGiB) {
   const configuredGiB = Number(process.env[name]);
@@ -8,8 +8,15 @@ function bytesFromEnv(name, defaultGiB) {
   return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : defaultGiB * GIB;
 }
 
-export const MAX_UPLOAD_BYTES = bytesFromEnv('TUBELOCK_MAX_UPLOAD_GIB', 10);
-export const USER_STORAGE_QUOTA_BYTES = bytesFromEnv('TUBELOCK_USER_STORAGE_GIB', 100);
+// Default: up to 64 GiB per video upload, 128 GiB total quota per account (overridable via env)
+export const MAX_UPLOAD_BYTES = bytesFromEnv('TUBELOCK_MAX_UPLOAD_GIB', 64);
+export const USER_STORAGE_QUOTA_BYTES = bytesFromEnv('TUBELOCK_USER_STORAGE_GIB', 128);
+
+export function formatQuotaGiB(bytes) {
+  const gib = Number(bytes || 0) / GIB;
+  if (!Number.isFinite(gib) || gib <= 0) return '0';
+  return Number.isInteger(gib) ? String(gib) : gib.toFixed(2).replace(/\.?0+$/, '');
+}
 
 async function* listDriveItems(token, driveId, folder) {
   const firstPage = `https://graph.microsoft.com/v1.0/drives/${driveId}/root:/${folder}:/children?$select=name,size,folder,file`;
@@ -28,7 +35,7 @@ async function* listDriveItems(token, driveId, folder) {
   }
 }
 
-async function getUserStorageUsage(sql, ownerId) {
+export async function getUserStorageUsage(sql, ownerId) {
   const assets = await sql`
     SELECT id AS video_id, NULL::int AS version_id, raw_file_name, TRUE AS owned_parent
     FROM videos WHERE user_id = ${ownerId}
@@ -76,6 +83,101 @@ async function getUserStorageUsage(sql, ownerId) {
     }
   }
   return usage;
+}
+
+/**
+ * Computes the per-account storage quota breakdown matching reserve_upload_capacity() in Postgres.
+ */
+export async function getAccountQuotaSummary(
+  sql,
+  ownerId,
+  { includeLiveDrive = false, preloadedStorageUsage = null } = {}
+) {
+  let storageUsage = preloadedStorageUsage || { videoBytes: {}, rawBytes: {} };
+
+  if (!preloadedStorageUsage && includeLiveDrive) {
+    try {
+      storageUsage = await getUserStorageUsage(sql, ownerId);
+    } catch (err) {
+      console.warn('[AccountQuota] Falling back to DB-only usage:', err?.message);
+    }
+  }
+
+  const storageJson = JSON.stringify({
+    videoBytes: storageUsage?.videoBytes || {},
+    rawBytes: storageUsage?.rawBytes || {},
+  });
+
+  const [allocRows, reserveRows] = await Promise.all([
+    sql`
+      WITH assets AS (
+        SELECT v.id AS video_id, v.status, v.raw_file_name,
+          GREATEST(COALESCE(v.upload_reserved_bytes, 0), COALESCE(v.file_size_bytes, 0), 0)::bigint AS bytes
+        FROM videos v
+        WHERE v.user_id = ${ownerId}
+          AND NOT EXISTS (SELECT 1 FROM video_versions vv WHERE vv.video_id = v.id)
+        UNION ALL
+        SELECT vv.video_id, vv.status, vv.raw_file_name,
+          GREATEST(COALESCE(vv.upload_reserved_bytes, 0), COALESCE(vv.file_size_bytes, 0), 0)::bigint AS bytes
+        FROM video_versions vv
+        JOIN videos v ON v.id = vv.video_id
+        WHERE v.user_id = ${ownerId} OR (v.user_id IS NULL AND vv.upload_quota_user_id = ${ownerId})
+      ),
+      totals AS (
+        SELECT video_id,
+          SUM(bytes)::bigint AS recorded_bytes,
+          SUM(CASE WHEN status = 'UPLOADING' THEN GREATEST(
+            bytes - COALESCE((${storageJson}::jsonb -> 'rawBytes' ->> LOWER(raw_file_name))::bigint, 0),
+            0
+          ) ELSE 0 END)::bigint AS pending_bytes
+        FROM assets
+        GROUP BY video_id
+      )
+      SELECT
+        COUNT(*)::int AS video_count,
+        COALESCE(SUM(GREATEST(
+          recorded_bytes,
+          pending_bytes + COALESCE((${storageJson}::jsonb -> 'videoBytes' ->> video_id::text)::bigint, 0)
+        )), 0)::bigint AS allocated_bytes
+      FROM totals;
+    `,
+    sql`
+      SELECT
+        COUNT(*)::int AS active_reservations,
+        COALESCE(SUM(file_size_bytes), 0)::bigint AS reserved_bytes
+      FROM upload_reservations
+      WHERE user_id = ${ownerId} AND expires_at > NOW();
+    `.catch(() => [{ active_reservations: 0, reserved_bytes: 0 }]),
+  ]);
+
+  const allocatedBytes = Math.max(0, Number(allocRows?.[0]?.allocated_bytes || 0));
+  const reservedBytes = Math.max(0, Number(reserveRows?.[0]?.reserved_bytes || 0));
+  const videoCount = Number(allocRows?.[0]?.video_count || 0);
+  const activeReservations = Number(reserveRows?.[0]?.active_reservations || 0);
+  const usedBytes = allocatedBytes + reservedBytes;
+  const quotaBytes = USER_STORAGE_QUOTA_BYTES;
+  const remainingBytes = Math.max(0, quotaBytes - usedBytes);
+  const usedPercentage = quotaBytes > 0
+    ? Number(Math.min(100, (usedBytes / quotaBytes) * 100).toFixed(1))
+    : 0;
+
+  return {
+    usedBytes,
+    allocatedBytes,
+    reservedBytes,
+    quotaBytes,
+    remainingBytes,
+    maxUploadBytes: MAX_UPLOAD_BYTES,
+    usedGB: Number((usedBytes / GIB).toFixed(2)),
+    allocatedGB: Number((allocatedBytes / GIB).toFixed(2)),
+    reservedGB: Number((reservedBytes / GIB).toFixed(2)),
+    quotaGB: Number((quotaBytes / GIB).toFixed(2)),
+    remainingGB: Number((remainingBytes / GIB).toFixed(2)),
+    maxUploadGB: Number((MAX_UPLOAD_BYTES / GIB).toFixed(2)),
+    usedPercentage,
+    videoCount,
+    activeReservations,
+  };
 }
 
 export async function reserveUploadCapacity(sql, ownerId, rawFileName, fileSize) {

@@ -5,7 +5,12 @@ import { apiError } from '@/lib/apiError';
 import { getDb } from '@/lib/db';
 import { createUploadSession } from '@/lib/onedriveServer';
 import { rateLimitResponse } from '@/lib/rateLimit';
-import { MAX_UPLOAD_BYTES, reserveUploadCapacity } from '@/lib/uploadLimits';
+import {
+  formatQuotaGiB,
+  MAX_UPLOAD_BYTES,
+  reserveUploadCapacity,
+  USER_STORAGE_QUOTA_BYTES,
+} from '@/lib/uploadLimits';
 import {
   ensureVideoVersionsSchema,
   ensurePrimaryVersionSeeded,
@@ -60,8 +65,9 @@ export async function POST(request) {
     if (fileSize > MAX_UPLOAD_BYTES) {
       return NextResponse.json({
         success: false,
-        error: 'ไฟล์มีขนาดเกินขีดจำกัดการอัปโหลด',
+        error: `ไฟล์มีขนาดเกินขีดจำกัดการอัปโหลด (สูงสุด ${formatQuotaGiB(MAX_UPLOAD_BYTES)} GB ต่อไฟล์)`,
         maxFileSize: MAX_UPLOAD_BYTES,
+        quotaBytes: USER_STORAGE_QUOTA_BYTES,
       }, { status: 413 });
     }
 
@@ -99,7 +105,9 @@ export async function POST(request) {
     if (!(await reserveUploadCapacity(sql, ownerId, uniqueRawFileName, fileSize))) {
       return NextResponse.json({
         success: false,
-        error: 'พื้นที่จัดเก็บของบัญชีไม่เพียงพอสำหรับไฟล์นี้',
+        error: `พื้นที่จัดเก็บของบัญชีไม่เพียงพอสำหรับไฟล์นี้ (โควตาบัญชี ${formatQuotaGiB(USER_STORAGE_QUOTA_BYTES)} GB)`,
+        maxFileSize: MAX_UPLOAD_BYTES,
+        quotaBytes: USER_STORAGE_QUOTA_BYTES,
       }, { status: 413 });
     }
     reservationName = uniqueRawFileName;
