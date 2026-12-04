@@ -300,7 +300,7 @@ export default function ResultsClient({ initialQuery = '' }) {
   return (
     <div className="w-full min-h-[calc(100vh-56px)] bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#0F0F0F] dark:text-[#F1F1F1] pb-16">
       {/* 🧭 Top Filter Chips & Filter Toggle Bar */}
-      <div className="sticky top-14 z-30 bg-[#FBF9F5]/98 dark:bg-[#0F0F0F]/98 backdrop-blur-md border-b border-[#EFECE6]/80 dark:border-white/10 px-4 md:px-6 py-2.5 transition-colors">
+      <div className="sticky top-14 z-30 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md border-b border-[#EFECE6] dark:border-white/10 px-4 md:px-6 py-2.5 transition-colors duration-300">
         <div className="max-w-[1190px] mx-auto flex items-center justify-between gap-3">
           <AnimatedTabs
             label="ประเภทผลการค้นหา"

@@ -506,7 +506,7 @@ export default function WatchClient({
             style={{
               top: playerHeight ? `${playerHeight}px` : '56.25vw',
             }}
-            className="sticky z-20 -mx-3.5 px-3.5 py-2.5 bg-[#FBF9F5] dark:bg-[#0F0F0F] border-b border-[#EFECE6]/80 dark:border-white/10 sm:mx-0 sm:px-0 md:static md:py-0.5 md:border-none md:bg-transparent md:dark:bg-transparent"
+            className="sticky z-20 -mx-3.5 px-3.5 py-2.5 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md border-b border-[#EFECE6] dark:border-white/10 transition-colors duration-300 sm:mx-0 sm:px-0 md:static md:py-0.5 md:border-none md:bg-transparent md:dark:bg-transparent md:backdrop-blur-none"
           >
             <AnimatedTabs
               tabs={RELATED_FILTERS}

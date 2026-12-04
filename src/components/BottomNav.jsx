@@ -25,7 +25,7 @@ export default function BottomNav() {
   ];
 
   return (
-    <footer className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md border-t border-[#EFECE6] dark:border-white/10 shadow-[0_-4px_20px_rgba(0,0,0,0.03)]">
+    <footer className="fixed bottom-0 left-0 right-0 z-40 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md border-t border-[#EFECE6] dark:border-white/10 transition-colors duration-300 shadow-[0_-4px_20px_rgba(0,0,0,0.03)]">
       <nav className="max-w-md mx-auto grid grid-cols-5 items-center h-14 sm:h-16 px-2 relative">
         {navItems.map((item) => {
           const Icon = item.icon;

@@ -1334,7 +1334,7 @@ export default function UploadPage() {
   return (
     <div className="min-h-screen bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#212529] dark:text-[#F1F1F1] pb-28 transition-colors duration-200">
       {/* Studio Sub-header */}
-      <div className="border-b border-[#EFECE6] dark:border-white/10 bg-white/90 dark:bg-[#181818]/90 backdrop-blur-md sticky top-14 z-30">
+      <div className="border-b border-[#EFECE6] dark:border-white/10 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md sticky top-14 z-30 transition-colors duration-300">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Link

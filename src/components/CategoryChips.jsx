@@ -49,12 +49,12 @@ export default function CategoryChips({ activeCategory = 'all', onSelectCategory
   };
 
   return (
-    <div className="sticky top-14 z-30 w-full bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md py-2 px-4 sm:px-6 border-b border-[#EFECE6] dark:border-white/10 select-none shadow-xs transition-colors">
+    <div className="sticky top-14 z-30 w-full bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md py-2 px-4 sm:px-6 border-b border-[#EFECE6] dark:border-white/10 select-none transition-colors duration-300">
       <div className="flex items-center gap-2 max-w-full">
         <div className="relative flex items-center flex-1 min-w-0">
           {/* Left Arrow (Desktop) */}
           {showLeftArrow && (
-            <div className="hidden sm:flex absolute left-0 top-0 bottom-0 items-center pr-4 bg-gradient-to-r from-[#FBF9F5] via-[#FBF9F5] dark:from-[#0F0F0F] dark:via-[#0F0F0F] to-transparent z-10">
+            <div className="hidden sm:flex absolute left-0 top-0 bottom-0 items-center pr-4 bg-gradient-to-r from-[#FBF9F5]/95 via-[#FBF9F5]/75 dark:from-[#0F0F0F]/95 dark:via-[#0F0F0F]/75 to-transparent z-10">
               <button
                 type="button"
                 aria-label="เลื่อนหมวดหมู่ไปทางซ้าย"
@@ -80,7 +80,7 @@ export default function CategoryChips({ activeCategory = 'all', onSelectCategory
 
           {/* Right Arrow (Desktop) */}
           {showRightArrow && (
-            <div className="hidden sm:flex absolute right-0 top-0 bottom-0 items-center pl-4 bg-gradient-to-l from-[#FBF9F5] via-[#FBF9F5] dark:from-[#0F0F0F] dark:via-[#0F0F0F] to-transparent z-10">
+            <div className="hidden sm:flex absolute right-0 top-0 bottom-0 items-center pl-4 bg-gradient-to-l from-[#FBF9F5]/95 via-[#FBF9F5]/75 dark:from-[#0F0F0F]/95 dark:via-[#0F0F0F]/75 to-transparent z-10">
               <button
                 type="button"
                 aria-label="เลื่อนหมวดหมู่ไปทางขวา"

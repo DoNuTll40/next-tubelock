@@ -58,7 +58,7 @@ export default function Sidebar() {
   // MINI RAIL SIDEBAR (Collapsed Desktop)
   if (!isExpanded) {
     return (
-      <aside className="sticky top-14 z-20 h-[calc(100dvh-56px)] w-[72px] shrink-0 select-none overflow-y-auto border-r border-[#EFECE6] bg-[#FBF9F5] dark:border-white/10 dark:bg-[#0F0F0F]">
+      <aside className="sticky top-14 z-20 h-[calc(100dvh-56px)] w-[72px] shrink-0 select-none overflow-y-auto border-r border-[#EFECE6] bg-[#FBF9F5]/95 backdrop-blur-md transition-colors duration-300 dark:border-white/10 dark:bg-[#0F0F0F]/95">
         <nav aria-label="เมนูหลัก" className="px-1.5 py-2.5">
           {[
             { label: 'เมนูหลัก', items: mainItems },
@@ -99,7 +99,7 @@ export default function Sidebar() {
 
   // EXPANDED FULL SIDEBAR (YouTube PC Style)
   return (
-    <aside className="flex flex-col w-56 shrink-0 py-2.5 px-3 sticky top-14 h-[calc(100vh-56px)] overflow-y-auto bg-[#FBF9F5] dark:bg-[#0F0F0F] border-r border-[#EFECE6] dark:border-white/10 select-none z-20">
+    <aside className="flex flex-col w-56 shrink-0 py-2.5 px-3 sticky top-14 h-[calc(100vh-56px)] overflow-y-auto bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md border-r border-[#EFECE6] dark:border-white/10 transition-colors duration-300 select-none z-20">
       {/* Main Navigation */}
       <div className="flex flex-col gap-0.5 pb-3 border-b border-[#EFECE6] dark:border-white/10">
         {mainItems.map((item) => {
