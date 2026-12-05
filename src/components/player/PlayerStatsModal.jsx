@@ -10,17 +10,19 @@ import styles from './PlayerStatsModal.module.css';
 
 const HISTORY_SECONDS = 28;
 const GRAPH_HEIGHT = 16;
-const BAR_STEP = 4;
+const GRAPH_PADDING = 2;
 
 function SignalHistory({ values, metric, label }) {
   const peak = Math.max(1, ...values);
   const firstSlot = HISTORY_SECONDS - values.length;
+  const baseline = GRAPH_HEIGHT - GRAPH_PADDING;
+  const maxBarHeight = baseline - GRAPH_PADDING;
 
   return (
     <svg
       className={styles.graph}
       data-history={metric}
-      viewBox={`0 0 ${HISTORY_SECONDS * BAR_STEP} ${GRAPH_HEIGHT}`}
+      viewBox={`0 0 ${HISTORY_SECONDS} ${GRAPH_HEIGHT}`}
       preserveAspectRatio="none"
       role="img"
       aria-label={`${label} ย้อนหลัง ${HISTORY_SECONDS} วินาที`}
@@ -28,9 +30,20 @@ function SignalHistory({ values, metric, label }) {
       <title>{`${label} · 1 แท่งต่อวินาที`}</title>
       {values.map((value, index) => {
         if (value == null) return null;
-        const height = Math.max(1, value / peak * GRAPH_HEIGHT);
-        const slot = firstSlot + index;
-        return <rect key={slot} x={slot * BAR_STEP} y={GRAPH_HEIGHT - height} width={BAR_STEP - 1} height={height} />;
+        const x = firstSlot + index + 0.5;
+        const height = value === 0 ? 0.1 : Math.max(1, (value / peak) * maxBarHeight);
+
+        return (
+          <line
+            key={x}
+            x1={x}
+            x2={x}
+            y1={baseline - height}
+            y2={baseline}
+            vectorEffect="non-scaling-stroke"
+            data-idle={value === 0 || undefined}
+          />
+        );
       })}
     </svg>
   );
@@ -96,23 +109,8 @@ export default function PlayerStatsModal({
   const frameCountRef = useRef(0);
   const lastFpsTimeRef = useRef(0);
   const copyTimeoutRef = useRef(null);
-  const scrollBodyRef = useRef(null);
-  const rowsRef = useRef(null);
 
   useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
-
-  useEffect(() => {
-    const body = scrollBodyRef.current;
-    const rows = rowsRef.current;
-    if (!isMobileView || !showStats || !body || !rows || typeof ResizeObserver === 'undefined') return;
-
-    const updateScrollable = () => body.toggleAttribute('data-scrollable', body.scrollHeight > body.clientHeight);
-    const observer = new ResizeObserver(updateScrollable);
-    observer.observe(body);
-    observer.observe(rows);
-    updateScrollable();
-    return () => observer.disconnect();
-  }, [isMobileView, showStats, stats.isHeavyCodec]);
 
   // 1. ISOLATED FPS TELEMETRY (Only re-renders PlayerStatsModal, ZERO VideoPlayer re-renders!)
   useEffect(() => {
@@ -441,8 +439,8 @@ export default function PlayerStatsModal({
         </div>
       </header>
 
-      <div className={styles.scrollBody} ref={scrollBodyRef}>
-        <dl className={styles.rows} ref={rowsRef}>
+      <div>
+        <dl className={styles.rows}>
           {rows.map(([label, value, tone, metric]) => (
             <div key={label} data-wide={Boolean(metric) || label === 'Video ID / sCPN' || label === 'Audio' || label === 'Date' || undefined}>
               <dt>{label}</dt>

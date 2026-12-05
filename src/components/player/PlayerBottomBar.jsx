@@ -81,7 +81,7 @@ export default function PlayerBottomBar({
 
   return (
     <div
-      inert={isMobileView && !isVisible ? true : undefined}
+      inert={!isVisible}
       className={`absolute bottom-0 left-0 right-0 ${
         isMobilePortrait
           ? 'px-0 pb-0 pt-6 flex-col-reverse gap-0'

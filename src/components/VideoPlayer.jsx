@@ -1085,7 +1085,7 @@ export default function VideoPlayer({
   }, [showControls]);
 
   const mobileControlsCanHide = isMobileView && !isScrubbing && !showSettingsMenu &&
-    !showStats && !isEnded && !isBuffering && !isSwitchingVideo;
+    !isEnded && !isBuffering && !isSwitchingVideo;
 
   const scheduleControlsHide = useCallback((delay) => {
     controlsTimeoutRef.current = setTimeout(() => {
@@ -1102,11 +1102,11 @@ export default function VideoPlayer({
     controlsTimeoutRef.current = null;
     const canHide = isMobileView
       ? mobileControlsCanHide
-      : isPlaying && !isScrubbing && !showSettingsMenu && !showStats;
+      : isPlaying && !isScrubbing && !showSettingsMenu;
     if (canHide) {
       scheduleControlsHide(customDelay || (isMobileView ? 4500 : 2800));
     }
-  }, [isPlaying, isScrubbing, showSettingsMenu, showStats, isMobileView, mobileControlsCanHide, scheduleControlsHide]);
+  }, [isPlaying, isScrubbing, showSettingsMenu, isMobileView, mobileControlsCanHide, scheduleControlsHide]);
 
   // Opening a sheet or starting a seek suspends the mobile timer. Closing it
   // gives the controls a fresh timeout, including while playback is paused.
@@ -3006,12 +3006,40 @@ export default function VideoPlayer({
     }
   }, [isMobileView, effectiveFullscreen, isMiniplayer, isSwitchingVideo, duration, src, targetInitialTime]);
 
-  const controlsVisible = showControls || (!isMobileView && !isPlaying);
+  const finishPlayback = () => {
+    if (isActive && repeatPlaylistVideo) {
+      replayVideo();
+      return;
+    }
+    const wasEnded = isEndedRef.current;
+    isEndedRef.current = true;
+    setIsEnded(true);
+    if (!wasEnded) {
+      setIsMobileEndScreenDismissed(false);
+    }
+    setIsPlaying(false);
+    if (playlistActive) setShowControls(true);
+    if (fadeBlackOverlayRef.current) {
+      fadeBlackOverlayRef.current.style.transition = 'opacity 200ms ease-out';
+      fadeBlackOverlayRef.current.style.opacity = '1';
+    }
+    if (nativeLooping) {
+      setTimeout(() => {
+        if (fadeBlackOverlayRef.current) {
+          fadeBlackOverlayRef.current.style.transition = 'opacity 400ms ease-out';
+          fadeBlackOverlayRef.current.style.opacity = '0';
+        }
+      }, 150);
+    }
+  };
+  const controlsVisible = showControls;
   const upNextVideo = playlistActive ? (playPlaylistNext ? playlistNextVideo : null) : relatedVideos?.[0] ?? null;
   const showEndScreen = isActive && isEnded && !nativeLooping && !repeatPlaylistVideo && !isSwitchingVideo && !isSwitchingVersion;
   const isMobileEndPromptOpen = Boolean(
     isMobileView && showEndScreen && !isMobileEndScreenDismissed && upNextVideo
   );
+  const topBarVisible = (effectiveFullscreen || isMobileView) && controlsVisible &&
+    !isMobileEndPromptOpen && !(isMobileView && isScrubbing);
   const isCropMode = aspectMode === 'crop';
   const coverVideoFrame = isCropMode || aspectMode === 'fill';
   const cropFrameScaleClass = isCropMode ? 'scale-[1.08]' : '';
@@ -3053,6 +3081,13 @@ export default function VideoPlayer({
         if (isMiniplayer || isMobileView) return;
         if (e?.nativeEvent?.pointerType === 'touch') return;
         resetControlsTimer();
+      }}
+      onPointerLeave={(event) => {
+        if (isMiniplayer || isMobileView || event.pointerType === 'touch' || isScrubbingRef.current || showSettingsMenu || contextMenu) return;
+        clearTimeout(controlsTimeoutRef.current);
+        controlsTimeoutRef.current = null;
+        showControlsRef.current = false;
+        setShowControls(false);
       }}
       className={
         isMiniplayer
@@ -3224,31 +3259,7 @@ export default function VideoPlayer({
           }
         }}
         onEnded={(event) => {
-          if (isSwitchingVideo || !event.currentTarget.ended) return;
-          if (isActive && repeatPlaylistVideo) {
-            replayVideo();
-            return;
-          }
-          const wasEnded = isEndedRef.current;
-          isEndedRef.current = true;
-          setIsEnded(true);
-          if (!wasEnded) {
-            setIsMobileEndScreenDismissed(false);
-          }
-          setIsPlaying(false);
-          if (playlistActive) setShowControls(true);
-          if (fadeBlackOverlayRef.current) {
-            fadeBlackOverlayRef.current.style.transition = 'opacity 200ms ease-out';
-            fadeBlackOverlayRef.current.style.opacity = '1';
-          }
-          if (nativeLooping) {
-            setTimeout(() => {
-              if (fadeBlackOverlayRef.current) {
-                fadeBlackOverlayRef.current.style.transition = 'opacity 400ms ease-out';
-                fadeBlackOverlayRef.current.style.opacity = '0';
-              }
-            }, 150);
-          }
+          if (!isSwitchingVideo && event.currentTarget.ended) finishPlayback();
         }}
         onSeeking={() => {
           isSeekingRef.current = true;
@@ -3668,7 +3679,7 @@ export default function VideoPlayer({
 
           {/* Top Bar: Fullscreen / Mobile */}
           <PlayerTopBar
-        showControls={controlsVisible && !isMobileEndPromptOpen && !(isMobileView && isScrubbing)}
+        showControls={topBarVisible}
         isFullscreen={effectiveFullscreen}
         isMobileView={isMobileView}
         isEnded={isEnded}
@@ -3747,7 +3758,7 @@ export default function VideoPlayer({
           hlsRef={hlsInstanceRef}
           hlsNetworkActivityRef={hlsNetworkActivityRef}
           containerRef={containerRef}
-          hasTopBar={effectiveFullscreen || isMobileView}
+          hasTopBar={topBarVisible}
           isMobileView={isMobileView}
           displayBelow={!isMobileView && !effectiveFullscreen && containerSize.height > 0 && containerSize.height < 375}
           videoRatio={videoRatio}
