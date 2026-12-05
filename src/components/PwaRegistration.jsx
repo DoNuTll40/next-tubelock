@@ -2,6 +2,24 @@
 
 import { useEffect } from 'react';
 
+// Capture the browser event before hydration and keep it across route changes.
+const captureInstallPrompt = `
+  (() => {
+    if (window.__tubelockInstall) return;
+    const state = window.__tubelockInstall = { prompt: null, installed: false };
+
+    window.addEventListener('beforeinstallprompt', (event) => {
+      if (window.location.pathname === '/install') event.preventDefault();
+      state.prompt = event;
+    });
+
+    window.addEventListener('appinstalled', () => {
+      state.prompt = null;
+      state.installed = true;
+    });
+  })();
+`;
+
 export default function PwaRegistration() {
   useEffect(() => {
     if (!window.matchMedia('(display-mode: standalone)').matches) return;
@@ -27,5 +45,5 @@ export default function PwaRegistration() {
     });
   }, []);
 
-  return null;
+  return <script dangerouslySetInnerHTML={{ __html: captureInstallPrompt }} />;
 }

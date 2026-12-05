@@ -28,11 +28,13 @@ import {
   registerMobilePreviewTarget,
   releaseActivePreview,
   scheduleDesktopPreview,
+  stopMobileFeedPreview,
   useFeedPreviewMode,
   useIsActivePreviewOwner,
   useIsMobilePreviewSuppressed,
 } from '@/lib/hoverPreviewPreference';
 import { formatResolutionBadge, encodeVideoSlug, isMatureVideo, getVideoResumeTime } from '@/lib/videoUtils';
+import { FEED_POSTER_WIDTHS } from '@/lib/feedPosterWidths';
 import { formatThaiRelativeTime, formatThaiViews } from '@/lib/formatThaiMeta';
 import { extractDominantColor } from '@/lib/colorExtractor';
 import { prewarmVideoSourceClient, invalidateClientVideoCache, preloadHlsModule } from '@/lib/playbackResolver';
@@ -47,6 +49,7 @@ const SaveToPlaylistModal = dynamic(() => import('@/components/playlist/SaveToPl
 
 // Module-level Set: track which video IDs are already pre-warmed this session
 const preWarmedIds = new Set();
+const feedPosterSizes = '(max-width: 575px) calc(100vw - 24px), (max-width: 767px) 560px, (max-width: 1279px) 50vw, 33vw';
 
 function VideoCard({
   video,
@@ -58,6 +61,7 @@ function VideoCard({
   enablePrewarm = true,
   progressPctOverride = null,
   thumbnailOverlay = null,
+  prioritizeThumbnail = false,
   renderMeta = null,
   renderMenu = null,
   isMenuOpen = false,
@@ -152,6 +156,7 @@ function VideoCard({
       !e.shiftKey &&
       !e.altKey
     ) {
+      if (feedPreviewMode === 'mobile') stopMobileFeedPreview();
       handlePreWarmImmediate();
       if (typeof watchUrl === 'string' && watchUrl.startsWith('/watch/') && safeId) {
         const isAlreadyOnWatchPage =
@@ -214,11 +219,13 @@ function VideoCard({
   };
 
   const handleThumbnailLoaded = () => {
+    if (feedPreviewMode === 'mobile') return;
     if (cardRef.current?.matches(':hover, :focus-within')) ensureDominantColor();
   };
 
   // Pre-warm: ดึง source URL ล่วงหน้าเฉพาะตอนตั้งใจ hover หรือกดคลิกบนเดสก์ท็อป (ไม่ยิงตอนแตะเลื่อนฟีดบนมือถือ)
   const handlePreWarm = () => {
+    if (feedPreviewMode === 'mobile') return;
     ensureDominantColor();
     if (!enablePrewarm || !video?.id || preWarmedIds.has(video.id)) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
@@ -285,6 +292,9 @@ function VideoCard({
   const effectiveThumbnail = isMature
     ? (allow18Plus ? `/api/videos/${videoId}/poster` : posterReady ? currentPoster.url : null)
     : video.thumbnail_url || (video.id ? `/streams/stream_vid_${video.id}/poster.jpg` : null);
+  const feedPosterSrcSet = prioritizeThumbnail && !isMature && /^\/streams\/stream_vid_\d+(?:_v\d+)?\/poster\.jpg$/i.test(effectiveThumbnail)
+    ? FEED_POSTER_WIDTHS.map((width) => `${effectiveThumbnail}?w=${width} ${width}w`).join(', ')
+    : undefined;
   const is4K = resBadge === '4K';
   const is2K = resBadge === '2K';
 
@@ -745,7 +755,7 @@ function VideoCard({
       className={`flex flex-col self-start group relative select-none rounded-2xl p-2 yt-card-hover cursor-pointer ${showMenu || isMenuOpen ? 'z-30' : ''}`}
       onMouseEnter={handlePreWarm}
       onMouseLeave={handlePreWarmCancel}
-      onMouseDown={handlePreWarmImmediate}
+      onMouseDown={feedPreviewMode === 'mobile' ? undefined : handlePreWarmImmediate}
       onFocus={handlePreWarm}
       style={cardHoverStyle}
     >
@@ -758,6 +768,8 @@ function VideoCard({
           <>
             <BrowserMediaImage
               src={effectiveThumbnail}
+              srcSet={feedPosterSrcSet}
+              sizes={feedPosterSrcSet ? feedPosterSizes : undefined}
               alt=""
               aria-hidden="true"
               crossOrigin="anonymous"
@@ -769,12 +781,15 @@ function VideoCard({
             <BrowserMediaImage
               ref={imgRef}
               src={effectiveThumbnail}
+              srcSet={feedPosterSrcSet}
+              sizes={feedPosterSrcSet ? feedPosterSizes : undefined}
               alt={video.title}
               crossOrigin="anonymous"
               onLoad={handleThumbnailLoaded}
               onError={() => setImgError(true)}
               className="relative z-10 w-full h-full object-contain drop-shadow-sm transition-all duration-300"
-              loading="lazy"
+              loading={prioritizeThumbnail ? 'eager' : 'lazy'}
+              fetchPriority={prioritizeThumbnail ? 'high' : undefined}
               decoding="async"
             />
           </>

@@ -1,5 +1,6 @@
 .track {
   --progress-split: 0;
+  --reel-progress: 0;
   --preview-inset: 12px;
   --preview-lift: 6px;
   --preview-height-reduction: 0px;
@@ -32,7 +33,9 @@
 .fill {
   display: block;
   height: 100%;
-  width: clamp(0%, calc((var(--visible-progress) * var(--segment-count) - var(--segment-index)) * 100%), 100%);
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(clamp(0, calc(var(--visible-progress) * var(--segment-count) - var(--segment-index)), 1));
   border-radius: inherit;
   background: #ff7a00;
 }

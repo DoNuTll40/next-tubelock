@@ -3,6 +3,7 @@ export default function manifest() {
     id: '/',
     name: 'TubeLock',
     short_name: 'TubeLock',
+    description: 'เปิด TubeLock จากไอคอนบนเครื่อง แล้วดูวิดีโอต่อในหน้าต่างแอป',
     lang: 'th',
     start_url: '/',
     scope: '/',
@@ -16,5 +17,21 @@ export default function manifest() {
       type: 'image/png',
       purpose: 'any',
     })),
+    screenshots: [
+      {
+        src: '/images/install/feed-mobile.jpg',
+        sizes: '412x823',
+        type: 'image/jpeg',
+        form_factor: 'narrow',
+        label: 'หน้าฟีด TubeLock บนมือถือ',
+      },
+      {
+        src: '/images/install/player-desktop.jpg',
+        sizes: '1280x720',
+        type: 'image/jpeg',
+        form_factor: 'wide',
+        label: 'ตัวเล่นวิดีโอ TubeLock บนเดสก์ท็อป',
+      },
+    ],
   };
 }

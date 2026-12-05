@@ -3,9 +3,12 @@ import fs from 'node:fs/promises';
 import { compileFunction } from 'node:vm';
 import test from 'node:test';
 
-const source = await fs.readFile(new URL('../src/app/api/videos/route.js', import.meta.url), 'utf8');
+const [routeSource, feedSource] = await Promise.all([
+  fs.readFile(new URL('../src/app/api/videos/route.js', import.meta.url), 'utf8'),
+  fs.readFile(new URL('../src/lib/homeFeed.js', import.meta.url), 'utf8'),
+]);
 
-// Run the actual handler body with every import replaced: no database or network is reachable.
+// Run the actual handler and feed loader with their external dependencies replaced.
 function loadHandler({
   userId = null,
   queryError = null,
@@ -37,7 +40,7 @@ function loadHandler({
     rankHomeFeedVideos: rows => rows,
     resolveServerMaturePreference: async () => maturePref,
   };
-  const body = source.replace(/^import .*;\r?\n/gm, '').replace('export async function GET', 'async function GET');
+  const body = `${feedSource}\n${routeSource}`.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const GET = compileFunction(`${body}\nreturn GET;`, Object.keys(dependencies))(...Object.values(dependencies));
   return { GET, queries, connections: () => connections };
 }

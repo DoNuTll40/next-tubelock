@@ -1,0 +1,1 @@
+export const FEED_POSTER_WIDTHS = [384, 512, 640, 768, 960, 1200];

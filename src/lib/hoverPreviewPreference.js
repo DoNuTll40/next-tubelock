@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react';
 
 const SETTINGS_KEY = 'tubelock_settings';
-const ACTIVE_PREVIEW_LISTENERS = new Set();
+const ACTIVE_PREVIEW_LISTENERS = new Map();
 let activePreviewOwner = null;
 let activePreviewSource = null; // 'desktop' | 'mobile' | null
 
@@ -44,7 +44,7 @@ export function invalidatePreviewPayload(videoId) {
  */
 export function fetchVideoPreviewClient(
   videoId,
-  { unmasked = false, forceFresh = false } = {}
+  { unmasked = false, forceFresh = false, signal } = {}
 ) {
   const idStr = String(videoId || '');
   if (!idStr) return Promise.resolve({ available: false });
@@ -56,7 +56,7 @@ export function fetchVideoPreviewClient(
     const cached = getCachedPreviewPayload(idStr, { unmasked });
     if (cached) return Promise.resolve(cached);
     const inflight = previewInFlightClient.get(key);
-    if (inflight) return inflight;
+    if (inflight && inflight.signal === signal && !signal?.aborted) return inflight.promise;
   }
 
   const query = new URLSearchParams({ format: 'json' });
@@ -66,6 +66,8 @@ export function fetchVideoPreviewClient(
   const promise = fetch(`/api/videos/${encodeURIComponent(idStr)}/preview?${query.toString()}`, {
     method: 'GET',
     cache: 'no-store',
+    priority: 'low',
+    signal,
   })
     .then(async (res) => {
       if (res.status === 401 || res.status === 403) {
@@ -73,7 +75,7 @@ export function fetchVideoPreviewClient(
       }
       if (!res.ok) return { available: false };
       const data = await res.json().catch(() => null);
-      if (data && typeof data === 'object') {
+      if (!signal?.aborted && data && typeof data === 'object') {
         previewPayloadCache.set(key, {
           data,
           expiresAt: Date.now() + (data.available ? PAYLOAD_POSITIVE_TTL_MS : PAYLOAD_NEGATIVE_TTL_MS),
@@ -84,49 +86,51 @@ export function fetchVideoPreviewClient(
     })
     .catch(() => ({ available: false }))
     .finally(() => {
-      if (previewInFlightClient.get(key) === promise) {
+      if (previewInFlightClient.get(key)?.promise === promise) {
         previewInFlightClient.delete(key);
       }
     });
 
-  previewInFlightClient.set(key, promise);
+  previewInFlightClient.set(key, { promise, signal });
   return promise;
 }
 
-function notifyActivePreviewListeners() {
-  for (const listener of ACTIVE_PREVIEW_LISTENERS) {
-    try {
-      listener();
-    } catch {}
+function changeActivePreview(ownerId, source) {
+  const previousOwner = activePreviewOwner;
+  activePreviewOwner = ownerId;
+  activePreviewSource = source;
+  if (previousOwner === ownerId) return;
+
+  for (const changedOwner of [previousOwner, ownerId]) {
+    ACTIVE_PREVIEW_LISTENERS.get(changedOwner)?.forEach((listener) => listener());
   }
 }
 
 export function claimActivePreview(ownerId, source = 'desktop') {
   if (activePreviewOwner === ownerId && activePreviewSource === source) return;
-  activePreviewOwner = ownerId;
-  activePreviewSource = source;
-  notifyActivePreviewListeners();
+  changeActivePreview(ownerId, source);
 }
 
 export function releaseActivePreview(ownerId) {
   if (activePreviewOwner !== ownerId) return;
-  activePreviewOwner = null;
-  activePreviewSource = null;
-  notifyActivePreviewListeners();
+  changeActivePreview(null, null);
 }
 
 export function clearAllActivePreviews() {
   if (activePreviewOwner === null) return;
-  activePreviewOwner = null;
-  activePreviewSource = null;
-  notifyActivePreviewListeners();
+  changeActivePreview(null, null);
 }
 
 export function useIsActivePreviewOwner(ownerId) {
   return useSyncExternalStore(
     (onStoreChange) => {
-      ACTIVE_PREVIEW_LISTENERS.add(onStoreChange);
-      return () => ACTIVE_PREVIEW_LISTENERS.delete(onStoreChange);
+      const listeners = ACTIVE_PREVIEW_LISTENERS.get(ownerId) ?? new Set();
+      ACTIVE_PREVIEW_LISTENERS.set(ownerId, listeners);
+      listeners.add(onStoreChange);
+      return () => {
+        listeners.delete(onStoreChange);
+        if (listeners.size === 0) ACTIVE_PREVIEW_LISTENERS.delete(ownerId);
+      };
     },
     () => activePreviewOwner === ownerId,
     () => false
@@ -316,6 +320,7 @@ const mobileRegistry = new Map(); // ownerId -> { element, ratio }
 const elementToOwner = new WeakMap();
 let mobileObserver = null;
 let mobileSettleTimer = null;
+let mobileSettleAt = 0;
 let mobileListenersAttached = false;
 
 function isOnWatchRoute() {
@@ -339,19 +344,13 @@ export function setMobilePreviewSuppressed(reason, suppressed) {
   const had = mobileSuppressReasons.has(key);
   if (suppressed) {
     mobileSuppressReasons.add(key);
-    if (mobileSettleTimer) {
-      clearTimeout(mobileSettleTimer);
-      mobileSettleTimer = null;
-    }
-    if (activePreviewSource === 'mobile') {
-      clearAllActivePreviews();
-    }
+    stopMobileFeedPreview();
     if (!had) notifyMobileSuppressListeners();
   } else if (had) {
     mobileSuppressReasons.delete(key);
     notifyMobileSuppressListeners();
     if (!isMobilePreviewSuppressed() && mobileRegistry.size > 0) {
-      scheduleMobileSettle(MOBILE_SETTLE_MS);
+      scheduleMobileSettle();
     }
   }
 }
@@ -404,35 +403,46 @@ function pickBestMobileCard() {
   }
 }
 
-function scheduleMobileSettle(delayMs = MOBILE_SETTLE_MS) {
-  if (mobileSettleTimer) clearTimeout(mobileSettleTimer);
+function finishMobileSettle() {
+  mobileSettleTimer = null;
+  const remaining = mobileSettleAt - performance.now();
+  if (remaining > 0) {
+    mobileSettleTimer = setTimeout(finishMobileSettle, remaining);
+  } else {
+    pickBestMobileCard();
+  }
+}
+
+function scheduleMobileSettle() {
   if (isMobilePreviewSuppressed()) {
-    mobileSettleTimer = null;
-    if (activePreviewSource === 'mobile') clearAllActivePreviews();
+    stopMobileFeedPreview();
     return;
   }
-  mobileSettleTimer = setTimeout(() => {
+  // Keep one timer during a scroll burst. Only the idle deadline moves.
+  mobileSettleAt = performance.now() + MOBILE_SETTLE_MS;
+  mobileSettleTimer ??= setTimeout(finishMobileSettle, MOBILE_SETTLE_MS);
+}
+
+export function stopMobileFeedPreview() {
+  if (mobileSettleTimer !== null) {
+    clearTimeout(mobileSettleTimer);
     mobileSettleTimer = null;
-    pickBestMobileCard();
-  }, delayMs);
+  }
+  if (activePreviewSource === 'mobile') clearAllActivePreviews();
 }
 
 function handleMobileScrollOrTouch() {
   if (activePreviewSource === 'mobile') {
     clearAllActivePreviews();
   }
-  scheduleMobileSettle(MOBILE_SETTLE_MS);
+  scheduleMobileSettle();
 }
 
 function handleMobileVisibility() {
   if (document.hidden) {
-    if (mobileSettleTimer) {
-      clearTimeout(mobileSettleTimer);
-      mobileSettleTimer = null;
-    }
-    if (activePreviewSource === 'mobile') clearAllActivePreviews();
+    stopMobileFeedPreview();
   } else if (mobileRegistry.size > 0) {
-    scheduleMobileSettle(MOBILE_SETTLE_MS);
+    scheduleMobileSettle();
   }
 }
 
@@ -452,7 +462,7 @@ function ensureMobileCoordinator() {
           }
         }
         if (mobileRegistry.size > 0 && !mobileSettleTimer) {
-          scheduleMobileSettle(MOBILE_SETTLE_MS);
+          scheduleMobileSettle();
         }
       },
       { threshold: [0, 0.5, 0.7, 0.85, 1] }
@@ -470,10 +480,7 @@ function ensureMobileCoordinator() {
 
 function teardownMobileCoordinatorIfEmpty() {
   if (mobileRegistry.size > 0) return;
-  if (mobileSettleTimer) {
-    clearTimeout(mobileSettleTimer);
-    mobileSettleTimer = null;
-  }
+  stopMobileFeedPreview();
   if (mobileObserver) {
     mobileObserver.disconnect();
     mobileObserver = null;

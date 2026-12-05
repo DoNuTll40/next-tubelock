@@ -35,6 +35,7 @@ export async function proxy(request) {
 
   const isPublicPath =
     pathname === '/' ||
+    (isReadRequest && pathname === '/install') ||
     isMaintenanceCron ||
     pathname.startsWith('/results') ||
     pathname.startsWith('/api/search') ||

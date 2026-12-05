@@ -6,11 +6,39 @@ import { getDb } from '@/lib/db';
 import { getGraphToken, getUserDriveId } from '@/lib/onedriveServer';
 import { assetCache, isTempauthValid, sourceCache, wrapWithWorkerCache } from '@/lib/videoSourceService';
 import { canViewVideo, normalizeVideoVisibility } from '@/lib/videoVisibility';
+import { FEED_POSTER_WIDTHS } from '@/lib/feedPosterWidths';
 
 export const dynamic = 'force-dynamic';
 
 const ACCESS_TTL_MS = 30 * 1000;
 const NO_STORE = 'private, no-store';
+
+async function resizeFeedPoster(url, width, cacheControl) {
+  try {
+    const source = new URL(url);
+    if (source.protocol !== 'https:' || !/\.(?:sharepoint\.com|sharepoint-df\.com|1drv\.com)$/i.test(source.hostname)) {
+      return null;
+    }
+    const response = await fetch(source, {
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/')) return null;
+
+    const { default: sharp } = await import('sharp');
+    const image = await sharp(Buffer.from(await response.arrayBuffer()), { limitInputPixels: 20_000_000 })
+      .resize({ width, withoutEnlargement: true })
+      .webp({ quality: 78 })
+      .toBuffer();
+
+    return new Response(image, {
+      headers: { 'Content-Type': 'image/webp', 'Cache-Control': cacheControl },
+    });
+  } catch {
+    return null;
+  }
+}
 
 function forbidden() {
   return new NextResponse('Forbidden', { status: 403, headers: { 'Cache-Control': NO_STORE } });
@@ -31,6 +59,9 @@ export async function GET(request, context) {
     const folderName = path[0]; // e.g. 'stream_vid_823'
     const fileName = path.slice(1).join('/'); // e.g. 'poster.jpg' หรือ '1080p/001.ts'
     const isPreview = isPreviewImage(fileName);
+    const posterWidth = isPreview && fileName.toLowerCase() === 'poster.jpg'
+      ? Number(request.nextUrl.searchParams.get('w'))
+      : 0;
     const cacheKey = `${folderName}/${fileName}`.toLowerCase();
     const restrictedPoster = () => redirectAsset(new URL(RESTRICTED_POSTER, request.url));
     function redirectAsset(url, previewAccessUntil = 0) {
@@ -47,10 +78,13 @@ export async function GET(request, context) {
       const session = await sessionPromise;
       return canViewVideo(video, session?.id, Boolean(session?.isAdmin));
     };
-    const redirectToFile = (url, isPrivate, accessUntil) => redirectAsset(
-      wrapWithWorkerCache(fileName, url),
-      isPreview && !isPrivate ? accessUntil : 0
-    );
+    const redirectToFile = async (url, isPrivate, accessUntil) => {
+      const response = redirectAsset(wrapWithWorkerCache(fileName, url), isPreview && !isPrivate ? accessUntil : 0);
+      if (!isPrivate && FEED_POSTER_WIDTHS.includes(posterWidth)) {
+        return await resizeFeedPoster(url, posterWidth, response.headers.get('Cache-Control')) ?? response;
+      }
+      return response;
+    };
     const rememberAsset = (video, url, checkedAt, expiresAt) => {
       const isPrivate = normalizeVideoVisibility(video.visibility) === 'private';
       const accessUntil = checkedAt + ACCESS_TTL_MS;

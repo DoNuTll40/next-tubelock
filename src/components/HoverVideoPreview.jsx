@@ -74,6 +74,7 @@ function HoverVideoPreviewPlayer({
     const videoId = video?.id;
     if (!el || !videoId) return undefined;
 
+    const previewRequest = new AbortController();
     let cancelled = false;
     let hlsInstance = null;
     let highlightBlobUrl = null;
@@ -118,6 +119,7 @@ function HoverVideoPreviewPlayer({
 
     const cleanupPlayback = () => {
       cancelled = true;
+      previewRequest.abort();
       releaseMedia();
     };
 
@@ -158,7 +160,10 @@ function HoverVideoPreviewPlayer({
     };
 
     const markWaiting = () => {
-      if (!cancelled) setIsBuffering(true);
+      if (!cancelled) {
+        stopProgressLoop();
+        setIsBuffering(true);
+      }
     };
 
     const markFailed = () => {
@@ -182,7 +187,9 @@ function HoverVideoPreviewPlayer({
 
       invalidatePreviewPayload(videoId);
       const unmasked = Boolean(isMature && !allow18Plus && revealedManually);
-      const fresh = await fetchVideoPreviewClient(videoId, { unmasked, forceFresh: true });
+      const fresh = await fetchVideoPreviewClient(videoId, {
+        unmasked, forceFresh: true, signal: previewRequest.signal,
+      });
       if (!cancelled) await playPayload(fresh, { allowRetry: false });
     };
 
@@ -307,7 +314,7 @@ function HoverVideoPreviewPlayer({
       const unmasked = Boolean(isMature && !allow18Plus && revealedManually);
       // Load hls.js in parallel with single-shot preview API so there is ZERO sequential waterfall
       const hlsModulePromise = preloadHlsModule().catch(() => null);
-      const payload = await fetchVideoPreviewClient(videoId, { unmasked });
+      const payload = await fetchVideoPreviewClient(videoId, { unmasked, signal: previewRequest.signal });
       if (cancelled) return;
       if (!payload?.available) {
         markFailed();

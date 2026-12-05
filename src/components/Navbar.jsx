@@ -4,7 +4,7 @@ import BrowserMediaImage from '@/components/BrowserMediaImage';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { User, Menu, Search, Mic, Plus, Bell, X } from 'lucide-react';
+import { User, Menu, Search, Mic, Plus, Bell, X, Download } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useSidebar } from '@/context/SidebarContext';
 import { useViewMode } from '@/context/ViewModeContext';
@@ -304,6 +304,16 @@ export default function Navbar({ session }) {
               <Bell className="w-5 h-5" />
             </button>
           )}
+
+          <Link
+            href="/install"
+            prefetch={false}
+            aria-label="ติดตั้ง TubeLock"
+            title="ติดตั้ง TubeLock"
+            className="grid size-9 shrink-0 place-items-center rounded-full text-[#212529] transition hover:bg-[#EFECE6] focus-visible:outline-2 focus-visible:outline-[#FF7A00] dark:text-[#F1F1F1] dark:hover:bg-[#222222] [@media(display-mode:standalone)]:hidden"
+          >
+            <Download aria-hidden="true" className="size-[18px]" />
+          </Link>
 
           {/* Gravatar Avatar (Avatar-only below xl to keep navbar spacious; full name/email pill on xl+) */}
           <Link
