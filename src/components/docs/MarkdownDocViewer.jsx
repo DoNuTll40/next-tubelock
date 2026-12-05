@@ -59,7 +59,7 @@ export default async function MarkdownDocViewer({
 
         {/* 📖 Rendered Markdown Prose HTML with clean styles */}
         <div
-          className="prose-clean text-[#4A453E] dark:text-[#CCCCCC] text-xs sm:text-sm leading-[1.85]
+          className="prose-clean text-[#4A453E] dark:text-[#CCCCCC] text-xs sm:text-sm leading-[1.85] [overflow-wrap:anywhere]
             [&_h1]:text-2xl [&_h1]:sm:text-3xl [&_h1]:font-bold [&_h1]:tracking-tight [&_h1]:text-[#1F1E1C] [&_h1]:dark:text-[#F1F1F1] [&_h1]:mb-3
             [&_h2]:text-base [&_h2]:sm:text-lg [&_h2]:font-bold [&_h2]:tracking-tight [&_h2]:text-[#1F1E1C] [&_h2]:dark:text-[#F1F1F1] [&_h2]:pb-1.5 [&_h2]:border-b [&_h2]:border-[#EFECE6] [&_h2]:dark:border-white/10 [&_h2]:mt-8 [&_h2]:mb-3
             [&_h3]:text-sm [&_h3]:font-bold [&_h3]:text-[#1F1E1C] [&_h3]:dark:text-[#F1F1F1] [&_h3]:mt-6 [&_h3]:mb-2
@@ -72,6 +72,7 @@ export default async function MarkdownDocViewer({
             [&_blockquote]:px-4 [&_blockquote]:py-3 [&_blockquote]:text-xs [&_blockquote]:sm:text-[13px] [&_blockquote>p:first-child]:mt-0 [&_blockquote>p:last-child]:mb-0
             [&_blockquote_strong]:text-[#9C4300] [&_blockquote_strong]:dark:text-[#FF7A00]
             [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-black/5 [&_code]:dark:bg-white/10 [&_code]:font-mono [&_code]:text-[11px] [&_code]:text-[#1F1E1C] [&_code]:dark:text-[#F1F1F1]
+            [&_:not(pre)>code]:box-decoration-clone [&_pre]:max-w-full [&_pre]:overflow-x-auto
             [&_hr]:border-[#EFECE6] [&_hr]:dark:border-white/10 [&_hr]:my-6
             [&_table]:w-full [&_table]:text-left [&_table]:text-xs [&_table]:border-collapse [&_table]:my-4 [&_table]:rounded-lg [&_table]:border [&_table]:border-[#EFECE6] [&_table]:dark:border-white/10
             [&_th]:py-2.5 [&_th]:px-3.5 [&_th]:bg-black/[0.02] [&_th]:dark:bg-white/[0.04] [&_th]:text-[#1F1E1C] [&_th]:dark:text-[#F1F1F1] [&_th]:font-semibold [&_th]:border-b [&_th]:border-[#EFECE6] [&_th]:dark:border-white/10

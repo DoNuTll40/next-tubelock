@@ -185,7 +185,7 @@ export default function TubelockDocsShell({ nav = [], children }) {
         )}
 
         {/* 📖 Center Main Content */}
-        <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-12 py-8 sm:py-6">
+        <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-12 py-8 sm:pt-6 sm:pb-4">
           {children}
         </main>
       </div>
