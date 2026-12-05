@@ -83,6 +83,41 @@ test('counts only contiguous media buffer at the playhead', () => {
   assert.equal(getMediaBufferAhead(media, 12), 8);
 });
 
+test('lets the final video frame finish when Hi-Res runs out just before the end', async (t) => {
+  const { video, audio, controller, status } = makePlayer(t, { time: 59.98 });
+  video.readyState = 2;
+  audio.readyState = 2;
+  controller.play();
+  await setImmediate();
+  assert.equal(status(), 'ready');
+  assert.equal(video.playCalls, 1);
+  assert.equal(audio.playCalls, 0);
+});
+
+test('lets a video-only tail play when the shorter lossless track runs out', async (t) => {
+  const { video, audio, controller, status } = makePlayer(t, { duration: 120.286833, time: 119.2 });
+  audio.duration = 119.386667;
+  audio.readyState = 2;
+  video.readyState = 2;
+
+  controller.play();
+  await setImmediate();
+  video.emit('waiting');
+  assert.equal(status(), 'ready');
+  assert.equal(video.paused, false);
+  assert.equal(audio.playCalls, 0);
+});
+
+test('still waits when the shorter track runs out away from the video tail', (t) => {
+  const { video, audio, controller, status } = makePlayer(t, { duration: 120.286833, time: 113 });
+  audio.duration = 113.15;
+  audio.readyState = 2;
+
+  controller.play();
+  assert.equal(status(), 'loading');
+  assert.equal(video.playCalls, 0);
+});
+
 test('holds video and leaves its AAC muted until Hi-Res has a continuous buffer', async (t) => {
   const { video, audio, controller, status } = makePlayer(t, { buffered: [[0, 11], [20, 60]] });
   controller.play();

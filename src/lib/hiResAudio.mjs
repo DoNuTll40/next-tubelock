@@ -4,6 +4,7 @@ const SEEK_DRIFT_SECONDS = 0.35;
 const RESUME_DRIFT_SECONDS = 0.08;
 const CLOCK_DRIFT_SECONDS = 0.06;
 const END_TOLERANCE_SECONDS = 0.05;
+const MAX_VIDEO_TAIL_SECONDS = 1.5;
 
 export function getMediaBufferAhead(media, time) {
   const ranges = media?.buffered;
@@ -64,9 +65,19 @@ export function connectHiResAudio(video, audio, {
     });
   }
 
+  function canFinishWithoutAudio(time, buffer) {
+    const audioRemaining = Number.isFinite(audio.duration) ? audio.duration - time : Infinity;
+    if (audioRemaining <= (audio.ended ? LOW_BUFFER_SECONDS : END_TOLERANCE_SECONDS)) return true;
+
+    // Some muxed HLS clips have a short video-only tail after the external track ends.
+    const videoRemaining = video.duration - time;
+    return videoRemaining >= 0 && videoRemaining <= MAX_VIDEO_TAIL_SECONDS &&
+      Math.min(audioRemaining, videoRemaining) <= LOW_BUFFER_SECONDS && buffer <= END_TOLERANCE_SECONDS;
+  }
+
   function update() {
     if (!playRequested || status === 'error' || video.ended) return;
-    if (!isActive() || video.readyState < 3 || video.seeking || video.error || audio.readyState < 1 || audio.seeking) {
+    if (!isActive() || video.readyState < 2 || video.seeking || video.error) {
       hold('loading');
       return;
     }
@@ -74,13 +85,15 @@ export function connectHiResAudio(video, audio, {
     const time = video.currentTime;
     const rate = video.playbackRate;
     const remaining = Number.isFinite(audio.duration) ? audio.duration - time : Infinity;
-    // The actual lossless track can end slightly before the last video frame.
-    const audioFinished = remaining <= (audio.ended ? LOW_BUFFER_SECONDS : END_TOLERANCE_SECONDS);
-    if (audioFinished) {
+    const buffer = getMediaBufferAhead(audio, time);
+    if (canFinishWithoutAudio(time, buffer)) {
       if (!pendingStart && !running) start(true);
       return;
     }
-    const buffer = getMediaBufferAhead(audio, time);
+    if (video.readyState < 3 || audio.readyState < 1 || audio.seeking) {
+      hold('loading');
+      return;
+    }
     const drift = audio.currentTime - time;
     const warmup = Math.min(START_BUFFER_SECONDS * rate, remaining - END_TOLERANCE_SECONDS);
     if (running) {
@@ -137,7 +150,13 @@ export function connectHiResAudio(video, audio, {
   }
 
   function onWaiting() {
-    if (playRequested && status !== 'error' && !video.ended && !audio.ended) hold('loading');
+    if (!playRequested || status === 'error' || video.ended) return;
+    const time = video.currentTime;
+    if (canFinishWithoutAudio(time, getMediaBufferAhead(audio, time))) {
+      update();
+    } else if (!audio.ended) {
+      hold('loading');
+    }
   }
 
   function onVideoSeeking() {

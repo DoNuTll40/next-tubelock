@@ -20,6 +20,7 @@ import {
 import { preloadHlsModule } from '@/lib/playbackResolver';
 import { connectHiResAudio } from '@/lib/hiResAudio.mjs';
 import { createHlsNetworkActivity } from '@/lib/hlsNetworkActivity.mjs';
+import { registerMuxedHlsTail } from '@/lib/hlsVideoTail.mjs';
 import { useSession } from '@/context/SessionContext';
 import {
   formatTime,
@@ -1337,6 +1338,7 @@ export default function VideoPlayer({
           });
 
           const collector = createHlsNetworkActivity();
+          registerMuxedHlsTail(hls, Hls.Events, Hls.ErrorDetails.BUFFER_APPEND_NO_PROGRESS);
           hlsNetworkActivityRef.current = { hls, collector };
           hls.on(Hls.Events.FRAG_LOADED, (_event, data) => collector.recordFragment(data));
 
@@ -3155,7 +3157,7 @@ export default function VideoPlayer({
             return;
           }
           const isAtEnd = v.ended || isEndedRef.current ||
-            (!playlistActive && v.duration > 0 && v.currentTime >= v.duration - 0.5);
+            (!isHiResActive && !playlistActive && v.duration > 0 && v.currentTime >= v.duration - 0.5);
 
           if (isAtEnd) {
             const wasEnded = isEndedRef.current;
