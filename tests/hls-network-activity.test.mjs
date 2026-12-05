@@ -14,7 +14,7 @@ function createFixture() {
 
 test('HLS network history sums fragment bytes by completed second and distinguishes idle from unobserved seconds', () => {
   const activity = createFixture();
-  assert.deepEqual(activity.read(), { history: Array(28).fill(null), bitrateKbps: 0 });
+  assert.deepEqual(activity.read(), { history: Array(28).fill(null) });
 
   activity.recordFragment({
     frag: { type: 'main', sn: 1, duration: 2, stats: { loaded: 512_000, total: 700_000 } },
@@ -29,13 +29,11 @@ test('HLS network history sums fragment bytes by completed second and distinguis
   activity.recordFragment({ frag: { type: 'main', sn: 'initSegment', duration: 3, stats: { loaded: 512 } } });
   assert.deepEqual(activity.read(), {
     history: [...Array(27).fill(null), 501],
-    bitrateKbps: 2048,
   });
 
   activity.advance(2000);
   assert.deepEqual(activity.read(), {
     history: [...Array(25).fill(null), 501, 0.5, 0],
-    bitrateKbps: 2048,
   });
 });
 
@@ -49,7 +47,6 @@ test('HLS network history uses payload bytes for missing loader data and ignores
 
   activity.advance(1000);
   assert.equal(activity.read().history.at(-1), 1.75);
-  assert.equal(activity.read().bitrateKbps, 16);
 });
 
 test('HLS network history measures each part independently and drops buckets outside the window', () => {
@@ -61,7 +58,6 @@ test('HLS network history measures each part independently and drops buckets out
   activity.advance(28_000);
   assert.deepEqual(activity.read(), {
     history: [3, ...Array(27).fill(0)],
-    bitrateKbps: 33,
   });
 
   activity.advance(1000);

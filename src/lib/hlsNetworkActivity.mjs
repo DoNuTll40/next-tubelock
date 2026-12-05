@@ -5,7 +5,6 @@ const BYTES_PER_KB = 1024;
 export function createHlsNetworkActivity(now = () => performance.now()) {
   const startedAt = now();
   const bytesBySecond = new Map();
-  let bitrateKbps = 0;
 
   function currentSecond() {
     const second = Math.floor((now() - startedAt) / BUCKET_MS);
@@ -27,11 +26,6 @@ export function createHlsNetworkActivity(now = () => performance.now()) {
 
     const second = currentSecond();
     bytesBySecond.set(second, (bytesBySecond.get(second) ?? 0) + bytes);
-
-    const duration = part?.duration ?? frag?.duration;
-    if (frag?.type === 'main' && frag.sn !== 'initSegment' && Number.isFinite(duration) && duration > 0) {
-      bitrateKbps = Math.round((bytes * 8) / (duration * 1000));
-    }
   }
 
   function read() {
@@ -41,7 +35,7 @@ export function createHlsNetworkActivity(now = () => performance.now()) {
       return second < 0 ? null : (bytesBySecond.get(second) ?? 0) / BYTES_PER_KB;
     });
 
-    return { history, bitrateKbps };
+    return { history };
   }
 
   return { recordFragment, read };

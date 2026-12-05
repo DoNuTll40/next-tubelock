@@ -20,6 +20,7 @@ import {
 import { preloadHlsModule } from '@/lib/playbackResolver';
 import { connectHiResAudio } from '@/lib/hiResAudio.mjs';
 import { createHlsNetworkActivity } from '@/lib/hlsNetworkActivity.mjs';
+import { registerHlsVideoBitrate } from '@/lib/hlsVideoBitrate.mjs';
 import { registerMuxedHlsTail } from '@/lib/hlsVideoTail.mjs';
 import { useSession } from '@/context/SessionContext';
 import {
@@ -1338,8 +1339,9 @@ export default function VideoPlayer({
           });
 
           const collector = createHlsNetworkActivity();
+          const getVideoBitrate = registerHlsVideoBitrate(hls, Hls.Events);
           registerMuxedHlsTail(hls, Hls.Events, Hls.ErrorDetails.BUFFER_APPEND_NO_PROGRESS);
-          hlsNetworkActivityRef.current = { hls, collector };
+          hlsNetworkActivityRef.current = { hls, collector, getVideoBitrate };
           hls.on(Hls.Events.FRAG_LOADED, (_event, data) => collector.recordFragment(data));
 
           hls.loadSource(src);

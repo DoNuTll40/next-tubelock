@@ -96,7 +96,7 @@ export default function PlayerStatsModal({
     isHdr: false,
     isHeavyCodec: false,
     connectionSpeedKbps: null,
-    streamBitrateKbps: 4500,
+    videoBitrateKbps: null,
     networkHistory: [],
     history: [],
     volumeNormalized: '100% / 100%',
@@ -170,6 +170,9 @@ export default function PlayerStatsModal({
 
       const monitor = hlsNetworkActivityRef?.current;
       const activity = monitor?.hls === hls ? monitor?.collector.read() : null;
+      const videoBitrateKbps = monitor?.hls === hls && !v.seeking
+        ? monitor?.getVideoBitrate(v.currentTime) ?? null
+        : null;
 
       const audio = hiResAudioRef?.current;
       const bufferHealth = getMediaBufferAhead(v, v.currentTime);
@@ -210,17 +213,6 @@ export default function PlayerStatsModal({
       const connectionSpeedKbps = bandwidthBps > 0 ? Math.round(bandwidthBps / 1000) : null;
       const sample = { connectionSpeedKbps, bufferHealth };
 
-      // Stream Bitrate: Live VBR from latest fragment if available, else current level bitrate
-      let streamBitrate = activity?.bitrateKbps || 0;
-      if (!streamBitrate && hls?.levels && hls.currentLevel >= 0) {
-        const lvl = hls.levels[hls.currentLevel];
-        if (lvl?.bitrate) streamBitrate = Math.round(lvl.bitrate / 1000);
-      }
-      if (!streamBitrate) {
-        const h = v.videoHeight || 1080;
-        streamBitrate = h >= 2160 ? 18000 : h >= 1440 ? 10000 : h >= 1080 ? 4500 : h >= 720 ? 2500 : 1200;
-      }
-
       const activeAudioEl = isHiResActive && audio ? audio : v;
       const volPct = Math.round((activeAudioEl.muted ? 0 : activeAudioEl.volume) * 100);
 
@@ -244,7 +236,7 @@ export default function PlayerStatsModal({
         connectionSpeedKbps,
         networkHistory: activity?.history ?? [],
         history: [...prev.history.slice(-(HISTORY_SECONDS - 1)), sample],
-        streamBitrateKbps: streamBitrate,
+        videoBitrateKbps,
         volumeNormalized: `${volPct}% / ${volPct}%`,
         sCPN: scpnRef.current,
         date: new Date().toString(),
@@ -314,6 +306,7 @@ export default function PlayerStatsModal({
   const latestActivity = stats.networkHistory.at(-1);
   const activityLabel = latestActivity == null ? '—' : `${latestActivity.toLocaleString(undefined, { maximumFractionDigits: 1 })} KB`;
   const aspectLabel = `${videoRatio?.toFixed?.(3) || '1.778'}:1 / ${aspectMode.toUpperCase()}`;
+  const bitrateLabel = stats.videoBitrateKbps == null ? '—' : `${stats.videoBitrateKbps.toLocaleString()} Kbps`;
 
   const handleCopy = async () => {
     const text = [
@@ -326,7 +319,7 @@ export default function PlayerStatsModal({
       `Color: ${stats.colorInfo}`,
       `Aspect Ratio / Fit: ${aspectLabel}`,
       `Connection Speed: ${connectionLabel}`,
-      `Stream Bitrate: ${stats.streamBitrateKbps.toLocaleString()} Kbps (VBR)`,
+      `Video Bitrate: ${bitrateLabel}`,
       `Network Activity: ${activityLabel}`,
       `Buffer Health (Video): ${stats.bufferHealth.toFixed(2)} s`,
       ...(isHiResActive ? [`Hi-Res Buffer: ${stats.hiResBufferHealth.toFixed(2)} s`] : []),
@@ -355,7 +348,6 @@ export default function PlayerStatsModal({
   const optimalResolution = `${stats.optimalRes}@${targetFpsNumber}`;
   const resolutionLabel = `${currentResolution} / ${optimalResolution}`;
   const protocolLabel = isMobileView ? stats.protocol.replace('HLS Adaptive Bitrate', 'HLS ABR').replace('Direct MP4 Stream', 'Direct MP4') : stats.protocol;
-  const bitrateLabel = hasSample ? `${stats.streamBitrateKbps.toLocaleString()} Kbps · VBR` : '—';
   const idRow = ['Video ID / sCPN', `${displayVideoId} / ${stats.sCPN || '—'}`];
   const fpsRow = ['Live FPS', `${isPlaying ? realtimeFps : '0.0'} / ${targetFpsNumber} fps`, fpsTone];
   const codecRow = ['Codecs', hasSample ? `${stats.activeCodec.toUpperCase()} · ${protocolLabel}` : '—'];
@@ -379,7 +371,7 @@ export default function PlayerStatsModal({
     codecRow,
     colorRow,
     ['Aspect / Fit', aspectLabel],
-    ['Bitrate', bitrateLabel],
+    ['Video Bitrate', bitrateLabel],
     ...hiResRows,
     audioRow,
     dateRow,
@@ -393,7 +385,7 @@ export default function PlayerStatsModal({
     audioRow,
     colorRow,
     ['Aspect Ratio / Fit', aspectLabel],
-    ['Stream Bitrate', bitrateLabel],
+    ['Video Bitrate', bitrateLabel],
     ...signalRows,
     ...hiResRows,
     dateRow,
