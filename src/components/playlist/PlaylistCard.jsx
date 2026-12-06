@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import Image from 'next/image';
 import Link from 'next/link';
 import { Globe, Link2, ListVideo, Lock, LockKeyhole, MoreVertical, Pencil, Play, Trash2 } from 'lucide-react';
 import { extractDominantColor } from '@/lib/colorExtractor';
 import { prewarmVideoSourceClient } from '@/lib/playbackResolver';
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import { RESTRICTED_POSTER } from '@/lib/videoUtils';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 
 const visibilityOptions = {
   private: { icon: Lock, label: 'ส่วนตัว' },
@@ -66,14 +66,12 @@ export function PlaylistCover({ playlist, className = '', onLoad, children }) {
   return (
     <div className={`relative isolate flex aspect-video w-full items-center justify-center overflow-hidden bg-[#EFECE6] dark:bg-[#222222] ${className}`}>
       {thumbnail ? (
-        <Image
+        <VideoThumbnailImage
           ref={imgRef}
           key={sampleColors ? 'sample' : 'display'}
           src={thumbnail}
           alt=""
-          fill
-          unoptimized
-          className="object-cover"
+          loading="lazy"
           crossOrigin={sampleColors ? 'anonymous' : undefined}
           onLoad={sampleColors ? onLoad : undefined}
           onError={sampleColors ? () => setFailedCorsSource(thumbnail) : undefined}

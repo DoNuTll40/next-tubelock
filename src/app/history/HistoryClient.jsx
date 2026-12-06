@@ -1,6 +1,7 @@
 'use client';
 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import { useState, useMemo, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -173,13 +174,12 @@ function HistoryVideoItem({ item, onDelete, isDeleting }) {
         className="relative aspect-video w-[140px] sm:w-[200px] md:w-[240px] shrink-0 rounded-xl overflow-hidden bg-zinc-900 shadow-2xs group-hover:opacity-95 transition"
       >
         {effectiveThumbnail ? (
-          <BrowserMediaImage
+          <VideoThumbnailImage
             ref={imgRef}
             src={effectiveThumbnail}
             alt={item.title}
             crossOrigin={isMasked ? undefined : "anonymous"}
             onLoad={handleImageLoad}
-            className="w-full h-full object-cover"
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center bg-zinc-800 text-zinc-500">

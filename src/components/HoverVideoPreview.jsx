@@ -58,7 +58,6 @@ function HoverVideoPreviewPlayer({
   isMature,
   allow18Plus,
   revealedManually,
-  fit = 'cover',
   compactBar = false,
   onProgressChange,
 }) {
@@ -355,7 +354,7 @@ function HoverVideoPreviewPlayer({
           tabIndex={-1}
           disablePictureInPicture
           disableRemotePlayback
-          className={`relative w-full h-full ${fit === 'contain' ? 'object-contain' : 'object-cover'}`}
+          className="relative w-full h-full object-contain"
         />
         {/* Subtle bottom scrim so rounded-full pill segments stay crisp on bright scenes */}
         <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/60 via-black/20 to-transparent" />

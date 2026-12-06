@@ -98,6 +98,7 @@ export default function VideoPlayer({
   onLoadedMetadata,
   onRatioChange = null,
   onHdrStateChange = null,
+  onFullscreenChange = null,
   videoRef: externalVideoRef,
   desktopMaxHeight = 'calc(100vh - 100px)',
   ambientMode = true,
@@ -410,6 +411,10 @@ export default function VideoPlayer({
   }, []);
 
   const effectiveFullscreen = isFullscreen || isMobileLandscape;
+
+  useEffect(() => {
+    onFullscreenChange?.(isFullscreen);
+  }, [isFullscreen, onFullscreenChange]);
 
   useEffect(() => {
     if (typeof document === 'undefined' || !isActive || !isMobileLandscape) return;
@@ -2617,7 +2622,9 @@ export default function VideoPlayer({
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      const isFull = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      const fullscreenElement = document.fullscreenElement || document.webkitFullscreenElement;
+      if (fullscreenElement && fullscreenElement !== containerRef.current) return;
+      const isFull = Boolean(fullscreenElement);
       setIsFullscreen(isFull);
       if (!isFull && typeof window !== 'undefined') {
         // When exiting fullscreen via Esc, swipe, or back button:
@@ -3046,10 +3053,12 @@ export default function VideoPlayer({
   const coverVideoFrame = isCropMode || aspectMode === 'fill';
   const cropFrameScaleClass = isCropMode ? 'scale-[1.08]' : '';
   const cropFrameTransform = isCropMode ? 'scale(1.08)' : undefined;
-  const scrubFrameRatio = Number(videoRatio) || 16 / 9;
-  const fullHeightFrameWidth = containerSize.height * scrubFrameRatio;
+  const transparentFitBars = !isMobileView && !effectiveFullscreen && aspectMode === 'fit';
+  const frameRatio = Number(videoRatio) || 16 / 9;
+  const fullHeightFrameWidth = containerSize.height * frameRatio;
+  const coverFrameWidth = Math.max(containerSize.width, fullHeightFrameWidth);
   const scrubFrameWidth = coverVideoFrame
-    ? Math.max(containerSize.width, fullHeightFrameWidth)
+    ? coverFrameWidth
     : Math.min(containerSize.width, fullHeightFrameWidth);
   const subtitleLayout = useMemo(
     () => computeSubtitleBoxLayout({
@@ -3068,9 +3077,9 @@ export default function VideoPlayer({
     isActive &&
     !isMiniplayer &&
     !isSwitchingVideo &&
-    !(isCurrentLevelHdr && effectiveFullscreen) &&
-    aspectMode === 'fit' &&
-    (effectiveFullscreen || (videoRatio && videoRatio < 0.98) || (isMobileView && isCinematic))
+    isFullscreen &&
+    !isCurrentLevelHdr &&
+    aspectMode === 'fit'
   );
 
   return (
@@ -3094,10 +3103,10 @@ export default function VideoPlayer({
       className={
         isMiniplayer
           ? 'relative w-full h-full bg-black select-none overflow-visible group/mini'
-          : `bg-black select-none ${isMobileView && !effectiveFullscreen ? 'overflow-visible' : 'overflow-hidden'} group/player ${effectiveFullscreen
+          : `${transparentFitBars ? 'bg-transparent max-md:bg-black' : 'bg-black'} select-none ${isMobileView && !effectiveFullscreen ? 'overflow-visible' : 'overflow-hidden'} group/player ${effectiveFullscreen
             ? 'fixed inset-0 z-[100] h-dvh w-dvw border-0 rounded-none [--player-safe-top:env(safe-area-inset-top,0px)] [--player-safe-bottom:env(safe-area-inset-bottom,0px)]'
             : (videoRatio && videoRatio < 0.98)
-              ? 'relative w-full h-[min(48vh,380px)] lg:h-auto lg:aspect-video rounded-none sm:rounded-2xl border-0 sm:border sm:border-black/10 shadow-none sm:shadow-none'
+              ? `relative w-full h-[min(48vh,380px)] lg:h-auto lg:aspect-video rounded-none sm:rounded-2xl border-0 sm:border ${transparentFitBars ? 'border-transparent' : 'sm:border-black/10'} shadow-none sm:shadow-none`
               : 'relative w-full h-auto rounded-none sm:rounded-2xl border-0 sm:border-0 sm:border-black/10 shadow-none sm:shadow-none'
             } ${!showControls && isPlaying ? 'cursor-none' : 'cursor-default'}`
       }
@@ -3129,7 +3138,7 @@ export default function VideoPlayer({
             }
       }
     >
-      {/* Ambient Mode Backdrop inside Player (fills fullscreen / pillarbox / letterbox black bars) */}
+      {/* The inside backdrop is used only when the player enters fullscreen. */}
       <AmbientLight
         videoRef={video}
         storyboard={keepScrubPreviewOnLoad ? null : storyboard}
@@ -3137,6 +3146,8 @@ export default function VideoPlayer({
         enabled={showInnerAmbientBackdrop}
         preferStoryboardOnly={isCurrentLevelHdr}
         variant="backdrop"
+        aspectRatio={frameRatio}
+        backdropWidth={coverFrameWidth}
       />
 
       {/* Hi-Res lossless audio track */}
@@ -3408,7 +3419,7 @@ export default function VideoPlayer({
             className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 overflow-hidden ${cropFrameScaleClass}`}
             style={{
               width: scrubFrameWidth || '100%',
-              aspectRatio: scrubFrameRatio,
+              aspectRatio: frameRatio,
               transform: cropFrameTransform,
             }}
           >

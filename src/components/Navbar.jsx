@@ -32,11 +32,12 @@ export default function Navbar({ session }) {
     setSearchQuery(query);
     setIsSearchFocused(false);
     if (query.trim()) {
+      let effectiveThumb = thumbnail || null;
       try {
         const saved = localStorage.getItem('tubelock_search_history');
         const parsed = saved ? JSON.parse(saved) : [];
         const existing = parsed.find((item) => item.query.toLowerCase() === query.trim().toLowerCase());
-        const effectiveThumb = thumbnail || existing?.thumbnail || null;
+        effectiveThumb ||= existing?.thumbnail || null;
         const filtered = parsed.filter((item) => item.query.toLowerCase() !== query.trim().toLowerCase());
         const updated = [{ id: 'h_' + Date.now(), query: query.trim(), thumbnail: effectiveThumb }, ...filtered].slice(0, 25);
         localStorage.setItem('tubelock_search_history', JSON.stringify(updated));

@@ -1,6 +1,6 @@
 'use client';
 
-import BrowserMediaImage from '@/components/BrowserMediaImage';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import React, { useState, useEffect, useRef } from 'react';
 import { History, Search, X } from 'lucide-react';
 import { MATURE_CHANGE_EVENT, MATURE_SYNC_STORAGE_KEY } from '@/lib/posterPreference';
@@ -313,11 +313,10 @@ export default function SearchDropdown({
                 {/* Right: Video Thumbnail Preview + Remove Button */}
                 <div className="flex items-center gap-1 shrink-0">
                   {thumbnail && (
-                    <div className="w-14 h-8 sm:w-16 sm:h-9 rounded-md overflow-hidden bg-black/20 shrink-0 border border-black/10 dark:border-white/10 shadow-xs">
-                      <BrowserMediaImage
+                    <div className="relative w-14 h-8 sm:w-16 sm:h-9 rounded-md overflow-hidden bg-black/20 shrink-0 border border-black/10 dark:border-white/10 shadow-xs">
+                      <VideoThumbnailImage
                         src={thumbnail}
                         alt=""
-                        className="w-full h-full object-cover"
                         loading="lazy"
                       />
                     </div>

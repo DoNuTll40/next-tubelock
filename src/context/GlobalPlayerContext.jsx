@@ -277,6 +277,7 @@ export function GlobalPlayerProvider({ children }) {
   const [detectedRatio, setDetectedRatio] = useState(null);
   const [detectedAudio, setDetectedAudio] = useState(null);
   const [isPlayingHdr, setIsPlayingHdr] = useState(false);
+  const [isPlayerFullscreen, setIsPlayerFullscreen] = useState(false);
   const [streamAttemptSeq, setStreamAttemptSeq] = useState(0);
 
   const [playerConfig, setPlayerConfig] = useState(readStoredPlayerConfig);
@@ -1797,7 +1798,7 @@ export function GlobalPlayerProvider({ children }) {
               videoRef={videoRef}
               storyboard={matureVideo && !showAdultPoster ? null : storyboard}
               poster={watchPoster}
-              enabled={ambientMode && isDockedInWatch && !isMiniplayer}
+              enabled={ambientMode && isDockedInWatch && !isMiniplayer && !isPlayerFullscreen}
               preferStoryboardOnly={isPlayingHdr}
               aspectRatio={videoRatio}
               className="max-md:mix-blend-multiply dark:max-md:mix-blend-screen"
@@ -1844,6 +1845,7 @@ export function GlobalPlayerProvider({ children }) {
                 isMusic={isMusic}
                 onRatioChange={handleRatioChange}
                 onHdrStateChange={setIsPlayingHdr}
+                onFullscreenChange={setIsPlayerFullscreen}
                 ambientMode={ambientMode}
                 setAmbientMode={handleSetAmbientMode}
                 currentVideo={video}

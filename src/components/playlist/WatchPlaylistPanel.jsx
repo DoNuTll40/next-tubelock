@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import Image from 'next/image';
 import Link from 'next/link';
 import {
   ExternalLink,
@@ -23,6 +22,7 @@ import { useVideoWatchProgress } from '@/lib/useVideoWatchProgress';
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import { formatVideoDuration } from '@/lib/videoEditorUtils';
 import { isMatureVideo, RESTRICTED_POSTER } from '@/lib/videoUtils';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 
 const desktopQuery = '(min-width: 1024px)';
 const getDesktop = () => window.matchMedia(desktopQuery).matches;
@@ -212,18 +212,15 @@ function PlaylistRow({ video, index, active, rowRef, onSelect, onColorExtracted 
         </span>
         <span className="relative grid aspect-video w-[100px] shrink-0 place-items-center overflow-hidden rounded-lg bg-[#222222] text-white">
           {thumbnail ? (
-            <Image
+            <VideoThumbnailImage
               ref={imgRef}
               key={canSample ? `sample-${thumbnail}` : `display-${thumbnail}`}
               src={thumbnail}
               alt=""
-              fill
-              unoptimized
               loading={active ? 'eager' : 'lazy'}
               crossOrigin={canSample ? 'anonymous' : undefined}
               onLoad={active && canSample ? (e) => sampleColor(e.currentTarget, true) : undefined}
               onError={canSample ? () => setFailedCorsSrc(thumbnail) : undefined}
-              className="object-cover"
             />
           ) : (
             <Film className="size-5 text-white/60" aria-hidden="true" />
@@ -1007,17 +1004,15 @@ export default function WatchPlaylistPanel({
                   >
                     <span className="relative grid h-10 aspect-video shrink-0 place-items-center overflow-hidden rounded-sm bg-[#222222] text-white ring-1 ring-black/10 dark:ring-white/10">
                       {activeThumb ? (
-                        <Image
+                        <VideoThumbnailImage
                           src={activeThumb}
                           alt=""
-                          fill
-                          unoptimized
+                          loading="lazy"
                           crossOrigin={!activeIsMasked ? 'anonymous' : undefined}
                           onLoad={!activeIsMasked && activeVideo?.id ? (e) => {
                             const color = extractDominantColor(e.currentTarget);
                             if (color) handleColorExtracted(activeVideo.id, color);
                           } : undefined}
-                          className="object-cover"
                         />
                       ) : (
                         <ListVideo className="size-4 text-white/70" aria-hidden="true" />

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import DeleteVideoModal from '@/components/DeleteVideoModal';
 import VideoCard from '@/components/VideoCard';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import VideoUploadBadge from '@/components/VideoUploadBadge';
 import { AnimatedTabPanel, AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import { getVisibilityMeta } from '@/lib/videoVisibility';
@@ -276,12 +277,10 @@ function StudioThumbnail({ video, isMature, allow18Plus, revealedPoster, onRevea
           </button>
         </div>
       ) : posterSrc ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
+        <VideoThumbnailImage
           src={posterSrc}
           alt={video.title || 'video thumbnail'}
           loading="lazy"
-          className="w-full h-full object-cover"
         />
       ) : (
         <div className="w-full h-full flex flex-col items-center justify-center text-zinc-500 gap-1">

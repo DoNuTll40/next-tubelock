@@ -2,21 +2,33 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-/**
- * AmbientLight.jsx (Zero-Clipping True Gaussian Halo)
- * - แก้ปัญหาขอบคมทั้ง 4 ด้าน 100% ด้วยการวาง Canvas ไว้เฉพาะพื้นที่กึ่งกลาง แล้วปล่อยให้รัศมี Blur ฟุ้งสลายไปในพื้นที่ว่างรอบๆ เองตามธรรมชาติ
- * - ถอด maskImage ออกทั้งหมด เพื่อไม่ให้เบราว์เซอร์สร้างกรอบสี่เหลี่ยมมาตัดขอบแสงเวลาใช้คู่กับ filter: blur()
- */
+const INNER_AMBIENT = {
+  canvasClassName: 'left-1/2 top-1/2 h-auto -translate-x-1/2 -translate-y-1/2',
+  filter: 'blur(100px) saturate(1) brightness(0.70)',
+  transform: 'scale(0.9, 0.9) translateZ(0)',
+  opacity: 0.65,
+};
+
+const OUTER_AMBIENT = {
+  canvasClassName: 'inset-2 h-[calc(100%-16px)] w-[calc(100%-16px)] rounded-3xl',
+  filter: 'blur(100px) saturate(1) brightness(0.70)',
+  transform: 'scale(1.2) translateZ(0)',
+  opacity: 0.65,
+};
+
 export default function AmbientLight({
   videoRef,
   storyboard = null,
   poster = null,
   enabled = true,
   variant = 'halo',
+  aspectRatio = 16 / 9,
+  backdropWidth = 0,
   preferStoryboardOnly = false,
   className = '',
 }) {
   const isEnabled = Boolean(enabled);
+  const isBackdrop = variant === 'backdrop';
   const [hasStarted, setHasStarted] = useState(false);
   const [activeLayer, setActiveLayer] = useState(0);
 
@@ -143,7 +155,13 @@ export default function AmbientLight({
   };
 
   useEffect(() => {
-    if (!isEnabled) return;
+    if (!isEnabled) {
+      // Enabling this layer again mounts blank canvases, even while playback is paused.
+      lastKeyRef.current = '';
+      return;
+    }
+
+    let disposed = false;
 
     const updateAmbient = async (forceInitial = false) => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -200,10 +218,14 @@ export default function AmbientLight({
       // 2. ดึงจาก Storyboard / Poster
       const sec = video.currentTime || 0;
       const tile = resolveTile(sec, poster);
-      if (!tile || tile.key === lastKeyRef.current) return;
+      if (!tile) return;
+      const cropPoster = isBackdrop && !tile.isSprite;
+      const tileKey = cropPoster ? `${tile.key}_${aspectRatio}` : tile.key;
+      if (tileKey === lastKeyRef.current) return;
 
       try {
         const img = await loadImage(tile.url);
+        if (disposed) return;
         const ok = drawToNextCanvas((ctx, w, h) => {
           if (tile.isSprite) {
             const tileW = img.naturalWidth / tile.cols;
@@ -223,13 +245,28 @@ export default function AmbientLight({
               w,
               h
             );
+          } else if (cropPoster) {
+            // Custom posters can have a different aspect ratio from the video frame.
+            const sourceWidth = Math.min(img.naturalWidth, img.naturalHeight * aspectRatio);
+            const sourceHeight = sourceWidth / aspectRatio;
+            ctx.drawImage(
+              img,
+              (img.naturalWidth - sourceWidth) / 2,
+              (img.naturalHeight - sourceHeight) / 2,
+              sourceWidth,
+              sourceHeight,
+              0,
+              0,
+              w,
+              h
+            );
           } else {
             ctx.drawImage(img, 0, 0, w, h);
           }
         });
 
         if (ok) {
-          lastKeyRef.current = tile.key;
+          lastKeyRef.current = tileKey;
         }
       } catch (e) {
         // ข้ามหากโหลดรูปไม่สำเร็จ
@@ -244,58 +281,41 @@ export default function AmbientLight({
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     const video = videoRef?.current;
-    if (video) {
-      const onPlayOrSeek = () => {
-        setHasStarted(true);
-        updateAmbient(true);
-      };
-      const onLoaded = () => updateAmbient(true);
-      video.addEventListener('playing', onPlayOrSeek, { passive: true });
-      video.addEventListener('seeked', onPlayOrSeek, { passive: true });
-      video.addEventListener('loadeddata', onLoaded, { passive: true });
-
-      return () => {
-        clearInterval(timer);
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-        video.removeEventListener('playing', onPlayOrSeek);
-        video.removeEventListener('seeked', onPlayOrSeek);
-        video.removeEventListener('loadeddata', onLoaded);
-      };
-    }
+    const onPlayOrSeek = () => {
+      setHasStarted(true);
+      updateAmbient(true);
+    };
+    const onLoaded = () => updateAmbient(true);
+    video?.addEventListener('playing', onPlayOrSeek, { passive: true });
+    video?.addEventListener('seeked', onPlayOrSeek, { passive: true });
+    video?.addEventListener('loadeddata', onLoaded, { passive: true });
 
     return () => {
+      disposed = true;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      video?.removeEventListener('playing', onPlayOrSeek);
+      video?.removeEventListener('seeked', onPlayOrSeek);
+      video?.removeEventListener('loadeddata', onLoaded);
     };
-  }, [isEnabled, videoRef, storyboard, resolveTile, poster, preferStoryboardOnly]);
+  }, [isEnabled, isBackdrop, aspectRatio, videoRef, storyboard, resolveTile, poster, preferStoryboardOnly]);
 
   if (!isEnabled) return null;
 
-  const isBackdrop = variant === 'backdrop';
+  const appearance = isBackdrop ? INNER_AMBIENT : OUTER_AMBIENT;
+  // The small bitmap carries a normalized frame. Display it at the video's aspect ratio.
+  const backdropSize = isBackdrop
+    ? { width: backdropWidth || '100%', aspectRatio }
+    : undefined;
 
-  // ปรับขนาดความกว้างและความฟุ้งของแสงตรงนี้ได้เลย!
-  const canvasLayerStyle = (isActive) =>
-    isBackdrop
-      ? {
-        filter: 'blur(80px) saturate(2.2) brightness(0.30)',
-        transform: 'scale(1.15) translateZ(0)',
-        opacity: isActive ? 0.65 : 0,
-      }
-      : {
-        // 1. เพิ่ม blur เป็น 80px ให้แสงกระจายตัวออกไปไกลขึ้นและขอบนุ่มละมุน
-        // 2. ปรับ saturate(2.2) ให้สีสดชัดขึ้นเวลาแผ่ออกไปไกลๆ
-        filter: 'blur(80px) saturate(2.2) brightness(1)',
+  const canvasLayerStyle = (isActive) => ({
+    ...backdropSize,
+    filter: appearance.filter,
+    transform: appearance.transform,
+    opacity: isActive ? appearance.opacity : 0,
+  });
 
-        // 3. ขยายขนาดแสง: (กว้างซ้าย-ขวา 1.2 เท่า, พลิกแกน Y ให้สีขอบล่างวิดีโอฟุ้งลงด้านล่าง)
-        transform: 'scale(1.2, -1) translateZ(0)',
-
-        // 4. ความเข้มของแสง (0.60 - 0.70 กำลังสวยแบบโรงหนัง)
-        opacity: isActive ? 0.65 : 0,
-      };
-
-  const canvasClassName = isBackdrop
-    ? 'absolute inset-0 h-full w-full transition-opacity duration-[1800ms] ease-in-out will-change-[opacity]'
-    : 'absolute inset-2 h-[calc(100%-16px)] w-[calc(100%-16px)] rounded-3xl transition-opacity duration-[1800ms] ease-in-out will-change-[opacity]';
+  const canvasClassName = `absolute ${appearance.canvasClassName} transition-opacity duration-[1800ms] ease-in-out will-change-[opacity]`;
 
   return (
     <div

@@ -295,6 +295,48 @@ function VideoCard({
   const feedPosterSrcSet = prioritizeThumbnail && !isMature && /^\/streams\/stream_vid_\d+(?:_v\d+)?\/poster\.jpg$/i.test(effectiveThumbnail)
     ? FEED_POSTER_WIDTHS.map((width) => `${effectiveThumbnail}?w=${width} ${width}w`).join(', ')
     : undefined;
+  const renderThumbnail = () => {
+    if (!effectiveThumbnail || imgError) {
+      return (
+        <div className={`w-full h-full flex items-center justify-center ${half || compact ? 'bg-zinc-900 text-zinc-500' : 'bg-[#151413]'}`}>
+          <Play className={half || compact ? 'w-6 h-6 fill-current opacity-60' : 'w-8 h-8 text-[#C4BEB4] stroke-[1.5]'} />
+        </div>
+      );
+    }
+
+    const sizes = feedPosterSrcSet ? feedPosterSizes : undefined;
+
+    return (
+      <>
+        <BrowserMediaImage
+          src={effectiveThumbnail}
+          srcSet={feedPosterSrcSet}
+          sizes={sizes}
+          alt=""
+          aria-hidden="true"
+          crossOrigin="anonymous"
+          onError={() => setImgError(true)}
+          className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none blur-sm scale-110 opacity-30"
+          loading="lazy"
+          decoding="async"
+        />
+        <BrowserMediaImage
+          ref={imgRef}
+          src={effectiveThumbnail}
+          srcSet={feedPosterSrcSet}
+          sizes={sizes}
+          alt={video.title}
+          crossOrigin="anonymous"
+          onLoad={handleThumbnailLoaded}
+          onError={() => setImgError(true)}
+          className="relative z-10 w-full h-full object-contain drop-shadow-sm transition-all duration-300"
+          loading={prioritizeThumbnail ? 'eager' : 'lazy'}
+          fetchPriority={prioritizeThumbnail ? 'high' : undefined}
+          decoding="async"
+        />
+      </>
+    );
+  };
   const is4K = resBadge === '4K';
   const is2K = resBadge === '2K';
 
@@ -507,23 +549,7 @@ function VideoCard({
           ref={thumbnailRef}
           className={`relative isolate aspect-video w-[204px] xl:w-[290px] rounded-xl bg-zinc-900 overflow-hidden shrink-0 shadow-2xs ${canRevealPoster ? 'z-20' : ''}`}
         >
-          {effectiveThumbnail && !imgError ? (
-            <BrowserMediaImage
-              ref={imgRef}
-              src={effectiveThumbnail}
-              alt={video.title}
-              crossOrigin="anonymous"
-              onLoad={handleThumbnailLoaded}
-              onError={() => setImgError(true)}
-              className="w-full h-full object-cover transition-all duration-300"
-              loading="lazy"
-              decoding="async"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
-              <Play className="w-6 h-6 fill-current opacity-60" />
-            </div>
-          )}
+          {renderThumbnail()}
 
           <HoverVideoPreview
             active={previewActive}
@@ -531,7 +557,6 @@ function VideoCard({
             isMature={isMature}
             allow18Plus={allow18Plus}
             revealedManually={posterReady}
-            fit="cover"
             compactBar
             savedProgress={progressPct}
           />
@@ -634,23 +659,7 @@ function VideoCard({
         <div
           className={`relative isolate aspect-video w-[144px] sm:w-[168px] rounded-xl bg-zinc-900 overflow-hidden shrink-0 shadow-2xs ${canRevealPoster ? 'z-20' : ''}`}
         >
-          {effectiveThumbnail && !imgError ? (
-            <BrowserMediaImage
-              ref={imgRef}
-              src={effectiveThumbnail}
-              alt={video.title}
-              crossOrigin="anonymous"
-              onLoad={handleThumbnailLoaded}
-              onError={() => setImgError(true)}
-              className="w-full h-full object-cover transition-all duration-300"
-              loading="lazy"
-              decoding="async"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
-              <Play className="w-6 h-6 fill-current opacity-60" />
-            </div>
-          )}
+          {renderThumbnail()}
 
           {renderRestriction(true)}
 
@@ -764,40 +773,7 @@ function VideoCard({
         ref={thumbnailRef}
         className={`relative isolate aspect-video w-full rounded-2xl bg-[#1E1B18] overflow-hidden border border-[#EFECE6] dark:border-white/10 shadow-xs ${canRevealPoster ? 'z-20' : ''}`}
       >
-        {effectiveThumbnail && !imgError ? (
-          <>
-            <BrowserMediaImage
-              src={effectiveThumbnail}
-              srcSet={feedPosterSrcSet}
-              sizes={feedPosterSrcSet ? feedPosterSizes : undefined}
-              alt=""
-              aria-hidden="true"
-              crossOrigin="anonymous"
-              onError={() => setImgError(true)}
-              className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none blur-sm scale-110 opacity-30"
-              loading="lazy"
-              decoding="async"
-            />
-            <BrowserMediaImage
-              ref={imgRef}
-              src={effectiveThumbnail}
-              srcSet={feedPosterSrcSet}
-              sizes={feedPosterSrcSet ? feedPosterSizes : undefined}
-              alt={video.title}
-              crossOrigin="anonymous"
-              onLoad={handleThumbnailLoaded}
-              onError={() => setImgError(true)}
-              className="relative z-10 w-full h-full object-contain drop-shadow-sm transition-all duration-300"
-              loading={prioritizeThumbnail ? 'eager' : 'lazy'}
-              fetchPriority={prioritizeThumbnail ? 'high' : undefined}
-              decoding="async"
-            />
-          </>
-        ) : (
-          <div className="w-full h-full flex items-center justify-center bg-[#151413]">
-            <Play className="w-8 h-8 text-[#C4BEB4] stroke-[1.5]" />
-          </div>
-        )}
+        {renderThumbnail()}
 
         <HoverVideoPreview
           active={previewActive}
@@ -805,7 +781,6 @@ function VideoCard({
           isMature={isMature}
           allow18Plus={allow18Plus}
           revealedManually={posterReady}
-          fit="contain"
           savedProgress={effectiveProgressPct}
         />
 

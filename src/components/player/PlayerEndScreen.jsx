@@ -1,6 +1,7 @@
 'use client';
 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import React, { useState, useEffect, useEffectEvent, useRef, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { Play, RotateCcw, Loader2, LockKeyhole, X } from 'lucide-react';
@@ -165,13 +166,13 @@ function EndScreenCard({ video: v, isThirdOnMobile, onPreWarm, isFullscreen = fa
         className={`relative w-full aspect-video rounded-xl overflow-hidden bg-zinc-900 transition-all duration-300 shadow-2xl ${canRevealPoster ? 'z-20' : ''}`}
       >
         {thumbnail ? (
-          <BrowserMediaImage
+          <VideoThumbnailImage
             ref={imgRef}
             src={thumbnail}
             alt={v.title || 'Recommended video'}
             crossOrigin={isMature ? undefined : "anonymous"}
             onLoad={isMature ? undefined : handleImageLoad}
-            className="w-full h-full object-cover transition-transform duration-300"
+            className="transition-transform duration-300"
             loading="lazy"
           />
         ) : (
@@ -368,10 +369,9 @@ function MobileEndScreenPrompt({ video: v, isFullscreen = false, onPreWarm, onSe
           )}
 
           {thumbnail ? (
-            <BrowserMediaImage
+            <VideoThumbnailImage
               src={thumbnail}
               alt={v.title || 'Recommended video'}
-              className="w-full h-full object-cover"
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-zinc-800 text-zinc-500">
@@ -585,7 +585,7 @@ function DesktopCountdownEndScreen({
           )}
 
           {thumbnail ? (
-            <BrowserMediaImage
+            <VideoThumbnailImage
               ref={imgRef}
               key={canSample ? `sample-${thumbnail}` : `display-${thumbnail}`}
               src={thumbnail}
@@ -593,7 +593,7 @@ function DesktopCountdownEndScreen({
               crossOrigin={canSample ? 'anonymous' : undefined}
               onLoad={canSample ? (e) => sampleFromElement(e.currentTarget) : undefined}
               onError={canSample ? () => setFailedCorsSrc(thumbnail) : undefined}
-              className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover/next:scale-[1.03]"
+              className="transition-transform duration-500 ease-out group-hover/next:[&.object-cover]:scale-[1.03]"
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-zinc-800 text-zinc-500">

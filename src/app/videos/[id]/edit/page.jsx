@@ -25,6 +25,7 @@ import {
   Layers,
 } from 'lucide-react';
 import StudioMiniPlayer from '@/components/studio/StudioMiniPlayer';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import StudioDetailsTab from '@/components/studio/StudioDetailsTab';
 import StudioSubtitlesTab from '@/components/studio/StudioSubtitlesTab';
 import StudioTechTab from '@/components/studio/StudioTechTab';
@@ -805,11 +806,9 @@ function StudioEditorInner() {
           <div className="space-y-2.5">
             <div className="relative aspect-video rounded-xl overflow-hidden bg-[#111111] border border-[#EFECE6] dark:border-white/10">
               {thumbnailUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
+                <VideoThumbnailImage
                   src={thumbnailUrl}
                   alt={title || video.title || 'poster'}
-                  className="w-full h-full object-cover"
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-zinc-500">

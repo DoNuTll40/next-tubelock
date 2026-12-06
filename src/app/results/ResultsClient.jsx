@@ -1,6 +1,7 @@
 'use client';
 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import { AnimatedTabs, AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -575,7 +576,7 @@ function HorizontalVideoCard({ video }) {
         className="w-full sm:w-[360px] md:w-[420px] lg:w-[480px] aspect-video rounded-2xl overflow-hidden relative bg-zinc-900 shrink-0 shadow-2xs group-hover:shadow-md transition duration-200"
       >
         {effectiveThumbnail && !imgError ? (
-          <BrowserMediaImage
+          <VideoThumbnailImage
             src={effectiveThumbnail}
             alt={video.title}
             onLoad={canSamplePoster ? (event) => {
@@ -583,7 +584,7 @@ function HorizontalVideoCard({ video }) {
               if (color) setPosterTint({ source: effectiveThumbnail, color });
             } : undefined}
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover transition-transform duration-300"
+            className="transition-transform duration-300"
             loading="lazy"
           />
         ) : (

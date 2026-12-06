@@ -1,5 +1,7 @@
 'use client';
 
+import VideoThumbnailImage from '@/components/VideoThumbnailImage';
+
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import {
@@ -535,8 +537,7 @@ export default function StorageSection() {
                     {/* Thumbnail */}
                     <div className="w-24 sm:w-28 aspect-video rounded-xl bg-[#EFECE6] dark:bg-[#222222] overflow-hidden shrink-0 border border-[#EFECE6] dark:border-white/10 flex items-center justify-center relative shadow-2xs">
                       {resolvedThumb ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
+                        <VideoThumbnailImage
                           src={resolvedThumb}
                           alt={folder.videoTitle || folder.name}
                           onError={(e) => {
@@ -545,7 +546,6 @@ export default function StorageSection() {
                               e.currentTarget.src = fallbackUrl;
                             }
                           }}
-                          className="w-full h-full object-cover"
                           loading="lazy"
                         />
                       ) : (
