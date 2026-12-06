@@ -3,7 +3,7 @@
  * Optimized for GitHub Actions Public Repo Runner (5x 4 vCPU / 16GB RAM / Freed NVMe + RAM Disk)
  *
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
- * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + Pass 2/3 (360p + 480p) + Hi-Res FLAC
+ * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p, 360p, or 360p + 480p) + Hi-Res FLAC
  * - Lane 2 (`hd`):       Pass 4 (720p HD dedicated)
  * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD dedicated)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
@@ -799,6 +799,7 @@ async function registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOut
         name: q.name,
         width: q.width,
         height: q.height,
+        ...(q.tier ? { tier: q.tier } : {}),
         bitrate: q.bitrate,
         is_hdr: Boolean(q.is_hdr),
         is_fmp4: Boolean(q.is_fmp4 || q.is_hdr),
@@ -1799,7 +1800,7 @@ function buildMasterM3U8(qualities) {
             }
         } else if (hasFmp4) {
             // Dual-tier SDR H.264 rendition inside an fMP4 master playlist (seamless SourceBuffer.changeType)
-            const avcHex = tier >= 1080 ? '2a' : tier >= 720 ? '1f' : tier >= 360 ? '1e' : '15';
+            const avcHex = tier >= 1080 ? '2a' : tier >= 720 ? '1f' : tier >= 240 ? '1e' : '15';
             const codecs = hasAudioTrack ? `avc1.6400${avcHex},mp4a.40.2` : `avc1.6400${avcHex}`;
             lines.push(
                 `#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate},${resolution},CODECS="${codecs}",VIDEO-RANGE=SDR`
@@ -2418,6 +2419,7 @@ async function runLaneFastSd({
     const scale144 = `scale=w=${size144.width}:h=${size144.height}${sdToneMapChain},format=yuv420p`;
     const scale360 = `scale=w=${size360.width}:h=${size360.height}:flags=lanczos${sdToneMapChain},format=yuv420p`;
     const scale480 = `scale=w=${size480.width}:h=${size480.height}:flags=lanczos${sdToneMapChain},format=yuv420p`;
+    const singleSdTier = [360, 240].find((tier) => supportsRendition(srcWidth, srcHeight, tier));
 
     const pass1CombinedArgs = [
         '-y', '-threads', '0',
@@ -2563,7 +2565,7 @@ async function runLaneFastSd({
         lane: 'fast_sd',
         lanePct: 45,
         status: 'READY',
-        stageDetail: `⚡ พร้อมรับชมทันที (${readyAfter144Text})! กำลังหั่น 360p-4K ขนานกันในพื้นหลัง...`,
+        stageDetail: `⚡ พร้อมรับชมทันที (${readyAfter144Text}) • กำลังประมวลผลในพื้นหลัง...`,
         invalidateCache: true,
         extra: {
             onedrive_folder_id: streamFolderId,
@@ -2679,38 +2681,43 @@ async function runLaneFastSd({
         await logger.log(`✅ อัปโหลด 360p + 480p และซิงก์ master.m3u8 เรียบร้อย (พร้อมแล้ว: ${readyNames})`, {
             level: 'success',
         });
-    } else if (supportsRendition(srcWidth, srcHeight, 360)) {
-        await logger.log(isHdr ? '⚡ Pass 2: กำลังหั่น 360p SDR (H.264 fMP4 + Hable Tone-Map)...' : '⚡ Pass 2: กำลังหั่น 360p SD...');
+    } else if (singleSdTier) {
+        const name = `${singleSdTier}p`;
+        const dimensions = getRenditionDimensions(srcWidth, srcHeight, singleSdTier);
+        const scale = `scale=w=${dimensions.width}:h=${dimensions.height}:flags=lanczos${sdToneMapChain},format=yuv420p`;
+        const bitrateKbps = singleSdTier === 240 ? 350 : 600;
+        const maxRateKbps = singleSdTier === 240 ? 420 : 700;
+        await logger.log(`⚡ Pass 2: กำลังหั่น ${name}${isHdr ? ' SDR (H.264 fMP4 + Hable Tone-Map)' : ' SD'}...`);
         const pass2OnlyArgs = [
             '-y', '-threads', '0', '-i', rawFilePath,
-            '-vf', scale360,
+            '-vf', scale,
             '-sws_flags', 'lanczos',
             '-pix_fmt', 'yuv420p',
             '-c:v', 'libx264', '-preset', 'veryfast',
             '-profile:v', 'high', '-level', '3.0',
             ...buildHlsKeyframeArgs(meta, true),
-            '-b:v', '600k', '-maxrate', '700k', '-bufsize', '1200k',
+            '-b:v', `${bitrateKbps}k`, '-maxrate', `${maxRateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`,
             ...sdColorArgs,
             ...audioArgs,
-            ...buildSdHlsOutputArgs('360p'),
+            ...buildSdHlsOutputArgs(name),
         ];
         await runFFmpeg(
             pass2OnlyArgs,
             null,
-            'Pass 2: 360p',
+            `Pass 2: ${name}`,
             duration,
             { cwd: hlsOutputDir }
         );
 
-        const pass2Files = fs.readdirSync(hlsOutputDir).filter((f) => f !== 'master.m3u8' && f.includes('360p'));
-        await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, pass2Files, true, '360p');
+        const pass2Files = fs.readdirSync(hlsOutputDir).filter((f) => f.includes(name));
+        await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, pass2Files, true, name);
 
         const merged = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
             {
-                name: '360p',
-                ...size360,
-                tier: 360,
-                bitrate: 600000,
+                name,
+                ...dimensions,
+                tier: singleSdTier,
+                bitrate: bitrateKbps * 1000,
                 is_hdr: false,
                 is_fmp4: isHdr,
                 hdr_type: null,
@@ -2726,7 +2733,7 @@ async function runLaneFastSd({
             stageDetail: `⚡ พร้อมรับชม (${readyNames}) • ${afterSd}`,
             invalidateCache: true,
         });
-        await logger.log(`✅ อัปโหลด 360p สำเร็จ (พร้อมแล้ว: ${readyNames})`, { level: 'success' });
+        await logger.log(`✅ อัปโหลด ${name} สำเร็จ (พร้อมแล้ว: ${readyNames})`, { level: 'success' });
     } else if (!meta.hiResEligible && !hasSourceRendition) {
         await updateLaneProgress({
             lane: 'fast_sd',
@@ -2749,8 +2756,8 @@ async function runLaneFastSd({
             const mergedWithHiRes = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
                 {
                     name: '144p',
-                    width: 256,
-                    height: 144,
+                    ...size144,
+                    tier: 144,
                     bitrate: 200000,
                     is_hdr: false,
                     is_fmp4: isHdr,

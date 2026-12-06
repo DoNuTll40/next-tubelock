@@ -1,5 +1,6 @@
 const RENDITION_WIDTHS = {
   144: 256,
+  240: 426,
   360: 640,
   480: 854,
   720: 1280,
@@ -19,11 +20,16 @@ export function getSourceResolutionLabel(width, height) {
   if (shortEdge >= 1080 || longEdge >= RENDITION_WIDTHS[1080]) return '1080p';
   if (shortEdge >= 720 || longEdge >= RENDITION_WIDTHS[720]) return '720p';
   if (shortEdge >= 480 || longEdge >= RENDITION_WIDTHS[480]) return '480p';
-  return '360p';
+  if (supportsRendition(width, height, 360)) return '360p';
+  if (supportsRendition(width, height, 240)) return '240p';
+  return '144p';
 }
 
 export function supportsRendition(width, height, tier) {
   const [longEdge, shortEdge] = getLandscapeDimensions(width, height);
+  // Cropped SD content can qualify by width while retaining its original aspect ratio.
+  if (tier === 360 && shortEdge >= 240 && longEdge >= RENDITION_WIDTHS[360]) return true;
+  if (tier === 240 && shortEdge >= 144 && longEdge >= RENDITION_WIDTHS[240]) return true;
   return shortEdge >= tier || (tier >= 1440 && longEdge >= RENDITION_WIDTHS[tier]);
 }
 

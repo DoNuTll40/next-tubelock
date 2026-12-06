@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { compileFunction } from 'node:vm';
@@ -57,6 +58,122 @@ test('rendition dimensions preserve orientation and fit cropped sources without 
   assert.deepEqual(getRenditionDimensions(1440, 2560, 1440), { width: 1440, height: 2560 });
   assert.deepEqual(getRenditionDimensions(2160, 3840, 2160), { width: 2160, height: 3840 });
   assert.deepEqual(getRenditionDimensions(3840, 1600, 2160), { width: 3840, height: 1600 });
+});
+
+test('low SD labels and rendition eligibility honor the source dimensions', () => {
+  for (const [width, height, tier] of [[426, 240, 240], [640, 360, 360], [640, 352, 360], [640, 272, 360], [256, 144, 144]]) {
+    for (const [w, h] of [[width, height], [height, width]]) {
+      assert.equal(getSourceResolutionLabel(w, h), `${tier}p`);
+      assert.equal(detectResolutionLabel(w, h), `${tier}p`);
+      assert.deepEqual(getRenditionDimensions(w, h, tier), { width: w, height: h });
+      assert.equal([360, 240, 144].find((candidate) => supportsRendition(w, h, candidate)), tier);
+    }
+  }
+});
+
+test('the fast SD worker publishes 240p or 360p after unlocking 144p', async (t) => {
+  const cases = [
+    { width: 426, height: 240, tier: 240 },
+    { width: 640, height: 360, tier: 360 },
+    { width: 640, height: 352, tier: 360 },
+    { width: 240, height: 426, tier: 240, isHdr: true },
+  ];
+  const mediaToolsInstalled = ['ffmpeg', 'ffprobe'].every(
+    (tool) => spawnSync(tool, ['-version'], { stdio: 'ignore' }).status === 0
+  );
+  for (const { width, height, tier, isHdr = false } of cases) {
+    await t.test(`${width}×${height}${isHdr ? ' HDR source' : ''}`, async (caseTest) => {
+      const output = new Set();
+      const rows = [];
+      const masters = [];
+      let master;
+      let sdArgs;
+      const name = `${tier}p`;
+      const worker = loadWorkerFunctions([
+        'runLaneFastSd', 'normalizeQualitiesList', 'readRunQualitiesFromDb',
+        'registerQualitiesAndPublishMaster', 'buildMasterM3U8', 'buildHlsKeyframeArgs',
+      ], {
+        path,
+        getRenditionDimensions,
+        supportsRendition,
+        TRANSCODE_RUN_ID: 'sd-run',
+        versionNum: null,
+        vidNum: 42,
+        PREVIEW_FILE_NAME: 'preview.mp4',
+        console: { log() {} },
+        logger: { log: async () => {} },
+        fs: {
+          existsSync: () => false,
+          readdirSync: () => [...output],
+          writeFileSync: (file, data) => { if (file.endsWith('master.m3u8')) master = data; },
+        },
+        sql: (strings, ...values) => {
+          const query = strings.join('?').trim();
+          if (query.startsWith('SELECT thumbnail_url')) return Promise.resolve([{ thumbnail_url: '/existing-poster.jpg' }]);
+          if (query.startsWith('UPDATE')) {
+            rows.push(...JSON.parse(values.find((value) => typeof value === 'string' && value.startsWith('[{'))));
+          }
+          return [{ ready_qualities: rows }];
+        },
+        ensureDbSchemaOnce: async () => {},
+        updateLaneProgress: async () => {},
+        buildAudioEncodeArgs: () => ['-an'],
+        buildHdrToSdrToneMapChain: () => 'null',
+        generateWebVTT: () => '',
+        generateHoverPreviewReel: async () => null,
+        publishDolbyVisionRendition: async () => {},
+        publishAtmosAudio: async () => {},
+        runFFmpeg: async (args) => {
+          const playlist = args.find((arg) => /^\d+p\.m3u8$/.test(arg));
+          assert.ok(playlist);
+          output.add(playlist);
+          output.add(args[args.indexOf('-hls_segment_filename') + 1].replace('%03d', '000'));
+          if (args.includes('-hls_fmp4_init_filename')) output.add(args[args.indexOf('-hls_fmp4_init_filename') + 1]);
+          if (playlist === `${name}.m3u8`) sdArgs = args;
+        },
+        uploadBatchFilesAndCleanup: async (_drive, _folder, _dir, files) => {
+          assert.ok(files.some((file) => /\.(ts|m4s)$/.test(file)));
+          for (const file of files) output.delete(file);
+        },
+        uploadFileToOneDrive: async () => { masters.push(master); },
+      });
+
+      await worker.runLaneFastSd({
+        hlsOutputDir: 'work',
+        rawFilePath: 'clip.mp4',
+        meta: {
+          srcWidth: width, srcHeight: height, resolutionLabel: `${tier}p`,
+          duration: 5, fps: 30, gopSize: 120, audioChannels: 0, isHdr,
+        },
+      });
+
+      assert.deepEqual(rows.map(({ name: rendition, tier: quality }) => [rendition, quality]), [['144p', 144], [name, tier]]);
+      assert.doesNotMatch(masters[0], new RegExp(`X-TUBELOCK-QUALITY=${tier}\\b`));
+      assert.match(masters[1], new RegExp(`RESOLUTION=${width}x${height},X-TUBELOCK-QUALITY=${tier}\\b[^\\n]*\\n${name}\\.m3u8`));
+      if (isHdr) assert.match(masters[1], /X-TUBELOCK-QUALITY=240,CODECS="avc1\.64001e",VIDEO-RANGE=SDR/);
+      assert.ok(sdArgs);
+
+      if (mediaToolsInstalled) {
+        const tempRoot = path.resolve(os.tmpdir());
+        const dir = mkdtempSync(path.join(tempRoot, 'tubelock-low-sd-'));
+        assert.equal(path.dirname(path.resolve(dir)), tempRoot);
+        caseTest.after(() => rmSync(dir, { recursive: true, force: true }));
+
+        const input = sdArgs.indexOf('-i');
+        assert.ok(input >= 0);
+        const args = [...sdArgs];
+        args.splice(input, 2, '-f', 'lavfi', '-i', `color=s=${width}x${height}:r=30:d=1`);
+        execFileSync('ffmpeg', ['-v', 'error', ...args], { cwd: dir });
+        const playlistPath = path.join(dir, `${name}.m3u8`);
+        assert.match(readFileSync(playlistPath, 'utf8'), /#EXT-X-ENDLIST/);
+        const probe = execFileSync('ffprobe', [
+          '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,level',
+          '-of', 'json', playlistPath,
+        ], { encoding: 'utf8' });
+        assert.deepEqual(JSON.parse(probe).streams[0], { width, height, level: 30 });
+      }
+    });
+  }
 });
 
 test('source metadata uses display orientation and recognizes portrait Full HD', () => {
