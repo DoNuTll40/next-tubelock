@@ -1,22 +1,14 @@
 'use client';
 
-import BrowserMediaImage from '@/components/BrowserMediaImage';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { User, Menu, Search, Mic, Plus, Bell, X, Download } from 'lucide-react';
+import { Menu, Search, Mic, Plus, Bell, X } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useSidebar } from '@/context/SidebarContext';
 import { useViewMode } from '@/context/ViewModeContext';
+import ProfileDropdown from './navbar/ProfileDropdown';
 import SearchDropdown from './navbar/SearchDropdown';
-
-// Browser Native Crypto SHA-256
-async function sha256(message) {
-  const msgBuffer = new TextEncoder().encode(message.trim().toLowerCase());
-  const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 export default function Navbar({ session }) {
   const pathname = usePathname();
@@ -25,8 +17,6 @@ export default function Navbar({ session }) {
   const urlQuery = pathname === '/results' ? searchParams.get('search_query') : null;
   const { toggleSidebar, toggleDrawer } = useSidebar();
   const { mode, isDesktop, mounted } = useViewMode();
-  const [avatarUrl, setAvatarUrl] = useState('');
-  const [imgError, setImgError] = useState(false);
   const [searchQuery, setSearchQuery] = useState(urlQuery || '');
   const [previousUrlQuery, setPreviousUrlQuery] = useState(urlQuery);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -37,35 +27,6 @@ export default function Navbar({ session }) {
     setPreviousUrlQuery(urlQuery);
     if (urlQuery) setSearchQuery(urlQuery);
   }
-
-  useEffect(() => {
-    let isMounted = true;
-    const updateAvatar = async () => {
-      if (typeof window === 'undefined') return;
-      const email = localStorage.getItem('pt_gravatar_email');
-      const fallback = localStorage.getItem('pt_fallback_avatar') || 'mp';
-      if (email) {
-        try {
-          const hash = await sha256(email);
-          if (isMounted) {
-            setAvatarUrl(`https://www.gravatar.com/avatar/${hash}?d=${fallback}&s=80`);
-            setImgError(false);
-          }
-        } catch {
-          if (isMounted) setAvatarUrl(`https://www.gravatar.com/avatar/?d=${fallback}&s=80`);
-        }
-      } else if (isMounted) {
-        setAvatarUrl(`https://www.gravatar.com/avatar/?d=${fallback}&s=80`);
-      }
-    };
-
-    updateAvatar();
-    window.addEventListener('storage', updateAvatar);
-    return () => {
-      isMounted = false;
-      window.removeEventListener('storage', updateAvatar);
-    };
-  }, []);
 
   const handleSelectQuery = (query, thumbnail) => {
     setSearchQuery(query);
@@ -270,7 +231,7 @@ export default function Navbar({ session }) {
           </div>
         )}
 
-        {/* Right: Actions & Gravatar Avatar */}
+        {/* Right: Actions and profile */}
         <div className="flex items-center gap-1.5 lg:gap-2 ml-auto xl:ml-auto shrink-0 z-10">
           {/* Mobile Search Icon (visible on mobile via CSS before hydration!) */}
           {(!mounted || !isDesktop) && (
@@ -305,44 +266,7 @@ export default function Navbar({ session }) {
             </button>
           )}
 
-          <Link
-            href="/install"
-            prefetch={false}
-            aria-label="ติดตั้ง TubeLock"
-            title="ติดตั้ง TubeLock"
-            className="grid size-9 shrink-0 place-items-center rounded-full text-[#212529] transition hover:bg-[#EFECE6] focus-visible:outline-2 focus-visible:outline-[#FF7A00] dark:text-[#F1F1F1] dark:hover:bg-[#222222] [@media(display-mode:standalone)]:hidden"
-          >
-            <Download aria-hidden="true" className="size-[18px]" />
-          </Link>
-
-          {/* Gravatar Avatar (Avatar-only below xl to keep navbar spacious; full name/email pill on xl+) */}
-          <Link
-            href="/settings"
-            className={`relative group flex justify-center items-center p-0.5 bg-transparent rounded-full transition gap-2 shrink-0 ${
-              session ? 'xl:pl-3.5 xl:border xl:border-[#EFECE6] xl:dark:border-white/10' : ''
-            }`}
-            title={session?.name ? `${session.name}${session.email ? ` (${session.email})` : ''}` : 'ตั้งค่าระบบ'}
-          >
-            {session && (
-              <div className="hidden xl:flex flex-col min-w-0 max-w-[130px] 2xl:max-w-[165px] leading-tight">
-                <p className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1] truncate">{session?.name}</p>
-                <p className="text-[10px] text-[#8C857B] dark:text-[#AAAAAA] truncate">{session?.email}</p>
-              </div>
-            )}
-            <div className="w-8 h-8 rounded-full overflow-hidden bg-[#EFECE6] dark:bg-white/10 border border-[#EFECE6] dark:border-white/10 flex items-center justify-center">
-              {avatarUrl && !imgError ? (
-                <BrowserMediaImage
-                  src={session?.picture ? session?.picture : avatarUrl}
-                  alt="Profile"
-                  onError={() => setImgError(true)}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <User className="w-4 h-4 text-[#8C857B] dark:text-[#AAAAAA]" />
-              )}
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-[#FBF9F5] dark:border-[#0F0F0F] rounded-full" />
-            </div>
-          </Link>
+          <ProfileDropdown session={session} />
         </div>
       </div>
     </header>

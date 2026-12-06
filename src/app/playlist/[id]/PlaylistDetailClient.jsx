@@ -5,6 +5,7 @@ import { extractDominantColor } from '@/lib/colorExtractor';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { motion, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
 import {
   ArrowDown, ArrowUp, GripVertical, ListVideo, Pencil, Play,
   Share2, Shuffle, Trash2, UserRound,
@@ -49,9 +50,49 @@ function formatTotalDuration(duration) {
   return minutes ? `${minutes} นาที` : `${seconds} วินาที`;
 }
 
+function PlaylistReorderRow({ itemId, showHandle, disabled, dragging, onDragStart, onDragEnd, reducedMotion, children }) {
+  const dragControls = useDragControls();
+
+  return (
+    <Reorder.Item
+      value={itemId}
+      layout="position"
+      dragListener={false}
+      dragControls={dragControls}
+      dragMomentum={false}
+      dragTransition={reducedMotion ? { type: false } : { bounceStiffness: 520, bounceDamping: 42 }}
+      transition={{ layout: { duration: reducedMotion ? 0 : 0.2, ease: [0.2, 0.75, 0.25, 1] } }}
+      onDragStart={() => onDragStart(itemId, () => dragControls.stop())}
+      onDragEnd={(event) => onDragEnd(itemId, event)}
+      className={`relative flex items-center gap-1 rounded-xl sm:gap-2 motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150 ${dragging
+        ? 'cursor-grabbing bg-[#F8F5EF] shadow-[0_8px_20px_-8px_#0006,inset_0_0_0_1px_#ff7a0060] dark:bg-[#282521] dark:shadow-[0_8px_20px_-8px_#000c,inset_0_0_0_1px_#ff7a0060]'
+        : ''}`}
+    >
+      {showHandle && (
+        <span
+          aria-hidden="true"
+          onPointerDown={(event) => {
+            if (disabled || event.button !== 0) return;
+            event.preventDefault();
+            dragControls.start(event);
+          }}
+          title="ลากเพื่อจัดลำดับ"
+          className={`hidden size-6 shrink-0 touch-none select-none items-center justify-center lg:flex ${dragging
+            ? 'cursor-grabbing text-[#C95500] dark:text-[#FF9E40]'
+            : 'text-black/45 dark:text-white/45'} ${disabled || dragging ? '' : 'cursor-grab'}`}
+        >
+          <GripVertical className="size-4" />
+        </span>
+      )}
+      {children}
+    </Reorder.Item>
+  );
+}
+
 export default function PlaylistDetailClient({ initialPlaylist, initialItems }) {
   const router = useRouter();
   const tabsId = useId();
+  const reducedMotion = useReducedMotion();
   const [playlist, setPlaylist] = useState(initialPlaylist);
   const [coverColor, setCoverColor] = useState(null);
   const [items, setItems] = useState(initialItems);
@@ -60,8 +101,9 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
   const [notice, setNotice] = useState(null);
   const [removing, setRemoving] = useState(false);
   const [recovering, setRecovering] = useState(false);
-  const [dropTarget, setDropTarget] = useState(null);
-  const draggedItemId = useRef(null);
+  const [dragPreview, setDragPreview] = useState(null);
+  const dragSession = useRef(null);
+  const reorderList = useRef(null);
   const mutations = useRef({
     active: true,
     confirmedItems: initialItems,
@@ -79,10 +121,20 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
     if (mutations.current.active) setItems(nextItems);
   }, []);
 
+  const cancelDrag = useCallback(() => {
+    const session = dragSession.current;
+    if (!session) return;
+
+    dragSession.current = null;
+    setDragPreview(null);
+    session.stop();
+  }, []);
+
   const refreshItems = useCallback(async () => {
     const state = mutations.current;
     if (!state.active) return;
     state.recovering = true;
+    cancelDrag();
     setRecovering(true);
     publishItems(state.confirmedItems);
     try {
@@ -95,7 +147,7 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
       state.recovering = false;
       if (state.active) setRecovering(false);
     }
-  }, [endpoint, publishItems]);
+  }, [cancelDrag, endpoint, publishItems]);
 
   const savePendingOrder = useCallback(function saveOrder() {
     const state = mutations.current;
@@ -140,9 +192,27 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
     };
   }, [savePendingOrder]);
 
+  const isDragging = dragPreview !== null;
+  useEffect(() => {
+    if (!isDragging) return;
+
+    function cancelOnEscape(event) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      cancelDrag();
+    }
+
+    window.addEventListener('keydown', cancelOnEscape);
+    window.addEventListener('blur', cancelDrag);
+    return () => {
+      window.removeEventListener('keydown', cancelOnEscape);
+      window.removeEventListener('blur', cancelDrag);
+    };
+  }, [cancelDrag, isDragging]);
+
   function moveItem(itemId, toIndex) {
     const state = mutations.current;
-    if (state.removing || state.recovering) return;
+    if (state.removing || state.recovering || dragSession.current) return;
 
     const fromIndex = state.visibleItems.findIndex((item) => item.id === itemId);
     if (fromIndex < 0 || fromIndex === toIndex || toIndex < 0 || toIndex >= state.visibleItems.length) return;
@@ -165,59 +235,48 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
     moveItem(itemId, index + offset);
   }
 
-  function startDrag(event, itemId) {
+  function startDrag(itemId, stop) {
     const state = mutations.current;
-    if (state.removing || state.recovering) {
-      event.preventDefault();
+    if (!state.active || state.removing || state.recovering || dragSession.current) {
+      stop();
       return;
     }
-    draggedItemId.current = itemId;
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', String(itemId));
-    const row = event.currentTarget.closest('li');
-    if (row) event.dataTransfer.setDragImage(row, 16, row.offsetHeight / 2);
+
+    const originalItems = state.visibleItems;
+    dragSession.current = {
+      itemId,
+      originalItems,
+      itemsById: new Map(originalItems.map((item) => [item.id, item])),
+      draftItems: originalItems,
+      stop,
+    };
+    setDragPreview({ itemId, items: originalItems });
   }
 
-  function finishDrag() {
-    draggedItemId.current = null;
-    setDropTarget(null);
+  function previewOrder(ids) {
+    const session = dragSession.current;
+    if (!session) return;
+
+    session.draftItems = ids.map((id) => session.itemsById.get(id));
+    setDragPreview({ itemId: session.itemId, items: session.draftItems });
   }
 
-  function dragAfter(event) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return event.clientY > bounds.top + bounds.height / 2;
-  }
+  function finishDrag(itemId, event) {
+    const session = dragSession.current;
+    if (session?.itemId !== itemId) return;
 
-  function dragOver(event, itemId) {
-    if (draggedItemId.current === null) return;
-    if (draggedItemId.current === itemId) {
-      setDropTarget(null);
-      return;
+    dragSession.current = null;
+    setDragPreview(null);
+    const list = reorderList.current;
+    const dropTarget = event.type === 'pointerup' && list?.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    if (dropTarget && list.contains(dropTarget) && mutations.current.visibleItems === session.originalItems) {
+      moveItem(itemId, session.draftItems.findIndex((item) => item.id === itemId));
     }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    const after = dragAfter(event);
-    setDropTarget((current) => current?.id === itemId && current.after === after ? current : { id: itemId, after });
-  }
-
-  function dropOn(event, itemId) {
-    const id = draggedItemId.current;
-    if (id === null) return;
-    event.preventDefault();
-
-    const current = mutations.current.visibleItems;
-    const from = current.findIndex((item) => item.id === id);
-    const to = current.findIndex((item) => item.id === itemId);
-    if (from >= 0 && to >= 0 && from !== to) {
-      const insertion = to + (dragAfter(event) ? 1 : 0);
-      moveItem(id, insertion - (from < insertion ? 1 : 0));
-    }
-    finishDrag();
   }
 
   async function removeItem(item) {
     const state = mutations.current;
-    if (state.removing || state.recovering) return;
+    if (state.removing || state.recovering || dragSession.current) return;
 
     state.removing = true;
     setRemoving(true);
@@ -401,7 +460,8 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
         </div>
       </div>
 
-      <div className="min-w-0 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain">
+      {/* Keep room for the compact card hover background beside the scrollbar. */}
+      <motion.div layoutScroll className="min-w-0 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:overscroll-contain lg:pe-1">
         {notice && (
           <div
             role={notice.error ? 'alert' : 'status'}
@@ -415,7 +475,7 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
         {(() => {
           const hasShorts = items.some((item) => String(item.category || '').toLowerCase() === 'shorts');
           const effectiveTab = hasShorts ? activeTab : 'all';
-          const displayedEntries = items
+          const displayedEntries = (dragPreview?.items ?? items)
             .map((item, originalIndex) => ({ item, originalIndex }))
             .filter(({ item }) => {
               const isShort = String(item.category || '').toLowerCase() === 'shorts';
@@ -424,6 +484,8 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
               return true;
             });
           const allowReorder = playlist.can_manage && effectiveTab === 'all';
+          const List = playlist.can_manage ? Reorder.Group : 'ol';
+          const Row = playlist.can_manage ? PlaylistReorderRow : 'li';
 
           return (
             <>
@@ -433,7 +495,10 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
                   label="หมวดวิดีโอในเพลย์ลิสต์"
                   tabs={PLAYLIST_TABS}
                   value={effectiveTab}
-                  onChange={setActiveTab}
+                  onChange={(value) => {
+                    cancelDrag();
+                    setActiveTab(value);
+                  }}
                   variant="pill"
                   className="mb-3"
                 />
@@ -441,9 +506,18 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
 
               <AnimatedTabPanel id={hasShorts ? tabsId : undefined} value={effectiveTab}>
                 {displayedEntries.length ? (
-                  <ol aria-label="วิดีโอในเพลย์ลิสต์" className="space-y-1.5">
+                  <List
+                    aria-label="วิดีโอในเพลย์ลิสต์"
+                    className="flex flex-col gap-1.5"
+                    {...(playlist.can_manage ? {
+                      as: 'ol',
+                      axis: 'y',
+                      ref: reorderList,
+                      values: displayedEntries.map(({ item }) => item.id),
+                      onReorder: previewOrder,
+                    } : {})}
+                  >
                     {displayedEntries.map(({ item, originalIndex }) => {
-                      const indicator = allowReorder && dropTarget?.id === item.id;
                       const playable = isPlayable(item);
                       const statusBadge = !playable ? (
                         <span
@@ -464,13 +538,13 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
                                   {
                                     label: 'เลื่อนขึ้น',
                                     icon: ArrowUp,
-                                    disabled: controlsDisabled || originalIndex === 0,
+                                    disabled: controlsDisabled || isDragging || originalIndex === 0,
                                     onClick: () => moveBy(item.id, -1),
                                   },
                                   {
                                     label: 'เลื่อนลง',
                                     icon: ArrowDown,
-                                    disabled: controlsDisabled || originalIndex === items.length - 1,
+                                    disabled: controlsDisabled || isDragging || originalIndex === items.length - 1,
                                     onClick: () => moveBy(item.id, 1),
                                   },
                                 ]
@@ -479,38 +553,25 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
                               label: `นำออกจาก ${playlist.title}`,
                               icon: Trash2,
                               danger: true,
-                              disabled: controlsDisabled,
+                              disabled: controlsDisabled || isDragging,
                               onClick: () => void removeItem(item),
                             },
                           ]
                         : null;
 
                       return (
-                        <li
+                        <Row
                           key={item.id}
-                          onDragOver={allowReorder ? (event) => dragOver(event, item.id) : undefined}
-                          onDrop={allowReorder ? (event) => dropOn(event, item.id) : undefined}
-                          className="relative flex items-center gap-1 sm:gap-2"
+                          {...(playlist.can_manage ? {
+                            itemId: item.id,
+                            showHandle: allowReorder,
+                            disabled: controlsDisabled || isDragging,
+                            dragging: dragPreview?.itemId === item.id,
+                            onDragStart: startDrag,
+                            onDragEnd: finishDrag,
+                            reducedMotion,
+                          } : { className: 'relative flex items-center gap-1 sm:gap-2' })}
                         >
-                          {indicator && (
-                            <span
-                              aria-hidden="true"
-                              className={`pointer-events-none absolute inset-x-0 z-10 border-t-2 border-[#FF7A00] ${
-                                dropTarget.after ? '-bottom-1' : '-top-1'
-                              }`}
-                            />
-                          )}
-                          {allowReorder && (
-                            <span
-                              draggable={!controlsDisabled}
-                              onDragStart={(event) => startDrag(event, item.id)}
-                              onDragEnd={finishDrag}
-                              title="ลากเพื่อจัดลำดับ"
-                              className="hidden size-6 shrink-0 select-none items-center justify-center text-black/45 dark:text-white/45 lg:flex lg:cursor-grab lg:active:cursor-grabbing"
-                            >
-                              <GripVertical aria-hidden="true" className="size-4" />
-                            </span>
-                          )}
                           <span
                             aria-hidden="true"
                             className="w-5 shrink-0 text-center text-xs tabular-nums text-black/50 dark:text-white/50 sm:w-6"
@@ -525,12 +586,12 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
                             statusBadge={statusBadge}
                             extraMenuItems={extraMenuItems}
                             showNotInterested={false}
-                            className="flex-1 min-w-0"
+                            className={`flex-1 min-w-0 ${isDragging ? 'pointer-events-none' : ''}`}
                           />
-                        </li>
+                        </Row>
                       );
                     })}
-                  </ol>
+                  </List>
                 ) : (
                   <div className="flex min-h-52 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-[#EFECE6] text-sm text-black/60 dark:border-white/10 dark:text-white/60">
                     <ListVideo aria-hidden="true" className="size-8 text-[#FF7A00]" />
@@ -541,7 +602,7 @@ export default function PlaylistDetailClient({ initialPlaylist, initialItems }) 
             </>
           );
         })()}
-      </div>
+      </motion.div>
 
       {dialog === 'edit' && (
         <PlaylistFormModal

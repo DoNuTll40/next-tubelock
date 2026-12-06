@@ -262,7 +262,7 @@ html[data-theme-reveal]::view-transition-old(root) {
   --card-hover-tint: var(--hover-tint-light, rgba(92, 63, 34, 0.08));
   --card-hover-inset: 9px;
   --card-hover-opacity: 0;
-  --card-hover-duration: 195ms;
+  --card-hover-duration: 295ms;
   position: relative;
   isolation: isolate;
   transition: border-color 220ms ease-out;
