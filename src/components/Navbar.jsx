@@ -122,7 +122,14 @@ export default function Navbar({ session }) {
           <button
             type="button"
             onClick={() => {
-              if (pathname?.startsWith('/settings') || pathname?.startsWith('/watch') || !isDesktop) {
+              const usesOverlayDrawer =
+                pathname?.startsWith('/settings') ||
+                pathname?.startsWith('/watch') ||
+                pathname === '/upload' ||
+                /^\/videos\/[^/]+\/edit/.test(pathname || '') ||
+                !isDesktop;
+
+              if (usesOverlayDrawer) {
                 toggleDrawer();
               } else {
                 toggleSidebar();

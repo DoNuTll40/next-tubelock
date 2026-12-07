@@ -25,6 +25,7 @@ import {
   Layers,
 } from 'lucide-react';
 import StudioMiniPlayer from '@/components/studio/StudioMiniPlayer';
+import StudioLoadingSplash from '@/components/studio/StudioLoadingSplash';
 import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import StudioDetailsTab from '@/components/studio/StudioDetailsTab';
 import StudioSubtitlesTab from '@/components/studio/StudioSubtitlesTab';
@@ -714,12 +715,7 @@ function StudioEditorInner() {
   };
 
   if (loading) {
-    return (
-      <div className="min-h-[80vh] flex flex-col items-center justify-center gap-3 bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#6C655D] dark:text-[#9A9A9A]">
-        <Loader2 className="w-8 h-8 animate-spin text-[#FF7A00]" />
-        <span className="text-sm font-medium">กำลังโหลด TubeLock Studio Editor...</span>
-      </div>
-    );
+    return <StudioLoadingSplash message="กำลังโหลด TubeLock Studio Editor..." />;
   }
 
   if (loadError.message || !video) {
@@ -1259,12 +1255,7 @@ function StudioEditorInner() {
 export default function StudioEditPage() {
   return (
     <Suspense
-      fallback={
-        <div className="min-h-[80vh] flex flex-col items-center justify-center gap-3 bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#6C655D] dark:text-[#9A9A9A]">
-          <Loader2 className="w-8 h-8 animate-spin text-[#FF7A00]" />
-          <span className="text-sm font-medium">กำลังเปิด TubeLock Studio Editor...</span>
-        </div>
-      }
+      fallback={<StudioLoadingSplash message="กำลังเปิด TubeLock Studio Editor..." />}
     >
       <StudioEditorInner />
     </Suspense>

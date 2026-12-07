@@ -1,0 +1,176 @@
+.icon {
+  overflow: visible;
+  transition: color 180ms ease, filter 200ms ease;
+}
+
+.ring,
+.head,
+.body,
+.knob1,
+.knob2,
+.knob3,
+.playTri,
+.shieldBody,
+.shieldCheck,
+.logoutArrow,
+.atTail,
+.atCore {
+  transition:
+    transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    stroke-dashoffset 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    fill 200ms ease,
+    stroke 200ms ease,
+    opacity 200ms ease;
+}
+
+.atCore,
+.head,
+.body,
+.playTri,
+.shieldBody {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.atTail {
+  stroke-dasharray: 48;
+  stroke-dashoffset: 0;
+}
+
+.shieldCheck {
+  stroke-dasharray: 14;
+  stroke-dashoffset: 0;
+}
+
+/* Hover, focus-visible, and active states driven by parent .group or [data-active="true"] */
+:global(.group:hover) .icon,
+:global(.group:focus-visible) .icon,
+.active .icon {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 36%, transparent));
+}
+
+/* 1. Channel @ icon */
+:global(.group:hover) .atCore,
+:global(.group:focus-visible) .atCore,
+.active .atCore {
+  transform: scale(1.16);
+}
+
+:global(.group:hover) .atTail,
+:global(.group:focus-visible) .atTail {
+  animation: at-sweep 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 2. Account User icon */
+:global(.group:hover) .head,
+:global(.group:focus-visible) .head,
+.active .head {
+  transform: translateY(-1.25px) scale(1.08);
+}
+
+:global(.group:hover) .body,
+:global(.group:focus-visible) .body,
+.active .body {
+  transform: translateY(0.5px) scaleX(1.06);
+}
+
+/* 3. Display Sliders icon */
+:global(.group:hover) .knob1,
+:global(.group:focus-visible) .knob1,
+.active .knob1 {
+  transform: translateY(5px);
+}
+
+:global(.group:hover) .knob2,
+:global(.group:focus-visible) .knob2,
+.active .knob2 {
+  transform: translateY(-5px);
+}
+
+:global(.group:hover) .knob3,
+:global(.group:focus-visible) .knob3,
+.active .knob3 {
+  transform: translateY(4px);
+}
+
+/* 4. Player Play icon */
+:global(.group:hover) .playTri,
+:global(.group:focus-visible) .playTri,
+.active .playTri {
+  transform: translateX(0.9px) scale(1.14);
+}
+
+:global(.group:hover) .ring,
+:global(.group:focus-visible) .ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ring-pop 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* 5. Privacy Shield icon */
+:global(.group:hover) .shieldBody,
+:global(.group:focus-visible) .shieldBody,
+.active .shieldBody {
+  transform: scale(1.05);
+}
+
+:global(.group:hover) .shieldCheck,
+:global(.group:focus-visible) .shieldCheck {
+  animation: check-draw 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 6. Logout Arrow icon */
+:global(.group:hover) .logoutArrow,
+:global(.group:focus-visible) .logoutArrow {
+  transform: translateX(2.6px);
+}
+
+@keyframes at-sweep {
+  0% {
+    stroke-dashoffset: 38;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ring-pop {
+  0% {
+    transform: scale(0.92);
+  }
+  60% {
+    transform: scale(1.07);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes check-draw {
+  0% {
+    stroke-dashoffset: 14;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon,
+  .ring,
+  .head,
+  .body,
+  .knob1,
+  .knob2,
+  .knob3,
+  .playTri,
+  .shieldBody,
+  .shieldCheck,
+  .logoutArrow,
+  .atTail,
+  .atCore {
+    transition: none;
+    animation: none !important;
+    transform: none !important;
+  }
+}

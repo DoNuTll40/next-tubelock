@@ -10,7 +10,10 @@ import {
   MoreHorizontal,
   Loader2,
   HardDrive,
+  SlidersHorizontal,
+  ChevronDown,
 } from 'lucide-react';
+import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import {
   extractVideoMetadata,
   formatDetailedBytes,
@@ -77,19 +80,34 @@ export default function UploadPage() {
   const [activeStep, setActiveStep] = useState(1);
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
+  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const overflowMenuRef = useRef(null);
+  const speedMenuRef = useRef(null);
 
   useEffect(() => {
     const handleOutsideClick = (e) => {
       if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target)) {
         setShowOverflowMenu(false);
       }
+      if (speedMenuRef.current && !speedMenuRef.current.contains(e.target)) {
+        setShowSpeedMenu(false);
+      }
     };
-    if (showOverflowMenu) {
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') {
+        setShowOverflowMenu(false);
+        setShowSpeedMenu(false);
+      }
+    };
+    if (showOverflowMenu || showSpeedMenu) {
       document.addEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleEscape);
     }
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [showOverflowMenu]);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [showOverflowMenu, showSpeedMenu]);
 
   // Queue Count & Per-Account Storage Quota
   const [queueCount, setQueueCount] = useState(0);
@@ -1403,10 +1421,18 @@ export default function UploadPage() {
     currentStatus !== 'QUEUED' &&
     currentStatus !== 'READY';
 
+  const isEmptyUploadScreen = !isRestoring && !file && !activeVideoId;
+
   return (
-    <div className="min-h-screen bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#212529] dark:text-[#F1F1F1] pb-28 transition-colors duration-200">
+    <div
+      className={`bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#212529] dark:text-[#F1F1F1] transition-colors duration-200 ${
+        isEmptyUploadScreen
+          ? 'h-[calc(100dvh-8.5rem)] md:h-[calc(100dvh-3.5rem)] overflow-hidden flex flex-col'
+          : 'min-h-[calc(100dvh-3.5rem)] pb-28'
+      }`}
+    >
       {/* Studio Sub-header */}
-      <div className="border-b border-[#EFECE6] dark:border-white/10 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md sticky top-14 z-30 transition-colors duration-300">
+      <div className={`shrink-0 border-b border-[#EFECE6] dark:border-white/10 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md z-30 transition-colors duration-300 ${isEmptyUploadScreen ? '' : 'sticky top-14'}`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Link
@@ -1507,6 +1533,184 @@ export default function UploadPage() {
         </div>
       </div>
 
+      {isEmptyUploadScreen ? (
+        /* State A: Clean, Full-Viewport Studio Drop Canvas (Zero Desktop Scroll) */
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) {
+              setIsDragOver(false);
+            }
+          }}
+          onDrop={handleDrop}
+          className={`flex-1 flex flex-col min-h-0 transition-colors duration-150 ${
+            isDragOver ? 'bg-[#FF7A00]/[0.05]' : ''
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="video/*,.mp4,.mkv,.mov,.webm,.avi"
+            className="hidden"
+            onChange={(e) => handleFile(e.target.files?.[0])}
+          />
+
+          {errorMsg && (
+            <div className="max-w-xl w-full mx-auto px-4 pt-4">
+              <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs sm:text-sm text-rose-700 dark:text-rose-400">
+                {errorMsg}
+              </div>
+            </div>
+          )}
+
+          {/* Centered Upload Target */}
+          <div className="flex-1 flex flex-col items-center justify-center px-6 py-4 text-center min-h-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="เลือกไฟล์วิดีโอจากเครื่อง"
+              className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full flex items-center justify-center mb-5 sm:mb-6 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#FF7A00] focus-visible:outline-offset-4 ${
+                isDragOver
+                  ? 'bg-[#FF7A00] text-white scale-105'
+                  : 'bg-[#F0ECE4] dark:bg-[#1C1C1C] hover:bg-[#E8E2D7] dark:hover:bg-[#252525] text-[#6C655D] dark:text-[#A3A3A3] hover:text-[#212529] dark:hover:text-white'
+              }`}
+            >
+              <Upload className="w-9 h-9 sm:w-10 sm:h-10 stroke-[1.75]" />
+            </button>
+
+            <h2 className="text-base sm:text-lg font-semibold text-[#212529] dark:text-[#F1F1F1] mb-1.5">
+              {isDragOver ? 'ปล่อยไฟล์เพื่อเริ่มอัปโหลด' : 'ลากและวางไฟล์วิดีโอเพื่ออัปโหลด'}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#6C655D] dark:text-[#8E8E8E] max-w-md mb-5 sm:mb-6">
+              รองรับ MP4, MKV, MOV, WebM สูงสุดไฟล์ละ {accountQuota?.maxUploadGB ?? 64} GB
+            </p>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-6 py-2.5 rounded-full bg-[#FF7A00] hover:bg-[#E86E00] active:scale-[0.98] text-white text-sm font-semibold transition cursor-pointer"
+            >
+              เลือกไฟล์
+            </button>
+          </div>
+
+          {/* Quiet Bottom Utility Bar */}
+          <div className="shrink-0 border-t border-[#EFECE6] dark:border-white/[0.08]">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs text-[#6C655D] dark:text-[#8E8E8E]">
+              {/* Left: Storage Quota Summary */}
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <HardDrive className="w-3.5 h-3.5 text-[#8C857B] dark:text-[#7E7E7E] shrink-0" />
+                {quotaLoading ? (
+                  <span>กำลังตรวจสอบพื้นที่...</span>
+                ) : accountQuota && !accountQuota.unlimited && accountQuota.quotaGB != null ? (
+                  <>
+                    <span className="font-mono text-[#212529] dark:text-[#D4D4D4]">
+                      {accountQuota.usedGB.toFixed(1)} / {accountQuota.quotaGB} GB
+                    </span>
+                    <div className="w-16 sm:w-20 h-1.5 rounded-full bg-[#EAE4D9] dark:bg-white/10 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          (accountQuota.usedPercentage || 0) >= 95
+                            ? 'bg-rose-500'
+                            : (accountQuota.usedPercentage || 0) >= 80
+                              ? 'bg-amber-500'
+                              : 'bg-[#FF7A00]'
+                        }`}
+                        style={{
+                          width: `${accountQuota.usedPercentage > 0 ? Math.max(accountQuota.usedPercentage, 2) : 0}%`,
+                        }}
+                      />
+                    </div>
+                    <span className="hidden sm:inline">ว่าง {accountQuota.remainingGB.toFixed(1)} GB</span>
+                  </>
+                ) : (
+                  <span className="truncate">
+                    OneDrive{accountQuota ? ` · ${accountQuota.usedGB.toFixed(1)} GB` : ''} · ไม่จำกัด
+                  </span>
+                )}
+                <Link
+                  href="/settings?onedrive"
+                  className="text-[#C55700] dark:text-[#FF963D] hover:underline font-medium shrink-0"
+                >
+                  จัดการ
+                </Link>
+              </div>
+
+              {/* Right: Upload Speed Dropdown (matches Select.jsx + AnimatedTabs) */}
+              <div className="relative" ref={speedMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowSpeedMenu((prev) => !prev)}
+                  aria-haspopup="true"
+                  aria-expanded={showSpeedMenu}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer border select-none ${
+                    showSpeedMenu
+                      ? 'bg-white dark:bg-[#1f1f1f] border-[#FF7A00] ring-3 ring-[#FF7A00]/15 text-[#212529] dark:text-[#F1F1F1] shadow-xs'
+                      : 'bg-[#FBF9F5] dark:bg-[#181818] hover:bg-white dark:hover:bg-[#1f1f1f] border-[#E5DFD5] dark:border-white/10 text-[#212529] dark:text-[#F1F1F1]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#8C857B] dark:text-[#AAAAAA]" />
+                  <span className="font-mono text-[11px]">
+                    {parallelLanes} เส้น · {chunkSizeMB} MB
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[#8C857B] dark:text-[#AAAAAA] transition-transform duration-200 ${
+                      showSpeedMenu ? 'rotate-180 text-[#FF7A00]' : ''
+                    }`}
+                  />
+                </button>
+
+                {showSpeedMenu && (
+                  <div className="absolute right-0 bottom-full mb-2 w-[min(calc(100vw-2rem),19rem)] p-3.5 rounded-2xl bg-white dark:bg-[#1c1c1c] border border-[#E5DFD5] dark:border-white/10 shadow-2xl z-50 space-y-3.5 animate-fadeIn">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-[#212529] dark:text-[#F1F1F1]">อัปโหลดขนาน</span>
+                        <span className="text-[#8C857B] dark:text-[#8E8E8E]">แนะนำ 4 เส้น</span>
+                      </div>
+                      <AnimatedTabs
+                        id="upload-parallel-lanes"
+                        label="เลือกจำนวนเส้นอัปโหลดขนาน"
+                        variant="pill"
+                        behavior="buttons"
+                        fullWidth
+                        value={parallelLanes}
+                        onChange={handleSelectParallelLanes}
+                        tabs={[1, 2, 4, 6].map((lanesOpt) => ({
+                          id: lanesOpt,
+                          label: `${lanesOpt} เส้น`,
+                        }))}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-[#212529] dark:text-[#F1F1F1]">ขนาดก้อน (Chunk)</span>
+                        <span className="text-[#8C857B] dark:text-[#8E8E8E]">แนะนำ 50–59 MB</span>
+                      </div>
+                      <AnimatedTabs
+                        id="upload-chunk-size"
+                        label="เลือกขนาดก้อนอัปโหลด"
+                        variant="pill"
+                        behavior="buttons"
+                        fullWidth
+                        value={chunkSizeMB}
+                        onChange={handleSelectChunkSize}
+                        tabs={[10, 20, 50, 59].map((sz) => ({
+                          id: sz,
+                          label: `${sz} MB`,
+                        }))}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-6">
         {errorMsg && (!activeVideoId || activeStep !== 4) && (
           <div role="alert" className="mb-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs sm:text-sm text-rose-700 dark:text-rose-400">
@@ -1514,220 +1718,10 @@ export default function UploadPage() {
           </div>
         )}
 
-        {/* State A: File Drop Zone (No file selected yet) */}
         {isRestoring ? (
           <div role="status" className="py-16 text-center text-sm text-[#8C857B] dark:text-[#9A9A9A] flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin text-[#FF7A00]" />
             <span>กำลังโหลดงานอัปโหลด...</span>
-          </div>
-        ) : !file && !activeVideoId ? (
-          <div className="max-w-3xl mx-auto space-y-5 pt-2">
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragOver(true);
-              }}
-              onDragLeave={() => setIsDragOver(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`border-2 border-dashed rounded-2xl p-10 sm:p-14 text-center cursor-pointer transition-all duration-200 bg-white dark:bg-[#181818] shadow-xs group ${
-                isDragOver
-                  ? 'border-[#FF7A00] bg-[#FF7A00]/5 scale-[1.01]'
-                  : 'border-[#FF7A00]/35 hover:border-[#FF7A00]'
-              }`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="video/*,.mp4,.mkv,.mov,.webm,.avi"
-                className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0])}
-              />
-
-              <div className="w-14 h-14 rounded-2xl bg-[#FF7A00] text-white flex items-center justify-center mx-auto mb-5 shadow-md shadow-[#FF7A00]/20">
-                <Upload className="w-6 h-6" />
-              </div>
-
-              <h2 className="text-lg sm:text-xl font-bold text-[#212529] dark:text-[#F1F1F1] mb-2">
-                ลากไฟล์วิดีโอมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์
-              </h2>
-              <p className="text-xs sm:text-sm text-[#6C655D] dark:text-[#AAAAAA] max-w-md mx-auto mb-6 leading-relaxed">
-                รองรับ MP4, MKV, MOV, WebM สูงสุดไฟล์ละ {accountQuota?.maxUploadGB ?? 64} GB • เมื่อเลือกไฟล์แล้วสามารถตั้งค่ารายละเอียด สั่ง AI ถอดเสียง และกำหนดเรตเนื้อหาได้ทันที
-              </p>
-
-              <button
-                type="button"
-                className="px-6 py-2.5 rounded-xl bg-[#FF7A00] hover:bg-[#E86E00] text-white text-xs sm:text-sm font-semibold transition pointer-events-none"
-              >
-                เลือกไฟล์วิดีโอจากเครื่อง
-              </button>
-            </div>
-
-            {/* Per-Account Storage Quota Card */}
-            <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-[#FF7A00]/12 text-[#FF7A00] flex items-center justify-center shrink-0">
-                    <HardDrive className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
-                      โควตาพื้นที่จัดเก็บของบัญชีคุณ
-                    </div>
-                    <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
-                      {quotaLoading
-                        ? 'กำลังตรวจสอบข้อมูลพื้นที่บัญชี...'
-                        : accountQuota
-                          ? accountQuota.unlimited || accountQuota.quotaGB == null
-                            ? `ใช้ไป ${accountQuota.usedGB.toFixed(2)} GB (${accountQuota.videoCount} คลิป) • ไม่จำกัดต่อบัญชี`
-                            : `ใช้ไป ${accountQuota.usedGB.toFixed(2)} GB จาก ${accountQuota.quotaGB} GB • คงเหลือ ${accountQuota.remainingGB.toFixed(2)} GB`
-                          : 'ไม่จำกัดต่อบัญชี • อัปโหลดสูงสุด 64 GB ต่อไฟล์'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold">
-                    {!accountQuota || accountQuota.unlimited || accountQuota.quotaGB == null
-                      ? 'ไม่จำกัดต่อบัญชี'
-                      : `โควตา ${accountQuota.quotaGB} GB`}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-[#F5F2EB] dark:bg-white/10 text-[11px] font-mono font-semibold text-[#6C655D] dark:text-[#CCCCCC]">
-                    สูงสุด {accountQuota?.maxUploadGB ?? 64} GB / ไฟล์
-                  </span>
-                  <Link
-                    href="/settings?onedrive"
-                    className="px-2.5 py-1 rounded-full bg-[#FF7A00]/10 hover:bg-[#FF7A00]/20 text-[#C55700] dark:text-[#FF963D] text-[11px] font-semibold transition"
-                  >
-                    จัดการพื้นที่
-                  </Link>
-                </div>
-              </div>
-
-              {accountQuota && !accountQuota.unlimited && accountQuota.quotaGB != null && (
-                <div className="space-y-1.5">
-                  <div className="w-full h-2 rounded-full bg-[#F4F0E8] dark:bg-white/10 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        (accountQuota.usedPercentage || 0) >= 95
-                          ? 'bg-rose-500'
-                          : (accountQuota.usedPercentage || 0) >= 80
-                            ? 'bg-amber-500'
-                            : 'bg-[#FF7A00]'
-                      }`}
-                      style={{
-                        width: `${
-                          accountQuota.usedPercentage > 0
-                            ? Math.max(accountQuota.usedPercentage, 1.5)
-                            : 0
-                        }%`,
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-[#8C857B] dark:text-[#9A9A9A] font-mono">
-                    <span>
-                      {accountQuota.videoCount} คลิปในโควตา ({accountQuota.usedPercentage.toFixed(1)}%)
-                    </span>
-                    <span
-                      className={
-                        accountQuota.remainingGB < 5
-                          ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                          : 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                      }
-                    >
-                      ว่าง {accountQuota.remainingGB.toFixed(2)} GB
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Pre-Upload Speed & Chunk Configuration */}
-            <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl divide-y divide-[#F5F2EB] dark:divide-white/10 space-y-3.5">
-              {/* Parallel Upload Streams */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
-                    เร่งความเร็วด้วยอัปโหลดขนาน (Parallel Streams)
-                  </div>
-                  <div className="text-xs text-[#8C857B] dark:text-[#9A9A9A] mt-0.5">
-                    แบ่งไฟล์ใหญ่ยิงหลายท่อเข้า OneDrive พร้อมกัน — แนะนำ 4 เส้น (ไฟล์ต่ำกว่า 64 MB ใช้ 1 เส้นอัตโนมัติ)
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {[1, 2, 4, 6].map((lanesOpt) => (
-                    <button
-                      key={lanesOpt}
-                      type="button"
-                      onClick={() => handleSelectParallelLanes(lanesOpt)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer ${
-                        parallelLanes === lanesOpt
-                          ? 'bg-[#FF7A00] text-white border-[#FF7A00]'
-                          : 'bg-[#F4F0E8] dark:bg-[#222222] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA] hover:text-[#212529] dark:hover:text-[#F1F1F1]'
-                      }`}
-                    >
-                      {lanesOpt} เส้น
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Chunk Size */}
-              <div className="pt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
-                    ขนาดก้อนอัปโหลดต่อรอบ (Chunk Size)
-                  </div>
-                  <div className="text-xs text-[#8C857B] dark:text-[#9A9A9A] mt-0.5">
-                    ก้อนใหญ่ขึ้นช่วยลดรอบรอ Commit กับ OneDrive — แนะนำ 50 MB หรือ 59 MB สำหรับเน็ตเร็ว
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {[10, 20, 50, 59].map((sz) => (
-                    <button
-                      key={sz}
-                      type="button"
-                      onClick={() => handleSelectChunkSize(sz)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer ${
-                        chunkSizeMB === sz
-                          ? 'bg-[#FF7A00] text-white border-[#FF7A00]'
-                          : 'bg-[#F4F0E8] dark:bg-[#222222] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA] hover:text-[#212529] dark:hover:text-[#F1F1F1]'
-                      }`}
-                    >
-                      {sz} MB
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Clean Feature Highlights */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
-              <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl">
-                <div className="text-xs font-bold text-[#212529] dark:text-[#F1F1F1] mb-1">
-                  1. ถอดเสียง &amp; สร้างซับ AI
-                </div>
-                <div className="text-xs text-[#6C655D] dark:text-[#9A9A9A] leading-relaxed">
-                  สั่งถอดเสียงทำซับไตเติลอัตโนมัติ หรือแนบไฟล์ .SRT / .VTT เอง
-                </div>
-              </div>
-              <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl">
-                <div className="text-xs font-bold text-[#212529] dark:text-[#F1F1F1] mb-1">
-                  2. จัดเรต &amp; ตรวจหลังหั่น HLS
-                </div>
-                <div className="text-xs text-[#6C655D] dark:text-[#9A9A9A] leading-relaxed">
-                  เลือกเรตเองให้ AI ตรวจหลังหั่น HLS เสร็จ หรือกดให้ AI จัดเรตให้ทันที
-                </div>
-              </div>
-              <div className="p-4 bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl">
-                <div className="text-xs font-bold text-[#212529] dark:text-[#F1F1F1] mb-1">
-                  3. สตรีม HLS เสียงสม่ำเสมอ
-                </div>
-                <div className="text-xs text-[#6C655D] dark:text-[#9A9A9A] leading-relaxed">
-                  รองรับหลายความละเอียด พร้อมล็อกคุณภาพเสียงเท่ากันทุกระดับ
-                </div>
-              </div>
-            </div>
           </div>
         ) : (
           /* State B: Multi-Step Studio Workspace */
@@ -1950,6 +1944,7 @@ export default function UploadPage() {
           </div>
         )}
       </div>
+      )}
 
       {/* Safe Cancel Confirmation Modal */}
       {showCancelModal && (
