@@ -1,0 +1,174 @@
+.prose details {
+  margin: 1rem 0 1.5rem;
+  border-radius: 0.75rem;
+  border: 1px solid #efece6;
+  background-color: #ffffff;
+  overflow: hidden;
+  transition: border-color 160ms ease;
+}
+
+:global(.dark) .prose details {
+  border-color: rgba(255, 255, 255, 0.09);
+  background-color: #141414;
+}
+
+.prose details:hover {
+  border-color: #ded8cc;
+}
+
+:global(.dark) .prose details:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.prose details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.65rem 1rem;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-weight: 600;
+  color: #4a453e;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+:global(.dark) .prose details > summary {
+  color: #c8c4be;
+}
+
+.prose details > summary::-webkit-details-marker,
+.prose details > summary::marker {
+  display: none;
+  content: '';
+}
+
+.prose details > summary br {
+  display: none;
+}
+
+.prose details > summary::before {
+  content: '';
+  width: 0.4rem;
+  height: 0.4rem;
+  flex-shrink: 0;
+  border-right: 1.75px solid #ff7a00;
+  border-bottom: 1.75px solid #ff7a00;
+  transform: rotate(-45deg);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  margin-left: 0.1rem;
+}
+
+.prose details[open] > summary::before {
+  transform: rotate(45deg) translateY(-1px);
+}
+
+.prose details > summary:hover {
+  background-color: #faf7f2;
+  color: #1f1e1c;
+}
+
+:global(.dark) .prose details > summary:hover {
+  background-color: rgba(255, 255, 255, 0.03);
+  color: #f1f1f1;
+}
+
+.prose details[open] > summary {
+  border-bottom: 1px solid #efece6;
+  background-color: #faf7f2;
+  color: #1f1e1c;
+}
+
+:global(.dark) .prose details[open] > summary {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(255, 255, 255, 0.03);
+  color: #f1f1f1;
+}
+
+/* Inner content spacing & visual rhythm */
+.prose details > :not(summary) {
+  padding-left: 1.15rem;
+  padding-right: 1.15rem;
+}
+
+.prose details > h4,
+.prose details > h3 {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1.5;
+  color: #1f1e1c;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid #f0ece4;
+}
+
+:global(.dark) .prose details > h4,
+:global(.dark) .prose details > h3 {
+  color: #f1f1f1;
+  border-top-color: rgba(255, 255, 255, 0.07);
+}
+
+.prose details > :nth-child(2) {
+  margin-top: 1rem;
+}
+
+.prose details > h4:first-of-type,
+.prose details > h3:first-of-type {
+  margin-top: 0;
+  padding-top: 1rem;
+  border-top: none;
+}
+
+.prose details > ul,
+.prose details > ol {
+  margin-top: 0.35rem;
+  margin-bottom: 0.75rem;
+  padding-left: 2.25rem;
+  color: #57524a;
+}
+
+:global(.dark) .prose details > ul,
+:global(.dark) .prose details > ol {
+  color: #b5b5b5;
+}
+
+.prose details > ul > li,
+.prose details > ol > li {
+  margin: 0.4rem 0;
+  line-height: 1.75;
+}
+
+.prose details > ul > li::marker {
+  color: rgba(255, 122, 0, 0.75);
+}
+
+.prose details > :last-child {
+  margin-bottom: 1.15rem;
+}
+
+/* Refined inline code inside details so Thai + technical identifiers stay clean */
+.prose details :not(pre) > code {
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.375rem;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  background-color: rgba(0, 0, 0, 0.035);
+  font-size: 0.72rem;
+  color: #212529;
+}
+
+:global(.dark) .prose details :not(pre) > code {
+  border-color: rgba(255, 255, 255, 0.09);
+  background-color: rgba(255, 255, 255, 0.055);
+  color: #e5e5e5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prose details,
+  .prose details > summary,
+  .prose details > summary::before {
+    transition: none;
+  }
+}
