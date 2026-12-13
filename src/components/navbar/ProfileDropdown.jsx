@@ -1,6 +1,6 @@
 'use client';
 
-import Link from 'next/link';
+import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { User } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -160,9 +160,9 @@ export default function ProfileDropdown({ session }) {
 
   if (!session) {
     return (
-      <Link href="/settings" aria-label="ตั้งค่าระบบ" className={avatarControl}>
+      <SettingsLink href="/settings" aria-label="ตั้งค่าระบบ" className={avatarControl}>
         <ProfileAvatar {...avatar} />
-      </Link>
+      </SettingsLink>
     );
   }
 
@@ -210,7 +210,7 @@ export default function ProfileDropdown({ session }) {
           </div>
 
           <nav aria-label="โปรไฟล์และการตั้งค่า" className="p-1.5 space-y-0.5">
-            <Link
+            <SettingsLink
               href={channelHref}
               prefetch={false}
               data-menu-row=""
@@ -223,12 +223,12 @@ export default function ProfileDropdown({ session }) {
                 className={isChannelActive ? menuIconActive : menuIconIdle}
               />
               <span>ช่องของฉัน</span>
-            </Link>
+            </SettingsLink>
 
             {settingsLinks.map(({ tab, label, icon: Icon }) => {
               const isActive = pathname === '/settings' && searchParams?.has(tab);
               return (
-                <Link
+                <SettingsLink
                   key={tab}
                   href={`/settings?${tab}`}
                   prefetch={false}
@@ -239,7 +239,7 @@ export default function ProfileDropdown({ session }) {
                 >
                   <Icon active={isActive} className={isActive ? menuIconActive : menuIconIdle} />
                   <span>{label}</span>
-                </Link>
+                </SettingsLink>
               );
             })}
           </nav>

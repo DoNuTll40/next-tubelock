@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
+import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import {
   Upload,
   ArrowLeft,
@@ -1631,12 +1632,12 @@ export default function UploadPage() {
                     OneDrive{accountQuota ? ` · ${accountQuota.usedGB.toFixed(1)} GB` : ''} · ไม่จำกัด
                   </span>
                 )}
-                <Link
+                <SettingsLink
                   href="/settings?onedrive"
                   className="text-[#C55700] dark:text-[#FF963D] hover:underline font-medium shrink-0"
                 >
                   จัดการ
-                </Link>
+                </SettingsLink>
               </div>
 
               {/* Right: Upload Speed Dropdown (matches Select.jsx + AnimatedTabs) */}

@@ -3,14 +3,11 @@
 import { clearMatureDisplayPreference } from '@/lib/posterPreference';
 import { useState, useEffect, useRef, useCallback, useId, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  AlertCircle, ArrowLeft, ChevronRight, PlayCircle, Folder,
-  ShieldCheck, CheckCircle, Loader2,
-  Sliders, LifeBuoy, AtSign, User
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, ChevronRight, CheckCircle, Loader2 } from 'lucide-react';
 import { useViewMode } from '@/context/ViewModeContext';
 import { useTheme } from '@/context/ThemeContext';
-import SettingsSidebar from '@/components/settings/SettingsSidebar';
+import { useMobileSettingsNavigation } from '@/components/settings/MobileSettingsNavigation';
+import SettingsSidebar, { SETTING_GROUPS, SETTING_TABS } from '@/components/settings/SettingsSidebar';
 import GeneralSection from '@/components/settings/GeneralSection';
 import AccountSection from '@/components/settings/AccountSection';
 import ChannelSection from '@/components/settings/ChannelSection';
@@ -20,7 +17,60 @@ import SystemSection from '@/components/settings/SystemSection';
 import SupportSection from '@/components/settings/SupportSection';
 import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 
-const VALID_TABS = ['account', 'channel', 'general', 'player', 'system', 'onedrive', 'support'];
+const VALID_TABS = SETTING_TABS.map(({ id }) => id);
+
+function MobileSettingsMenu({ session, videoCount, totalSizeGB, onSelect }) {
+  const descriptions = {
+    account: session?.email || session?.name || 'เข้าสู่ระบบและจัดการอุปกรณ์',
+    channel: 'ตั้งชื่อ @handle, คำอธิบายช่อง และแบนเนอร์',
+    general: 'ธีมมืด, สว่าง หรือตามระบบ และภาษา',
+    player: 'ความเร็ว, สัดส่วนภาพ, ข้ามเวลา และระดับเสียง',
+    system: 'เนื้อหา 18+, ล้างประวัติ และแคชระบบ',
+    onedrive: `${videoCount} คลิป · ${totalSizeGB} GB`,
+    support: 'FAQ, Patch Notes และข้อมูลระบบ',
+  };
+  const colors = {
+    account: 'bg-[#EFECE6] text-[#8C857B] dark:bg-white/10',
+    system: 'bg-emerald-500/10 text-emerald-500',
+    onedrive: 'bg-blue-500/10 text-blue-500',
+    support: 'bg-violet-500/10 text-violet-500',
+  };
+
+  return (
+    <div className="flex flex-col gap-4 px-4 pb-20">
+      {SETTING_GROUPS.map(({ id, label, tabs }) => (
+        <section key={id}>
+          <h2 className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#8C857B] dark:text-[#AAAAAA]">{label}</h2>
+          <div className="divide-y divide-[#F5F2EB] overflow-hidden rounded-2xl border border-[#EFECE6] bg-white shadow-xs dark:divide-white/10 dark:border-white/10 dark:bg-[#181818]">
+            {tabs.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                id={`mobile-setting-${id}`}
+                onClick={() => onSelect(id)}
+                className="flex w-full cursor-pointer items-center gap-3 p-4 text-left transition-colors hover:bg-zinc-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#FF7A00] active:bg-zinc-100 dark:hover:bg-white/5 dark:active:bg-white/10"
+              >
+                <span className={`grid size-8 shrink-0 place-items-center overflow-hidden rounded-full ${colors[id] || 'bg-[#FF7A00]/10 text-[#FF7A00]'}`}>
+                  {id === 'account' && session?.picture ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={session.picture} alt="" className="size-full object-cover" />
+                  ) : (
+                    <Icon aria-hidden="true" className="size-4" />
+                  )}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">{label}</span>
+                  <span className={`text-[11px] text-[#8C857B] dark:text-[#888888] ${id === 'account' ? 'truncate' : ''}`}>{descriptions[id]}</span>
+                </span>
+                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-[#8C857B] dark:text-[#888888]" />
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 function parseTabFromParams(searchParams) {
   if (!searchParams) return null;
@@ -82,14 +132,15 @@ function AutoSaveIndicator({ saveStatus, compact = false }) {
 function SettingsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isDesktop, isMobile } = useViewMode();
+  const { isDesktop, isMobile, mounted, overrideMode } = useViewMode();
   const { setTheme } = useTheme();
   const settingsTabsId = useId();
 
   // Tab derived directly from URL query parameters (single source of truth)
   const urlTab = parseTabFromParams(searchParams);
   const desktopTab = urlTab || 'general';
-  const subPage = urlTab || null;
+  const desktopSuffix = overrideMode === 'desktop' ? '&app=desktop' : '';
+  const { subPage, openSection, goBack } = useMobileSettingsNavigation(urlTab);
 
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState(null);
@@ -117,22 +168,14 @@ function SettingsContent() {
 
   // Ensure desktop URL reflects default tab if opened without query parameters
   useEffect(() => {
-    if (isDesktop && !urlTab) {
-      router.replace('/settings?general', { scroll: false });
+    if (mounted && isDesktop && !urlTab) {
+      router.replace(`/settings?general${desktopSuffix}`, { scroll: false });
     }
-  }, [isDesktop, urlTab, router]);
+  }, [mounted, isDesktop, urlTab, router, desktopSuffix]);
 
   // Tab change handlers
   const handleDesktopTabChange = (tabId) => {
-    router.replace(`/settings?${tabId}`, { scroll: false });
-  };
-
-  const handleMobileSelectSubPage = (subId) => {
-    router.replace(`/settings?${subId}`, { scroll: false });
-  };
-
-  const handleMobileBack = () => {
-    router.replace('/settings', { scroll: false });
+    router.replace(`/settings?${tabId}${desktopSuffix}`, { scroll: false });
   };
 
   const syncPreferencesToDb = useCallback(async (patch) => {
@@ -385,7 +428,7 @@ function SettingsContent() {
   };
 
   // ─── Loading Skeleton ─────────────────────────────────────────────────────
-  if (loading) {
+  if (loading && !isMobile) {
     return (
       <div className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-8 flex flex-col md:flex-row gap-10 animate-pulse select-none">
         <div className="w-64 shrink-0 flex flex-col gap-2">
@@ -436,8 +479,8 @@ function SettingsContent() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => router.push('/')}
-                    className="p-1.5 -ml-1 rounded-full hover:bg-[#EFECE6] dark:hover:bg-white/10 active:scale-90 transition text-[#212529] dark:text-[#F1F1F1] cursor-pointer"
+                    onClick={goBack}
+                    className="grid size-11 -ml-2 place-items-center rounded-full hover:bg-[#EFECE6] dark:hover:bg-white/10 active:scale-90 transition text-[#212529] dark:text-[#F1F1F1] cursor-pointer"
                     title="ย้อนกลับ"
                   >
                     <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
@@ -447,162 +490,22 @@ function SettingsContent() {
                 <AutoSaveIndicator saveStatus={saveStatus} />
               </div>
 
-              <div className='flex flex-col gap-4 px-4 pb-20'>
-                {/* 1. บัญชีและช่อง */}
-                <div className="flex flex-col">
-                  <span className="text-[11px] font-bold text-[#8C857B] dark:text-[#AAAAAA] px-3 py-1.5 uppercase tracking-wider">บัญชีและช่อง</span>
-                  <div className="bg-white dark:bg-[#181818] rounded-2xl border border-[#EFECE6] dark:border-white/10 shadow-xs divide-y divide-[#F5F2EB] dark:divide-white/10 overflow-hidden">
-                    <div
-                      onClick={() => handleMobileSelectSubPage('account')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full overflow-hidden bg-[#EFECE6] dark:bg-white/10 shrink-0 flex items-center justify-center">
-                          {session?.picture ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={session.picture} alt={session.name || 'User'} className="w-full h-full object-cover" />
-                          ) : (
-                            <User className="w-4 h-4 text-[#8C857B]" />
-                          )}
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">บัญชีและความปลอดภัย</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888] truncate max-w-[200px]">
-                            {session?.email || session?.name || 'เข้าสู่ระบบและจัดการอุปกรณ์'}
-                          </span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                    <div
-                      onClick={() => handleMobileSelectSubPage('channel')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-[#FF7A00]/10 text-[#FF7A00] flex items-center justify-center shrink-0">
-                          <AtSign className="w-4 h-4" />
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">ช่องของฉัน (@handle)</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888]">
-                            ตั้งชื่อ @handle, คำอธิบายช่อง และแบนเนอร์
-                          </span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 2. การรับชมและตัวเล่น */}
-                <div className="flex flex-col">
-                  <span className="text-[11px] font-bold text-[#8C857B] dark:text-[#AAAAAA] px-3 py-1.5 uppercase tracking-wider">การรับชมและตัวเล่น</span>
-                  <div className="bg-white dark:bg-[#181818] rounded-2xl border border-[#EFECE6] dark:border-white/10 shadow-xs divide-y divide-[#F5F2EB] dark:divide-white/10 overflow-hidden">
-                    <div
-                      onClick={() => handleMobileSelectSubPage('general')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-[#FF7A00]/10 text-[#FF7A00] flex items-center justify-center shrink-0">
-                          <Sliders className="w-4 h-4" />
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">การแสดงผลและธีม</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888]">
-                            ธีมมืด, สว่าง หรือตามระบบ และภาษา
-                          </span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                    <div
-                      onClick={() => handleMobileSelectSubPage('player')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-[#FF7A00]/10 text-[#FF7A00] flex items-center justify-center shrink-0">
-                          <PlayCircle className="w-4 h-4" />
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">การเล่นและตัวเล่น</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888]">ความเร็ว, สัดส่วนภาพ, ข้ามเวลา และระดับเสียง</span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. ความเป็นส่วนตัวและคลัง */}
-                <div className="flex flex-col">
-                  <span className="text-[11px] font-bold text-[#8C857B] dark:text-[#AAAAAA] px-3 py-1.5 uppercase tracking-wider">ความเป็นส่วนตัวและคลัง</span>
-                  <div className="bg-white dark:bg-[#181818] rounded-2xl border border-[#EFECE6] dark:border-white/10 shadow-xs divide-y divide-[#F5F2EB] dark:divide-white/10 overflow-hidden">
-                    <div
-                      onClick={() => handleMobileSelectSubPage('system')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
-                          <ShieldCheck className="w-4 h-4" />
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">ความเป็นส่วนตัวและความปลอดภัย</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888]">เนื้อหา 18+, ล้างประวัติ และแคชระบบ</span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                    <div
-                      onClick={() => handleMobileSelectSubPage('onedrive')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
-                          <Folder className="w-4 h-4" />
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">พื้นที่จัดเก็บ OneDrive</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888]">
-                            {videoCount} คลิป · {totalSizeGB} GB
-                          </span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 4. เกี่ยวกับระบบ */}
-                <div className="flex flex-col">
-                  <span className="text-[11px] font-bold text-[#8C857B] dark:text-[#AAAAAA] px-3 py-1.5 uppercase tracking-wider">เกี่ยวกับระบบ</span>
-                  <div className="bg-white dark:bg-[#181818] rounded-2xl border border-[#EFECE6] dark:border-white/10 shadow-xs divide-y divide-[#F5F2EB] dark:divide-white/10 overflow-hidden">
-                    <div
-                      onClick={() => handleMobileSelectSubPage('support')}
-                      className="flex items-center justify-between p-4 hover:bg-zinc-50 dark:hover:bg-white/5 active:bg-zinc-100 dark:active:bg-white/10 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-violet-500/10 text-violet-500 flex items-center justify-center shrink-0">
-                          <LifeBuoy className="w-4 h-4" />
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-semibold text-[#212529] dark:text-[#F1F1F1]">เกี่ยวกับและช่วยเหลือ</span>
-                          <span className="text-[11px] text-[#8C857B] dark:text-[#888888]">FAQ, Patch Notes และข้อมูลระบบ</span>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#8C857B] dark:text-[#888888]" />
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <MobileSettingsMenu
+                session={session}
+                videoCount={videoCount}
+                totalSizeGB={totalSizeGB}
+                onSelect={openSection}
+              />
             </div>
           ) : (
             /* Mobile sub-page */
-            <div className="flex flex-col gap-4 motion-reduce:[&>.animate-fadeIn]:animate-none!">
+            <div className="flex flex-col gap-4 [&>.animate-fadeIn]:animate-none!">
               <header className="sticky top-0 z-10 grid h-14 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-1 border-b border-[#EFECE6] bg-white px-3 dark:border-white/10 dark:bg-[#181818]">
                 <button
                   type="button"
+                  id="mobile-setting-back"
                   aria-label="กลับไปหน้าตั้งค่า"
-                  onClick={handleMobileBack}
+                  onClick={goBack}
                   className="grid size-11 cursor-pointer place-items-center rounded-full text-[#212529] transition hover:bg-[#EFECE6] focus-visible:outline-2 focus-visible:outline-[#FF7A00] active:scale-90 dark:text-[#F1F1F1] dark:hover:bg-white/10"
                 >
                   <ArrowLeft aria-hidden="true" className="size-5 stroke-[2.2]" />
@@ -623,7 +526,12 @@ function SettingsContent() {
               {saveStatus === 'error' && (
                 <p className="-mt-2 px-4 text-xs text-rose-700 dark:text-rose-400">ซิงก์ฐานข้อมูลไม่สำเร็จ</p>
               )}
-              {renderCurrentSection(subPage)}
+              {loading ? (
+                <div role="status" aria-label="กำลังโหลดการตั้งค่า" className="space-y-4 px-4 motion-safe:animate-pulse">
+                  <div className="h-32 rounded-2xl bg-white dark:bg-[#181818]" />
+                  <div className="h-48 rounded-2xl bg-white dark:bg-[#181818]" />
+                </div>
+              ) : renderCurrentSection(subPage)}
             </div>
           )}
         </div>

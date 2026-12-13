@@ -3,6 +3,7 @@
 import Image from 'next/image';
 import React, { useEffect } from 'react';
 import Link from 'next/link';
+import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/context/SidebarContext';
 import {
@@ -178,7 +179,7 @@ export default function SidebarDrawer() {
               const Icon = item.icon;
               const isActive = pathname === item.path;
               return (
-                <Link
+                <SettingsLink
                   key={item.path}
                   href={item.path}
                   onClick={closeDrawer}
@@ -190,7 +191,7 @@ export default function SidebarDrawer() {
                 >
                   <Icon className={`w-4.5 h-4.5 ${isActive ? 'stroke-[2.5]' : 'stroke-[2]'}`} />
                   <span className="truncate">{item.label}</span>
-                </Link>
+                </SettingsLink>
               );
             })}
           </div>

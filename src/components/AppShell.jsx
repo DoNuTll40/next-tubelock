@@ -1,6 +1,7 @@
 'use client';
 
 import React, { Suspense } from 'react';
+import { MobileSettingsNavigation } from '@/components/settings/MobileSettingsNavigation';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import SidebarDrawer from '@/components/SidebarDrawer';
@@ -72,7 +73,9 @@ export default function AppShell({ session, children }) {
 
   return (
     <SessionProvider session={session}>
-      <GlobalPlayerProvider>{shellContent}</GlobalPlayerProvider>
+      <GlobalPlayerProvider>
+        <MobileSettingsNavigation>{shellContent}</MobileSettingsNavigation>
+      </GlobalPlayerProvider>
     </SessionProvider>
   );
 }

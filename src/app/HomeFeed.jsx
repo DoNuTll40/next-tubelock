@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react';
-import Link from 'next/link';
+import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import VideoCard from '@/components/VideoCard';
 import VideoUploadBadge from '@/components/VideoUploadBadge';
@@ -332,7 +332,7 @@ export default function HomeFeed({ initialFeed }) {
                   : 'border-[#FF7A00]/30 bg-[#FFF3E6] text-[#A84400] dark:border-[#FF963D]/30 dark:bg-[#2B1E14] dark:text-[#FFB067]'
               }`}
             >
-              <Link
+              <SettingsLink
                 href="/settings?system"
                 title="จัดการการแสดงผลเนื้อหา 18+"
                 className="inline-flex items-center gap-1.5 hover:opacity-80 transition"
@@ -350,7 +350,7 @@ export default function HomeFeed({ initialFeed }) {
                 <span className="hidden md:inline text-[10px] font-medium opacity-80 whitespace-nowrap">
                   · {formatMatureUnlockSummary(maturePref, maturePref.nowMs)}
                 </span>
-              </Link>
+              </SettingsLink>
               <button
                 type="button"
                 onClick={handleQuickHideMature}

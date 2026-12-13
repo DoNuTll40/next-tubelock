@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { ExternalLink, Film, SlidersHorizontal } from 'lucide-react';
 
 export const URL_REGEX = /(https?:\/\/[^\s<>"']+)/g;
@@ -69,13 +70,13 @@ export function ChannelLinkIcon({ hostname }) {
 export function ChannelOwnerActions({ editHref = '/settings?channel' }) {
   return (
                 <>
-                  <Link
+                  <SettingsLink
                     href={editHref}
                     className="px-4 py-2 rounded-full bg-[#EFECE6] dark:bg-white/10 hover:bg-[#E5E0D8] dark:hover:bg-white/15 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition"
                   >
                     <SlidersHorizontal className="w-4 h-4" />
                     <span>ปรับแต่งช่อง</span>
-                  </Link>
+                  </SettingsLink>
                   <Link
                     href="/videos"
                     className="px-4 py-2 rounded-full bg-[#EFECE6] dark:bg-white/10 hover:bg-[#E5E0D8] dark:hover:bg-white/15 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition"

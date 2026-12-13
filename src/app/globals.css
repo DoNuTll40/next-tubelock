@@ -114,37 +114,38 @@ html:has(.mobile-search[open], .mobile-search-filters[open]) {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:active-view-transition-type(mobile-search-open)::view-transition {
+  html:active-view-transition-type(mobile-forward)::view-transition,
+  html:active-view-transition-type(mobile-back)::view-transition {
     pointer-events: none;
   }
 
-  html:active-view-transition-type(mobile-search-open)::view-transition-new(root),
-  html:active-view-transition-type(mobile-search-close)::view-transition-old(root) {
+  html:active-view-transition-type(mobile-forward)::view-transition-new(root),
+  html:active-view-transition-type(mobile-back)::view-transition-old(root) {
     z-index: 1;
     mix-blend-mode: normal;
     box-shadow: -6px 0 18px rgb(0 0 0 / 0.14);
-    animation: mobile-search-slide 260ms cubic-bezier(0.22, 0.7, 0.25, 1) both;
+    animation: mobile-page-slide 260ms cubic-bezier(0.22, 0.7, 0.25, 1) both;
   }
 
-  html:active-view-transition-type(mobile-search-open)::view-transition-old(root),
-  html:active-view-transition-type(mobile-search-close)::view-transition-new(root) {
+  html:active-view-transition-type(mobile-forward)::view-transition-old(root),
+  html:active-view-transition-type(mobile-back)::view-transition-new(root) {
     mix-blend-mode: normal;
-    animation: mobile-search-recede 260ms cubic-bezier(0.22, 0.7, 0.25, 1) both;
+    animation: mobile-page-recede 260ms cubic-bezier(0.22, 0.7, 0.25, 1) both;
   }
 
-  html:active-view-transition-type(mobile-search-close)::view-transition-old(root),
-  html:active-view-transition-type(mobile-search-close)::view-transition-new(root) {
+  html:active-view-transition-type(mobile-back)::view-transition-old(root),
+  html:active-view-transition-type(mobile-back)::view-transition-new(root) {
     animation-direction: reverse;
     animation-timing-function: cubic-bezier(0.75, 0, 0.78, 0.3);
   }
 }
 
-@keyframes mobile-search-slide {
+@keyframes mobile-page-slide {
   from { transform: translateX(100%); }
   to { transform: translateX(0); }
 }
 
-@keyframes mobile-search-recede {
+@keyframes mobile-page-recede {
   from { transform: translateX(0); }
   to { transform: translateX(-24%); }
 }

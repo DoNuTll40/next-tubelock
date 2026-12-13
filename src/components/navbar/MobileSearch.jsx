@@ -1,48 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react';
-import { flushSync } from 'react-dom';
+import { mobileTransition } from '@/lib/mobileTransition';
 import { ArrowLeft, Loader2, Search, X } from 'lucide-react';
 import { setMobilePreviewSuppressed } from '@/lib/hoverPreviewPreference';
 import SearchDropdown from './SearchDropdown';
-
-function transitionSearch(type, update, backCommit) {
-  if (
-    typeof document.startViewTransition !== 'function' ||
-    !CSS.supports('selector(:active-view-transition-type(mobile-search-open))') ||
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  ) {
-    update();
-    return;
-  }
-
-  if (backCommit?.current) return;
-  try {
-    const transition = document.startViewTransition({
-      types: [type],
-      update: () => {
-        if (!backCommit) return flushSync(update);
-        // router.back() returns before the previous screen is committed.
-        return new Promise((resolve) => {
-          // Release the snapshot if Back is cancelled or stays on this URL.
-          const timeout = setTimeout(() => {
-            transition.skipTransition();
-            backCommit.current?.();
-          }, 1800);
-          backCommit.current = () => {
-            clearTimeout(timeout);
-            backCommit.current = null;
-            resolve();
-          };
-          update();
-        });
-      },
-    });
-    transition.ready.catch(() => backCommit?.current?.());
-  } catch {
-    update();
-  }
-}
 
 function BackButton({ onClick }) {
   return (
@@ -113,7 +75,7 @@ export default function MobileSearch({ routeKey, mounted, initialQuery, onSelect
     dialog.showModal();
     inputRef.current.focus({ preventScroll: true });
     // Results sit above the search editor, while the feed sits below it.
-    transitionSearch(onBack ? 'mobile-search-close' : 'mobile-search-open', () => {
+    mobileTransition(onBack ? 'mobile-back' : 'mobile-forward', () => {
       if (dialog.open) setVisible(true);
     });
   }
@@ -126,19 +88,19 @@ export default function MobileSearch({ routeKey, mounted, initialQuery, onSelect
   useLayoutEffect(() => {
     // The new route is already behind the opaque dialog. Capture the
     // dialog first, then slide the destination directly over it.
-    if (dialogRef.current?.open) transitionSearch('mobile-search-open', closeSearch);
+    if (dialogRef.current?.open) mobileTransition('mobile-forward', closeSearch);
     return finishBack;
   }, [routeKey, finishBack]);
 
   function goBack() {
-    transitionSearch(onBack ? 'mobile-search-open' : 'mobile-search-close', closeSearch);
+    mobileTransition(onBack ? 'mobile-forward' : 'mobile-back', closeSearch);
   }
 
   function selectQuery(value, thumbnail) {
     if (!value.trim() || isPending) return;
     if (onBack && value.trim() === initialQuery) {
       // The same query won't trigger a route change.
-      transitionSearch('mobile-search-open', closeSearch);
+      mobileTransition('mobile-forward', closeSearch);
     }
     startNavigation(() => onSelectQuery(value, thumbnail));
   }
@@ -147,7 +109,7 @@ export default function MobileSearch({ routeKey, mounted, initialQuery, onSelect
     <>
       {onBack ? (
         <div className={`${!mounted ? 'md:hidden ' : ''}-ml-2.5 flex min-w-0 flex-1 items-center gap-1`}>
-          <BackButton onClick={() => transitionSearch('mobile-search-close', onBack, backCommit)} />
+          <BackButton onClick={() => mobileTransition('mobile-back', onBack, backCommit)} />
           <div className="flex h-10 min-w-0 flex-1 items-center rounded-full bg-[#EFECE6] dark:bg-[#222222]">
             <button
               type="button"
