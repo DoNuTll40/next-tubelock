@@ -37,5 +37,8 @@
   transform-origin: left center;
   transform: scaleX(clamp(0, calc(var(--visible-progress) * var(--segment-count) - var(--segment-index)), 1));
   border-radius: inherit;
-  background: #ff7a00;
+  /* Each preview segment shows its slice of the same gradient. */
+  background-image: var(--background-image-brand-progress);
+  background-size: calc(100% * var(--segment-count)) 100%;
+  background-position-x: calc(100% * var(--segment-index) / max(1, var(--segment-count) - 1));
 }

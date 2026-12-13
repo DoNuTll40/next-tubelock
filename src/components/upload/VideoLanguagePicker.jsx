@@ -77,7 +77,7 @@ export default function VideoLanguagePicker({
               onClick={() => onChange?.(lang.code)}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 isSelected
-                  ? 'bg-[#FF7A00] border-[#FF7A00] text-white shadow-2xs'
+                  ? 'bg-brand-deep border-brand-deep text-on-brand shadow-2xs'
                   : 'bg-white dark:bg-[#181818] border-[#EFECE6] dark:border-white/10 text-[#212529] dark:text-[#E4E4E7] hover:border-[#FF7A00]/60 hover:text-[#FF7A00]'
               }`}
             >

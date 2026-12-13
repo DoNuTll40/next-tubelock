@@ -50,7 +50,7 @@ export default function StudioTechTab({
                 type="button"
                 disabled={isRetranscoding}
                 onClick={onDispatchTranscode}
-                className="px-3 py-1.5 rounded-xl bg-[#FF7A00]/10 hover:bg-[#FF7A00] text-[#FF7A00] hover:text-white border border-[#FF7A00]/30 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                className="px-3 py-1.5 rounded-xl brand-action-soft border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
                 {isRetranscoding ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

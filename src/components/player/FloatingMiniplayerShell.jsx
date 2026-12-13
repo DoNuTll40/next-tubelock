@@ -472,7 +472,7 @@ export default function FloatingMiniplayerShell({
         <div className="relative z-20 w-full h-[3px] bg-white/20 pointer-events-none">
           <div
             ref={mobileProgressBarRef}
-            className="h-full bg-[#FF7A00] transition-[width] duration-150 linear"
+            className="h-full bg-brand-progress transition-[width] duration-150 linear"
             style={{ width: '0%' }}
           />
         </div>

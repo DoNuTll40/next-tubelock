@@ -356,10 +356,10 @@ export default function HomeFeed({ initialFeed }) {
                 onClick={handleQuickHideMature}
                 aria-label="ซ่อนเนื้อหา 18+ ออกจากฟีดทันที"
                 title="ซ่อนเนื้อหา 18+ ออกจากฟีดทันที"
-                className={`ml-1 inline-flex items-center gap-1 rounded-full text-white px-2.5 py-0.5 text-[11px] font-bold transition active:scale-95 cursor-pointer ${
+                className={`ml-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition active:scale-95 cursor-pointer ${
                   maturePref.onlyMature
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-[#FF7A00] hover:bg-[#E56E00]'
+                    ? 'bg-rose-600 text-white hover:bg-rose-700'
+                    : 'brand-action'
                 }`}
               >
                 <EyeOff aria-hidden="true" className="w-3 h-3 shrink-0" />

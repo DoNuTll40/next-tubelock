@@ -51,7 +51,7 @@ function formatDisplayFileName(rawFileName) {
 }
 
 const primaryButtonClass =
-  'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#FF7A00] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#E56E00] active:scale-95 sm:text-sm dark:hover:bg-[#FF8C1A]';
+  'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full brand-action px-4 py-2.5 text-xs font-bold shadow-xs transition active:scale-95 sm:text-sm';
 
 const secondaryButtonClass =
   'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#E5DFD5] dark:border-white/12 bg-white dark:bg-[#181818] hover:bg-[#F4F0E8] dark:hover:bg-white/10 px-3.5 py-2 text-xs font-semibold text-[#212529] dark:text-[#F1F1F1] transition';
@@ -400,7 +400,7 @@ export default function UploadQueuePage() {
                           type="button"
                           disabled={retryingId === item.id}
                           onClick={() => handleRetry(item.id, item.rawFileName, item.title)}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#FF7A00] hover:bg-[#E56E00] px-3.5 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50"
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full brand-action px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50"
                         >
                           <RotateCcw className={`w-3.5 h-3.5 ${retryingId === item.id ? 'animate-spin' : ''}`} />
                           <span>ลองใหม่</span>

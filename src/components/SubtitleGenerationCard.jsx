@@ -431,7 +431,7 @@ export default function SubtitleGenerationCard({
             <button
               type="button"
               onClick={onResume}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FF7A00] hover:bg-[#E56E00] text-white text-xs font-bold shadow-xs transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl brand-action text-xs font-bold shadow-xs transition cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               <span>{resumeButtonLabel}</span>

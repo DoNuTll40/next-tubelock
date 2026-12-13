@@ -109,13 +109,13 @@ export default function PlayerScrubber({
           }`}
         />
         {/* Playback Progress (Direct DOM - TubeLock Orange) */}
-        <div ref={progressBarRef} className="absolute left-0 top-0 bottom-0 w-0 bg-[#FF7A00]" />
+        <div ref={progressBarRef} className="absolute left-0 top-0 bottom-0 w-0 bg-brand-progress" />
       </div>
 
       {/* Scrubber Knob (Direct DOM - TubeLock Orange) */}
       <div
         ref={scrubberKnobRef}
-        className={`left-0 absolute -translate-x-1/2 z-50 bg-[#FF7A00] rounded-full shadow-md pointer-events-none transition-transform duration-100 ${
+        className={`left-0 absolute -translate-x-1/2 z-50 bg-brand-bright rounded-full shadow-md pointer-events-none transition-transform duration-100 ${
           flushBottom
             ? 'bottom-[1.5px] translate-y-1/2 w-3.5 h-3.5 shadow-[0_0_8px_rgba(255,122,0,0.85)]'
             : 'w-3.5 h-3.5 ring-2 ring-white/90'

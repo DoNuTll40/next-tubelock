@@ -310,7 +310,7 @@ export default function ChannelHandleCard({ session }) {
           <button
             type="submit"
             disabled={!canSave}
-            className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#FF7A00] px-4 text-sm font-bold text-[#211205] transition-colors hover:bg-[#FF9333] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C65B00] disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl brand-action px-4 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C65B00] disabled:cursor-not-allowed disabled:opacity-45"
           >
             {isSaving ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <Save aria-hidden="true" className="size-4" />}
             {isSaving ? 'กำลังบันทึก' : 'บันทึกการเปลี่ยนแปลง'}

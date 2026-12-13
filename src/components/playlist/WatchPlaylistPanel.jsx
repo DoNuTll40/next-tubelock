@@ -237,7 +237,7 @@ function PlaylistRow({ video, index, active, rowRef, onSelect, onColorExtracted 
           )}
           {progressPct > 0 && (
             <span className="absolute inset-x-0 bottom-0 h-0.5 bg-black/40" aria-hidden="true">
-              <span className="block h-full bg-[#FF7A00]" style={{ width: `${progressPct}%` }} />
+              <span className="block h-full bg-brand-progress" style={{ width: `${progressPct}%` }} />
             </span>
           )}
         </span>

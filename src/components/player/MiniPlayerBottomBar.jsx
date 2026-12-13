@@ -202,7 +202,7 @@ export default function MiniPlayerBottomBar({
             )}
             <div
               ref={progressBarRef}
-              className="absolute left-0 top-0 bottom-0 bg-[#FF7A00]"
+              className="absolute left-0 top-0 bottom-0 bg-brand-progress"
               style={{ width: `${activeScrubPercent}%` }}
             />
           </div>
@@ -210,7 +210,7 @@ export default function MiniPlayerBottomBar({
           {/* Scrubber Knob */}
           <div
             ref={scrubberKnobRef}
-            className={`absolute -translate-x-1/2 rounded-full bg-[#FF7A00] ring-1 ring-white/90 shadow-md pointer-events-none transition-transform duration-100 ${
+            className={`absolute -translate-x-1/2 rounded-full bg-brand-bright ring-1 ring-white/90 shadow-md pointer-events-none transition-transform duration-100 ${
               isFullscreen ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'
             } ${
               isScrubbing
@@ -345,7 +345,7 @@ export default function MiniPlayerBottomBar({
             >
               <Settings className={isFullscreen ? 'w-5 h-5' : 'w-4 h-4'} />
               {playbackRate !== 1 && (
-                <span className="absolute -top-0.5 -right-0.5 bg-[#FF7A00] text-white font-bold text-[7px] leading-none px-1 py-0.5 rounded shadow pointer-events-none">
+                <span className="absolute -top-0.5 -right-0.5 bg-brand-deep text-on-brand font-bold text-[7px] leading-none px-1 py-0.5 rounded shadow pointer-events-none">
                   {playbackRate}x
                 </span>
               )}

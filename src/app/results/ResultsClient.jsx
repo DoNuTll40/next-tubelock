@@ -1,22 +1,20 @@
 'use client';
 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import FeedSkeleton from '@/components/FeedSkeleton';
+import VideoCard from '@/components/VideoCard';
 import VideoThumbnailImage from '@/components/VideoThumbnailImage';
-import { AnimatedTabs, AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
+import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
+import { useViewMode } from '@/context/ViewModeContext';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
-  SlidersHorizontal,
-  CheckCircle2,
   MoreVertical,
   Play,
   Search,
-  Sparkles,
-  X,
   Clock,
   Share2,
-  Bookmark,
   ListPlus
 } from 'lucide-react';
 import { formatResolutionBadge, encodeVideoSlug, isMusicVideo, isMatureVideo, getVideoResumeTime, RESTRICTED_POSTER } from '@/lib/videoUtils';
@@ -27,20 +25,11 @@ import { MATURE_CHANGE_EVENT, MATURE_SYNC_STORAGE_KEY } from '@/lib/posterPrefer
 import { usePosterPreference } from '@/lib/usePosterPreference';
 import { prewarmVideoSourceClient, preloadHlsModule } from '@/lib/playbackResolver';
 import { primeGlobalWatchVideo } from '@/context/GlobalPlayerContext';
-
-const FILTER_CHIPS = [
-  { id: 'all', label: 'ทั้งหมด' },
-  { id: 'shorts', label: 'Shorts' },
-  { id: 'unwatched', label: 'ยังไม่ได้ดู' },
-  { id: 'watched', label: 'ดูแล้ว' },
-  { id: 'videos', label: 'วิดีโอ' },
-  { id: 'recent', label: 'อัปโหลดล่าสุด' },
-  { id: 'live', label: 'ไลฟ์สด' },
-];
+import SearchFilters, { DEFAULT_FILTERS } from './SearchFilters';
 
 export default function ResultsClient({ initialQuery = '' }) {
   const searchParams = useSearchParams();
-  const router = useRouter();
+  const { isMobile } = useViewMode();
 
   const queryFromUrl = searchParams.get('search_query') || initialQuery;
   const currentQuery = queryFromUrl ? queryFromUrl.replace(/\+/g, ' ') : '';
@@ -48,11 +37,8 @@ export default function ResultsClient({ initialQuery = '' }) {
   const [videos, setVideos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [renderNow] = useState(() => Date.now());
-  const [activeChip, setActiveChip] = useState('all');
-  const [showFilterPanel, setShowFilterPanel] = useState(false);
-  const [sortBy, setSortBy] = useState('relevance'); // relevance, date, views
-  const [durationFilter, setDurationFilter] = useState('all'); // all, short (<4m), medium (4-20m), long (>20m)
-  const [featureFilter, setFeatureFilter] = useState('all'); // all, 4k, 60fps
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const { activeChip, sortBy, durationFilter, featureFilter } = filters;
 
   // Load videos from API and reload whenever mature feed visibility changes
   useEffect(() => {
@@ -301,131 +287,17 @@ export default function ResultsClient({ initialQuery = '' }) {
 
   return (
     <div className="w-full min-h-[calc(100vh-56px)] bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#0F0F0F] dark:text-[#F1F1F1] pb-16">
-      {/* 🧭 Top Filter Chips & Filter Toggle Bar */}
-      <div className="sticky top-14 z-30 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md border-b border-[#EFECE6] dark:border-white/10 px-4 md:px-6 py-2.5 transition-colors duration-300">
-        <div className="max-w-[1190px] mx-auto flex items-center justify-between gap-3">
-          <AnimatedTabs
-            label="ประเภทผลการค้นหา"
-            tabs={FILTER_CHIPS}
-            value={activeChip}
-            onChange={setActiveChip}
-            behavior="filter"
-            variant="pill"
-            className="py-0.5"
-          />
+      <SearchFilters
+        key={isMobile ? `mobile:${currentQuery}` : 'desktop'}
+        mobile={isMobile}
+        filters={filters}
+        onChange={setFilters}
+      />
 
-          {/* Right: Filter options button (ตัวกรอง) */}
-          <button
-            type="button"
-            onClick={() => setShowFilterPanel((prev) => !prev)}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition cursor-pointer shrink-0 ${showFilterPanel
-              ? 'bg-black/15 dark:bg-white/20 text-[#FF7A00]'
-              : 'hover:bg-black/5 dark:hover:bg-white/10 text-[#0F0F0F] dark:text-[#F1F1F1]'
-              }`}
-            title="ตัวกรองการค้นหา"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            <span className="hidden sm:inline">ตัวกรอง</span>
-          </button>
-        </div>
-
-        {/* 🎛️ Collapsible YouTube Search Filter Panel */}
-        {showFilterPanel && (
-          <div className="max-w-[1190px] mx-auto pt-4 pb-2 border-t border-black/10 dark:border-white/10 mt-3 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs animate-in fade-in slide-in-from-top-2 duration-200">
-            {/* 1. จัดเรียงตาม */}
-            <div>
-              <span className="font-semibold uppercase tracking-wider text-[#606060] dark:text-[#AAAAAA] block mb-2">
-                จัดเรียงตาม
-              </span>
-              <div className="flex flex-col gap-1.5">
-                {[
-                  { id: 'relevance', label: 'ความเกี่ยวข้อง' },
-                  { id: 'date', label: 'วันที่อัปโหลด' },
-                  { id: 'views', label: 'ยอดดู' },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    onClick={() => setSortBy(opt.id)}
-                    className={`text-left py-1 hover:text-[#FF7A00] transition ${sortBy === opt.id ? 'font-bold text-[#FF7A00]' : 'text-[#606060] dark:text-[#AAAAAA]'
-                      }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 2. ระยะเวลา */}
-            <div>
-              <span className="font-semibold uppercase tracking-wider text-[#606060] dark:text-[#AAAAAA] block mb-2">
-                ระยะเวลา
-              </span>
-              <div className="flex flex-col gap-1.5">
-                {[
-                  { id: 'all', label: 'ทั้งหมด' },
-                  { id: 'short', label: 'สั้น (< 4 นาที)' },
-                  { id: 'medium', label: 'ปานกลาง (4–20 นาที)' },
-                  { id: 'long', label: 'ยาว (> 20 นาที)' },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    onClick={() => setDurationFilter(opt.id)}
-                    className={`text-left py-1 hover:text-[#FF7A00] transition ${durationFilter === opt.id ? 'font-bold text-[#FF7A00]' : 'text-[#606060] dark:text-[#AAAAAA]'
-                      }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 3. คุณสมบัติ */}
-            <div>
-              <span className="font-semibold uppercase tracking-wider text-[#606060] dark:text-[#AAAAAA] block mb-2">
-                คุณสมบัติ
-              </span>
-              <div className="flex flex-col gap-1.5">
-                {[
-                  { id: 'all', label: 'ทั้งหมด' },
-                  { id: '4k', label: '4K Ultra HD' },
-                  { id: '60fps', label: '60 FPS' },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    onClick={() => setFeatureFilter(opt.id)}
-                    className={`text-left py-1 hover:text-[#FF7A00] transition ${featureFilter === opt.id ? 'font-bold text-[#FF7A00]' : 'text-[#606060] dark:text-[#AAAAAA]'
-                      }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 4. ล้างตัวกรอง */}
-            <div className="flex flex-col justify-start">
-              <span className="font-semibold uppercase tracking-wider text-[#606060] dark:text-[#AAAAAA] block mb-2">
-                การตั้งค่า
-              </span>
-              <button
-                onClick={() => {
-                  setSortBy('relevance');
-                  setDurationFilter('all');
-                  setFeatureFilter('all');
-                  setActiveChip('all');
-                }}
-                className="text-left text-[#FF7A00] hover:underline py-1 flex items-center gap-1 font-medium"
-              >
-                <X className="w-3.5 h-3.5" /> รีเซ็ตตัวกรองทั้งหมด
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 🎬 Search Results List (YouTube Desktop Horizontal Format) */}
-      <AnimatedTabPanel value={activeChip} behavior="filter" className="mx-auto px-4 md:px-6 pt-5">
-        {loading ? (
+      <AnimatedTabPanel value={activeChip} behavior="filter" className={isMobile ? 'mx-auto max-w-xl' : 'mx-auto px-4 md:px-6 pt-5'}>
+        {loading && isMobile ? (
+          <FeedSkeleton count={3} />
+        ) : loading ? (
           // Skeleton Loader
           <div className="flex flex-col gap-4">
             {[1, 2, 3, 4, 5].map((i) => (
@@ -444,16 +316,11 @@ export default function ResultsClient({ initialQuery = '' }) {
             ))}
           </div>
         ) : searchResults.length > 0 ? (
-          // List of horizontal video cards
-          <div className="flex flex-col gap-4">
-            {searchResults.map((video) => (
-              <HorizontalVideoCard key={video.id} video={video} />
-            ))}
-          </div>
+          <ResultsList videos={searchResults} mobile={isMobile} />
         ) : (
           // Empty State with YouTube Recommended Fallback
           <div className="flex flex-col py-8">
-            <div className="flex flex-col items-center justify-center py-10 text-center">
+            <div className={`flex flex-col items-center justify-center py-10 text-center ${isMobile ? 'px-4 wrap-anywhere' : ''}`}>
               <div className="w-16 h-16 rounded-full bg-black/5 dark:bg-white/5 flex items-center justify-center mb-3">
                 <Search className="w-7 h-7 text-[#8C857B] dark:text-[#AAAAAA]" />
               </div>
@@ -466,15 +333,10 @@ export default function ResultsClient({ initialQuery = '' }) {
             {/* YouTube-style 'วิดีโอแนะนำสำหรับคุณ' */}
             {videos.length > 0 && (
               <div className="mt-4 pt-6 border-t border-black/10 dark:border-white/10">
-                <h4 className="text-base font-semibold mb-4 text-[#0F0F0F] dark:text-[#F1F1F1] flex items-center gap-2">
-                  {/* <Sparkles className="w-4 h-4 text-[#FF7A00]" /> */}
+                <h4 className={`text-base font-semibold mb-4 text-[#0F0F0F] dark:text-[#F1F1F1] flex items-center gap-2 ${isMobile ? 'px-4' : ''}`}>
                   <span>วิดีโอแนะนำสำหรับคุณ</span>
                 </h4>
-                <div className="flex flex-col gap-4">
-                  {videos.slice(0, 8).map((video) => (
-                    <HorizontalVideoCard key={video.id} video={video} />
-                  ))}
-                </div>
+                <ResultsList videos={videos.slice(0, 8)} mobile={isMobile} />
               </div>
             )}
           </div>
@@ -484,7 +346,19 @@ export default function ResultsClient({ initialQuery = '' }) {
   );
 }
 
-// 📺 YouTube Horizontal Search Video Card Component
+function ResultsList({ videos, mobile }) {
+  return (
+    <div className={mobile ? 'grid grid-cols-1 gap-2' : 'flex flex-col gap-4'}>
+      {videos.map((video, index) => mobile ? (
+        <VideoCard key={video.id} video={video} edgeToEdge prioritizeThumbnail={index === 0} />
+      ) : (
+        <HorizontalVideoCard key={video.id} video={video} />
+      ))}
+    </div>
+  );
+}
+
+// Desktop results keep the horizontal layout and description snippet.
 function HorizontalVideoCard({ video }) {
   const [imgError, setImgError] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -603,7 +477,7 @@ function HorizontalVideoCard({ video }) {
         {/* Progress bar (if watched / in progress) */}
         {progressPct > 0 && (
           <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20 z-10">
-            <div className="h-full bg-[#FF7A00]" style={{ width: `${progressPct}%` }} />
+            <div className="h-full bg-brand-progress" style={{ width: `${progressPct}%` }} />
           </div>
         )}
       </Link>
@@ -639,7 +513,7 @@ function HorizontalVideoCard({ video }) {
               referrerPolicy="no-referrer"
             />
           ) : (
-            <div className="w-6 h-6 rounded-full bg-[#FF7A00] flex items-center justify-center text-white text-[11px] font-bold shrink-0">
+            <div className="w-6 h-6 rounded-full bg-brand-deep flex items-center justify-center text-on-brand text-[11px] font-bold shrink-0">
               {(video.author_name || 'D')[0].toUpperCase()}
             </div>
           )}
@@ -648,7 +522,6 @@ function HorizontalVideoCard({ video }) {
             {video.author_name || 'DONUŤ'}
           </span>
 
-          {/* <CheckCircle2 className="w-3.5 h-3.5 text-[#606060] dark:text-[#AAAAAA] shrink-0" /> */}
         </div>
 
         {/* Description snippet */}

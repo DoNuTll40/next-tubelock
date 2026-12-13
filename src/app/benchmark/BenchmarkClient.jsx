@@ -476,7 +476,7 @@ export default function BenchmarkClient() {
               type="button"
               disabled={isRunningAll}
               onClick={runFullSuite}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF9029] hover:opacity-95 text-white font-semibold text-xs sm:text-sm shadow-md shadow-[#FF7A00]/25 flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              className="px-5 py-2.5 rounded-xl brand-action font-semibold text-xs sm:text-sm shadow-md shadow-[#FF7A00]/25 flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
             >
               {isRunningAll ? (
                 <>
@@ -610,7 +610,7 @@ export default function BenchmarkClient() {
                 type="button"
                 disabled={ttffRunning}
                 onClick={runTtffTest}
-                className="px-3.5 py-2 rounded-xl bg-[#FF7A00] hover:bg-[#E66E00] text-white text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 disabled:opacity-50 cursor-pointer shadow-sm shadow-[#FF7A00]/20"
+                className="px-3.5 py-2 rounded-xl brand-action text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 disabled:opacity-50 cursor-pointer shadow-sm shadow-[#FF7A00]/20"
               >
                 {ttffRunning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
                 <span>ทดสอบ TTFF</span>

@@ -1493,7 +1493,7 @@ export default function UploadPage() {
               <ListOrdered className="w-3.5 h-3.5 text-[#8C857B]" />
               <span>คิวแปลงไฟล์</span>
               {queueCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-[#FF7A00] text-white text-[10px] font-mono">
+                <span className="px-1.5 py-0.2 rounded-full bg-brand-deep text-on-brand text-[10px] font-mono">
                   {queueCount}
                 </span>
               )}
@@ -1574,7 +1574,7 @@ export default function UploadPage() {
               aria-label="เลือกไฟล์วิดีโอจากเครื่อง"
               className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full flex items-center justify-center mb-5 sm:mb-6 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#FF7A00] focus-visible:outline-offset-4 ${
                 isDragOver
-                  ? 'bg-[#FF7A00] text-white scale-105'
+                  ? 'bg-brand-deep text-on-brand scale-105'
                   : 'bg-[#F0ECE4] dark:bg-[#1C1C1C] hover:bg-[#E8E2D7] dark:hover:bg-[#252525] text-[#6C655D] dark:text-[#A3A3A3] hover:text-[#212529] dark:hover:text-white'
               }`}
             >
@@ -1591,7 +1591,7 @@ export default function UploadPage() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="px-6 py-2.5 rounded-full bg-[#FF7A00] hover:bg-[#E86E00] active:scale-[0.98] text-white text-sm font-semibold transition cursor-pointer"
+              className="px-6 py-2.5 rounded-full brand-action active:scale-[0.98] text-sm font-semibold transition cursor-pointer"
             >
               เลือกไฟล์
             </button>
@@ -1883,7 +1883,7 @@ export default function UploadPage() {
                     className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition ${
                       activeStep === 4 && (!isReadyToPublish || isStartingPipeline)
                         ? 'bg-[#F4F0E8] dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 text-[#8C857B] dark:text-[#666666] cursor-not-allowed'
-                        : 'bg-[#FF7A00] hover:bg-[#E86E00] text-white cursor-pointer'
+                        : 'brand-action cursor-pointer'
                     }`}
                   >
                     {activeStep === 4 && isStartingPipeline ? (

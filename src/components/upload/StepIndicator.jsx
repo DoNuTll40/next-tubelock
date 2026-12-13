@@ -37,7 +37,7 @@ export default function StepIndicator({ activeStep, setActiveStep, stepStatus = 
               <div
                 className={`w-6 h-6 shrink-0 rounded-full flex items-center justify-center text-xs font-bold transition-colors ${
                   isActive
-                    ? 'bg-[#FF7A00] text-white'
+                    ? 'bg-brand-deep text-on-brand'
                     : isCompleted
                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                     : 'bg-[#F4F0E8] dark:bg-[#222222] text-[#8C857B] dark:text-[#9A9A9A]'

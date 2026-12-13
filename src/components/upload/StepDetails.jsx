@@ -219,7 +219,7 @@ export default function StepDetails({
             <button
               type="button"
               onClick={onDispatchThumbnails}
-              className="text-[11px] px-2.5 py-1 rounded-lg bg-[#FF7A00]/10 hover:bg-[#FF7A00] text-[#FF7A00] hover:text-white border border-[#FF7A00]/30 font-semibold transition cursor-pointer inline-flex items-center gap-1"
+              className="text-[11px] px-2.5 py-1 rounded-lg brand-action-soft border font-semibold transition cursor-pointer inline-flex items-center gap-1"
             >
               <Sparkles className="w-3 h-3" />
               <span>ดึง 3 ภาพจากวิดีโอ</span>
@@ -285,7 +285,7 @@ export default function StepDetails({
                     <span className="font-mono opacity-85">{formatThumbTime(opt.timeSec)}</span>
                   </div>
                   {isSelected && (
-                    <span className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-[#FF7A00] text-white flex items-center justify-center shadow">
+                    <span className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-brand-deep text-on-brand flex items-center justify-center shadow">
                       <Check className="w-3 h-3 stroke-[2.5]" />
                     </span>
                   )}
@@ -339,7 +339,7 @@ export default function StepDetails({
           type="button"
           onClick={handleRunAiAnalysis}
           disabled={isAiAnalyzing}
-          className="px-3.5 py-2 rounded-xl text-xs font-semibold transition border bg-[#FF7A00]/10 border-[#FF7A00]/30 text-[#FF7A00] hover:bg-[#FF7A00] hover:text-white cursor-pointer shrink-0 flex items-center justify-center gap-1.5 disabled:opacity-60"
+          className="px-3.5 py-2 rounded-xl text-xs font-semibold transition border brand-action-soft cursor-pointer shrink-0 flex items-center justify-center gap-1.5 disabled:opacity-60"
         >
           {isAiAnalyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
           <span>{isAiAnalyzing ? 'กำลังวิเคราะห์...' : 'สั่ง AI แนะนำหมวดหมู่ & แท็ก'}</span>

@@ -7,6 +7,7 @@ import { Menu, Search, Mic, Plus, Bell, X } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useSidebar } from '@/context/SidebarContext';
 import { useViewMode } from '@/context/ViewModeContext';
+import MobileSearch from './navbar/MobileSearch';
 import ProfileDropdown from './navbar/ProfileDropdown';
 import SearchDropdown from './navbar/SearchDropdown';
 
@@ -14,9 +15,10 @@ export default function Navbar({ session }) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const urlQuery = pathname === '/results' ? searchParams.get('search_query') : null;
+  const isResultsPage = pathname === '/results';
+  const urlQuery = isResultsPage ? searchParams.get('search_query') : null;
   const { toggleSidebar, toggleDrawer } = useSidebar();
-  const { mode, isDesktop, mounted } = useViewMode();
+  const { isDesktop, mounted } = useViewMode();
   const [searchQuery, setSearchQuery] = useState(urlQuery || '');
   const [previousUrlQuery, setPreviousUrlQuery] = useState(urlQuery);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -43,8 +45,11 @@ export default function Navbar({ session }) {
         localStorage.setItem('tubelock_search_history', JSON.stringify(updated));
       } catch (_) { }
 
-      const formattedQuery = encodeURIComponent(query.trim()).replace(/%20/g, '+');
-      router.push(`/results?search_query=${formattedQuery}`);
+      // A repeated mobile search reveals the results already under the dialog.
+      if (isDesktop || query.trim() !== urlQuery) {
+        const formattedQuery = encodeURIComponent(query.trim()).replace(/%20/g, '+');
+        router.push(`/results?search_query=${formattedQuery}`);
+      }
 
       // Save to account database if logged in
       fetch('/api/search/history', {
@@ -109,6 +114,17 @@ export default function Navbar({ session }) {
   const hideOnMobileUntilMounted =
     !mounted && (pathname?.startsWith('/watch') || pathname?.startsWith('/settings'));
 
+  function leaveResults() {
+    const canGoBack = window.navigation?.canGoBack ?? window.history.length > 1;
+    if (canGoBack) router.back();
+    else router.replace('/');
+  }
+
+  const showMobileSearch = !mounted || !isDesktop;
+  const mobileResults = isResultsPage && showMobileSearch;
+  const logoDisplay = mobileResults ? (mounted ? 'hidden' : 'hidden md:flex') : 'flex';
+  const actionWidth = mobileResults ? (mounted ? 'min-w-0 flex-1' : 'max-md:min-w-0 max-md:flex-1 md:shrink-0') : 'shrink-0';
+
   return (
     <header
       className={`${hideOnMobileUntilMounted ? 'max-md:hidden ' : ''}sticky top-0 z-40 w-full px-4 py-2 select-none h-14 flex items-center transition-colors duration-300 ${isTransparent
@@ -117,8 +133,8 @@ export default function Navbar({ session }) {
         }`}
     >
       <div className="w-full flex items-center justify-between gap-2 sm:gap-3 lg:gap-4">
-        {/* Left: Hamburger & Logo */}
-        <div className="flex items-center gap-2 lg:gap-3 shrink-0 z-10">
+        {/* The query replaces the logo on mobile results. */}
+        <div className={`${logoDisplay} items-center gap-2 lg:gap-3 shrink-0 z-10`}>
           <button
             type="button"
             onClick={() => {
@@ -240,15 +256,16 @@ export default function Navbar({ session }) {
         )}
 
         {/* Right: Actions and profile */}
-        <div className="flex items-center gap-1.5 lg:gap-2 ml-auto xl:ml-auto shrink-0 z-10">
-          {/* Mobile Search Icon (visible on mobile via CSS before hydration!) */}
-          {(!mounted || !isDesktop) && (
-            <button
-              type="button"
-              className={`${!mounted ? 'md:hidden ' : ''}p-2 rounded-full hover:bg-[#EFECE6] dark:hover:bg-[#222222] text-[#212529] dark:text-[#F1F1F1]`}
-            >
-              <Search className="w-5 h-5" />
-            </button>
+        <div className={`flex items-center gap-1.5 lg:gap-2 ml-auto z-10 ${actionWidth}`}>
+          {/* Keep the dialog mounted over the previous page until the new route commits. */}
+          {showMobileSearch && (
+            <MobileSearch
+              routeKey={`${pathname}?${searchParams}`}
+              mounted={mounted}
+              initialQuery={urlQuery || ''}
+              onSelectQuery={handleSelectQuery}
+              onBack={isResultsPage ? leaveResults : undefined}
+            />
           )}
 
           {/* Create / Upload button (Desktop: icon-only on md, icon+label on lg+) */}

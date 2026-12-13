@@ -170,7 +170,7 @@ function ImageUrlImportForm({
         </label>
       )}
       <div data-upload-link-actions="">
-        <button type="submit" data-upload-link-submit="" disabled={disabled || !nonEmptyLines.length}>
+        <button className="brand-action" type="submit" data-upload-link-submit="" disabled={disabled || !nonEmptyLines.length}>
           <Link2 size={14} aria-hidden="true" />
           {nonEmptyLines.length > 1 ? `${submitLabel} (${Math.min(nonEmptyLines.length, remainingSlots)} ลิงก์)` : submitLabel}
         </button>
@@ -657,7 +657,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
             {adding && <p role="status">{preparingLabel}</p>}
             {error && <p data-upload-error="" role="alert" tabIndex={-1}>{error}</p>}
           </div>
-          <button type="button" disabled={adding || saving} onClick={() => void closeEditor()}><Check size={16} aria-hidden="true" />เสร็จสิ้น</button>
+          <button className="brand-action" type="button" disabled={adding || saving} onClick={() => void closeEditor()}><Check size={16} aria-hidden="true" />เสร็จสิ้น</button>
         </footer>
       </div>
     </dialog>

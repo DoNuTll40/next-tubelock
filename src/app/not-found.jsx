@@ -22,7 +22,7 @@ export default function NotFound() {
                     </div>
 
                     {/* Badge 404 สไตล์ Tag 4K/2K ของ TubeLock */}
-                    <span className="absolute -bottom-2.5 px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#FF7A00] text-white shadow-sm tracking-wider uppercase">
+                    <span className="absolute -bottom-2.5 px-3 py-0.5 rounded-full text-[11px] font-bold bg-brand-deep text-on-brand shadow-sm tracking-wider uppercase">
                         ERROR 404
                     </span>
                 </div>
@@ -51,7 +51,7 @@ export default function NotFound() {
                 {/* ปุ่มหน้าแรก (สีส้ม TubeLock + ตัวหนังสือสีขาวคมชัด) */}
                 <Link
                     href="/"
-                    className="flex-1 flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#FF7A00] hover:bg-[#E66E00] active:scale-95 text-xs sm:text-sm font-semibold text-white transition-all shadow-md shadow-[#FF7A00]/25 cursor-pointer"
+                    className="flex-1 flex items-center justify-center gap-2 px-5 py-2.5 rounded-full brand-action active:scale-95 text-xs sm:text-sm font-semibold transition-all shadow-md shadow-[#FF7A00]/25 cursor-pointer"
                 >
                     <Home className="w-4 h-4 text-white stroke-[2]" />
                     <span>หน้าแรก</span>

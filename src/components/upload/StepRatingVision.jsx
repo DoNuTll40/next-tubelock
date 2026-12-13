@@ -84,7 +84,7 @@ export default function StepRatingVision({
           title={!isRawUploaded ? `รออัปโหลดไฟล์เสร็จ (${uploadPercent}%) เพื่อสั่ง AI จัดเรตทันที` : 'ให้ AI วิเคราะห์ภาพและจัดเรตให้'}
           className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition border shrink-0 flex items-center justify-center gap-2 ${
             canTriggerAiRating
-              ? 'bg-[#FF7A00]/10 border-[#FF7A00]/35 text-[#FF7A00] hover:bg-[#FF7A00] hover:text-white cursor-pointer'
+              ? 'brand-action-soft cursor-pointer'
               : 'bg-[#F4F0E8] dark:bg-[#222222] border-[#EFECE6] dark:border-white/10 text-[#8C857B] dark:text-[#666666] cursor-not-allowed'
           }`}
         >
@@ -159,7 +159,7 @@ export default function StepRatingVision({
                   <span
                     className={`text-[11px] px-2 py-0.5 rounded-md font-bold border ${
                       isSelected
-                        ? 'bg-[#FF7A00] border-[#FF7A00] text-white'
+                        ? 'bg-brand-deep border-brand-deep text-on-brand'
                         : 'bg-white dark:bg-[#181818] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA]'
                     }`}
                   >

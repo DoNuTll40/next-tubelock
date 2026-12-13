@@ -665,7 +665,7 @@ function MatureContentModalDialog({
             <button
               type="submit"
               disabled={!canSubmit}
-              className="px-4 py-2.5 rounded-xl bg-[#FF7A00] hover:bg-[#E56E00] disabled:bg-[#FF7A00]/40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2 shadow-sm"
+              className="px-4 py-2.5 rounded-xl brand-action disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2 shadow-sm"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>ยืนยันและเปิดแสดงผล</span>

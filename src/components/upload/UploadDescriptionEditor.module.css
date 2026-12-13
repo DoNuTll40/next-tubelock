@@ -5,8 +5,7 @@
   --upload-input: #f4f0e8;
   --upload-line: #efece6;
   --upload-hover: #efece6;
-  --upload-brand: #ff7a00;
-  --upload-brand-hover: #e86e00;
+  --upload-brand: var(--color-brand);
   --upload-accent: #ad4d00;
   --upload-accent-tint: color-mix(in srgb, var(--upload-brand) 10%, var(--upload-surface));
   --upload-danger: var(--color-rose-700);
@@ -64,8 +63,7 @@
   .uploadLab [data-upload-spinner] { animation: uploadSpin 0.8s linear infinite; }
 }
 @keyframes uploadSpin { to { transform: rotate(360deg); } }
-.uploadLab [data-upload-dialog-footer] button { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.625rem 1.125rem; flex-shrink: 0; border-radius: 0.625rem; color: #fff; background: var(--upload-brand); font-weight: 600; }
-.uploadLab [data-upload-dialog-footer] button:enabled:hover { background: var(--upload-brand-hover); }
+.uploadLab [data-upload-dialog-footer] button { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.625rem 1.125rem; flex-shrink: 0; border-radius: 0.625rem; font-weight: 600; }
 .uploadLab [data-upload-mobile-tabs] { padding: 0.75rem 1.5rem; border-bottom: 1px solid var(--upload-line); }
 .uploadLab [data-upload-columns] { display: grid; gap: 1.5rem; align-items: start; }
 .uploadLab [data-upload-editor] { min-width: 0; border: 1px solid var(--upload-line); border-radius: 1.25rem; padding: 1.25rem; background: var(--upload-surface); }
@@ -164,8 +162,7 @@
 .uploadLab [data-upload-link-form] textarea { display: block; width: 100%; min-height: 4.25rem; max-height: 11rem; padding: 0.5rem 0.625rem; border: 1px solid var(--upload-line); border-radius: 0.5rem; background: var(--upload-surface); color: var(--upload-text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.75rem; line-height: 1.5; resize: vertical; }
 .uploadLab [data-upload-link-form] input { display: block; width: 100%; padding: 0.5rem 0.625rem; border: 1px solid var(--upload-line); border-radius: 0.5rem; background: var(--upload-surface); color: var(--upload-text); font-size: 0.75rem; }
 .uploadLab [data-upload-link-actions] { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.uploadLab [data-upload-link-submit] { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; padding: 0.4375rem 0.875rem; border-radius: 0.5rem; background: var(--upload-brand); color: #fff; font-size: 0.75rem; font-weight: 600; }
-.uploadLab [data-upload-link-submit]:enabled:hover { background: var(--upload-brand-hover); }
+.uploadLab [data-upload-link-submit] { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; padding: 0.4375rem 0.875rem; border-radius: 0.5rem; font-size: 0.75rem; font-weight: 600; }
 .uploadLab [data-upload-link-cancel] { padding: 0.4375rem 0.75rem; border: 1px solid var(--upload-line); border-radius: 0.5rem; background: var(--upload-surface); color: var(--upload-muted); font-size: 0.75rem; }
 .uploadLab [data-upload-link-cancel]:hover { color: var(--upload-text); background: var(--upload-hover); }
 .uploadLab [data-upload-link-hint] { margin-left: auto; font-size: 0.625rem; color: var(--upload-muted); }

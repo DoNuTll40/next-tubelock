@@ -270,7 +270,7 @@ function StudioThumbnail({ video, isMature, allow18Plus, revealedPoster, onRevea
               e.stopPropagation();
               onReveal();
             }}
-            className="px-2.5 py-1 rounded-full bg-[#FF7A00]/20 hover:bg-[#FF7A00] text-[#FF7A00] hover:text-white border border-[#FF7A00]/40 text-[10px] font-semibold transition inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1 rounded-full brand-action-soft border text-[10px] font-semibold transition inline-flex items-center gap-1 cursor-pointer"
           >
             <Eye className="w-3 h-3" />
             <span>แสดงภาพปก</span>
@@ -482,7 +482,7 @@ function StudioVideoRow({
       <div className="flex items-center justify-end gap-1.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EFECE6] dark:border-white/10">
         <Link
           href={`/videos/${video.id}/edit`}
-          className="px-3 py-1.5 rounded-xl bg-[#F4F0E8] dark:bg-[#222222] hover:bg-[#FF7A00] text-[#212529] dark:text-[#F1F1F1] hover:text-white border border-[#EFECE6] dark:border-white/10 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+          className="px-3 py-1.5 rounded-xl bg-[#F4F0E8] dark:bg-[#222222] hover:bg-brand-deep dark:hover:bg-brand-deep text-[#212529] dark:text-[#F1F1F1] hover:text-on-brand dark:hover:text-on-brand border border-[#EFECE6] dark:border-white/10 text-xs font-semibold inline-flex items-center gap-1.5 transition"
         >
           <Pencil className="w-3.5 h-3.5" />
           <span>รายละเอียด</span>
@@ -658,7 +658,7 @@ export default function StudioContentPage() {
           <div className="pt-2 flex items-center justify-center gap-2.5">
             <Link
               href="/login?next=/videos"
-              className="px-5 py-2.5 rounded-full bg-[#FF7A00] hover:bg-[#E66E00] text-white text-sm font-semibold transition shadow-sm"
+              className="px-5 py-2.5 rounded-full brand-action text-sm font-semibold transition shadow-sm"
             >
               เข้าสู่ระบบ
             </Link>
@@ -715,7 +715,7 @@ export default function StudioContentPage() {
             </Link>
             <Link
               href="/upload"
-              className="px-4 py-2 rounded-full bg-[#FF7A00] hover:bg-[#E66E00] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-sm"
+              className="px-4 py-2 rounded-full brand-action text-xs font-semibold inline-flex items-center gap-1.5 transition shadow-sm"
             >
               <Plus className="w-4 h-4" />
               <span>อัปโหลดวิดีโอใหม่</span>
@@ -811,7 +811,7 @@ export default function StudioContentPage() {
               {videos.length === 0 ? (
                 <Link
                   href="/upload"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FF7A00] hover:bg-[#E66E00] text-white text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full brand-action text-xs font-semibold transition"
                 >
                   <Plus className="w-4 h-4" />
                   <span>อัปโหลดวิดีโอ</span>

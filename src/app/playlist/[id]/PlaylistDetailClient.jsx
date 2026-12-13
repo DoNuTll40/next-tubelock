@@ -25,7 +25,7 @@ const statusLabels = {
   TRANSCODING: 'กำลังแปลงวิดีโอ',
   UPLOADING: 'กำลังอัปโหลด',
 };
-const primaryAction = 'inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#FF7A00] px-4 text-sm font-semibold text-white hover:bg-[#E56E00] dark:hover:bg-[#FF8C1A]';
+const primaryAction = 'inline-flex min-h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full brand-action px-4 text-sm font-semibold';
 const secondaryAction = 'inline-flex min-h-10 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-[#0000000a] px-4 text-sm font-medium hover:bg-[#00000012] dark:bg-white/10 dark:hover:bg-white/15';
 const disabledAction = 'disabled:cursor-default disabled:opacity-40';
 const PLAYLIST_TABS = [

@@ -3669,12 +3669,12 @@ export default function VideoPlayer({
                 />
                 <div
                   ref={progressBarRef}
-                  className="absolute inset-y-0 left-0 bg-[#FF7A00] pointer-events-none"
+                  className="absolute inset-y-0 left-0 bg-brand-progress pointer-events-none"
                   style={{ width: '0%' }}
                 />
                 <div
                   ref={scrubberKnobRef}
-                  className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-50 w-3.5 h-3.5 rounded-full bg-[#FF7A00] shadow-[0_0_10px_rgba(255,122,0,0.9)] pointer-events-none transition-transform duration-100 ${
+                  className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-50 w-3.5 h-3.5 rounded-full bg-brand-bright shadow-[0_0_10px] shadow-brand-bright/90 pointer-events-none transition-transform duration-100 ${
                     isHoveringSeek || isScrubbing ? 'scale-100' : 'scale-0'
                   }`}
                   style={{ left: '0%' }}

@@ -131,7 +131,7 @@ export function PlaylistCreateForm({ onCreate, onCancel, busy, submitDisabled = 
         <button
           type="submit"
           disabled={busy || submitDisabled || !title.trim()}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#FF7A00] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E56E00] disabled:cursor-default disabled:opacity-50 dark:hover:bg-[#FF8C1A]"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl brand-action px-3 py-2 text-xs font-semibold disabled:cursor-default disabled:opacity-50"
         >
           {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
           {busy ? 'กำลังสร้าง…' : 'สร้าง'}

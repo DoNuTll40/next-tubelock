@@ -215,7 +215,7 @@ export default function StudioDetailsTab({
               type="button"
               disabled={isThumbsBusy}
               onClick={onDispatchThumbnails}
-              className="text-[11px] px-3 py-1.5 rounded-xl bg-[#FF7A00]/10 hover:bg-[#FF7A00] text-[#FF7A00] hover:text-white border border-[#FF7A00]/30 font-semibold transition cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="text-[11px] px-3 py-1.5 rounded-xl brand-action-soft border font-semibold transition cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isThumbsBusy ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -270,7 +270,7 @@ export default function StudioDetailsTab({
               <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-2 py-1 text-[10px] text-white font-medium">
                 ปกปัจจุบัน / กำหนดเอง
               </div>
-              <span className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-[#FF7A00] text-white flex items-center justify-center shadow">
+              <span className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-brand-deep text-on-brand flex items-center justify-center shadow">
                 <Check className="w-3 h-3 stroke-[2.5]" />
               </span>
             </div>
@@ -308,7 +308,7 @@ export default function StudioDetailsTab({
                   <span className="font-mono opacity-85">{formatThumbTime(opt.timeSec)}</span>
                 </div>
                 {isSelected && (
-                  <span className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-[#FF7A00] text-white flex items-center justify-center shadow">
+                  <span className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-brand-deep text-on-brand flex items-center justify-center shadow">
                     <Check className="w-3 h-3 stroke-[2.5]" />
                   </span>
                 )}
@@ -498,7 +498,7 @@ export default function StudioDetailsTab({
               type="button"
               disabled={isRatingBusy}
               onClick={onDispatchSpriteRating}
-              className="text-[11px] px-3 py-1.5 rounded-xl bg-[#FF7A00]/10 hover:bg-[#FF7A00] text-[#FF7A00] hover:text-white border border-[#FF7A00]/30 font-semibold transition cursor-pointer inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="text-[11px] px-3 py-1.5 rounded-xl brand-action-soft border font-semibold transition cursor-pointer inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isRatingBusy ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -533,7 +533,7 @@ export default function StudioDetailsTab({
                   <span
                     className={`text-[10px] px-2 py-0.5 rounded-md font-bold border ${
                       isSelected
-                        ? 'bg-[#FF7A00] border-[#FF7A00] text-white'
+                        ? 'bg-brand-deep border-brand-deep text-on-brand'
                         : 'bg-white dark:bg-[#181818] border-[#EFECE6] dark:border-white/10 text-[#6C655D] dark:text-[#AAAAAA]'
                     }`}
                   >

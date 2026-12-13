@@ -306,7 +306,7 @@ export default function SystemSection({
             </span>
             <Link
               href="/login?from=%2Fsettings%3Fsystem"
-              className="px-3 py-1.5 rounded-lg bg-[#FF7A00] hover:bg-[#E56E00] text-white font-semibold transition"
+              className="px-3 py-1.5 rounded-lg brand-action font-semibold transition"
             >
               เข้าสู่ระบบ
             </Link>

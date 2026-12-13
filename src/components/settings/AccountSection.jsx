@@ -285,7 +285,7 @@ export default function AccountSection({ session }) {
           </div>
           <a
             href="/login"
-            className="px-4 py-2 rounded-xl bg-[#FF7A00] hover:bg-[#E06C00] text-white text-xs font-bold transition active:scale-95 shadow-[0_4px_12px_rgba(255,122,0,0.3)]"
+            className="px-4 py-2 rounded-xl brand-action text-xs font-bold transition active:scale-95 shadow-[0_4px_12px_rgba(255,122,0,0.3)]"
           >
             เข้าสู่ระบบ
           </a>

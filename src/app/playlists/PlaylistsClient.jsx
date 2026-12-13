@@ -21,7 +21,7 @@ const filterOptions = [
 ];
 
 const titleOrder = new Intl.Collator('th', { numeric: true, sensitivity: 'base' });
-const createButtonClass = 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#FF7A00] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#E56E00] active:scale-95 sm:text-sm dark:hover:bg-[#FF8C1A]';
+const createButtonClass = 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full brand-action px-4 py-2.5 text-xs font-bold shadow-xs transition active:scale-95 sm:text-sm';
 
 export default function PlaylistsClient({ initialPlaylists }) {
   const router = useRouter();

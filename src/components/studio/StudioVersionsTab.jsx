@@ -618,7 +618,7 @@ export default function StudioVersionsTab({
           <button
             type="button"
             onClick={() => setShowAddForm((prev) => !prev)}
-            className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#FF7A00] hover:bg-[#e56d00] text-white text-xs font-bold shadow-xs transition active:scale-[0.98] cursor-pointer"
+            className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl brand-action text-xs font-bold shadow-xs transition active:scale-[0.98] cursor-pointer"
           >
             {showAddForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
             <span>{showAddForm ? 'ซ่อนฟอร์มเพิ่มเวอร์ชัน' : 'เพิ่มเวอร์ชันใหม่'}</span>
@@ -854,7 +854,7 @@ export default function StudioVersionsTab({
             <button
               type="submit"
               disabled={isUploading || !selectedFile}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF7A00] hover:bg-[#e56d00] disabled:opacity-50 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl brand-action disabled:opacity-50 text-xs font-bold shadow-xs transition cursor-pointer"
             >
               {isUploading ? (
                 <>
@@ -1013,7 +1013,7 @@ export default function StudioVersionsTab({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleSaveEdit(ver.id)}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#FF7A00] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg brand-action text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
                           {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                           <span>บันทึก</span>
@@ -1034,7 +1034,7 @@ export default function StudioVersionsTab({
                               </span>
                             )}
                             {ver.isDefault && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FF7A00] text-white">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-deep text-on-brand">
                                 <Star className="w-2.5 h-2.5 fill-current" />
                                 ค่าเริ่มต้น
                               </span>

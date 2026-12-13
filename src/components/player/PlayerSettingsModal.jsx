@@ -539,7 +539,7 @@ export default function PlayerSettingsModal({
                             {isSwitchingVersion ? 'กำลังสลับ...' : (activeVersion?.label || activeVersionBadgeOrLabel)}
                           </span>
                           {!isSwitchingVersion && activeVersion?.badge && (
-                            <span className="text-[9.5px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#FF7A00] text-white shrink-0">
+                            <span className="text-[9.5px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-brand-deep text-on-brand shrink-0">
                               {activeVersion.badge}
                             </span>
                           )}
@@ -1152,7 +1152,7 @@ export default function PlayerSettingsModal({
                       {isSwitchingVersion ? 'กำลังสลับ...' : (activeVersion?.label || activeVersionBadgeOrLabel)}
                     </span>
                     {!isSwitchingVersion && activeVersion?.badge && (
-                      <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#FF7A00] text-white shrink-0">
+                      <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-brand-deep text-on-brand shrink-0">
                         {activeVersion.badge}
                       </span>
                     )}

@@ -14,7 +14,7 @@ export default function SegmentedControl({ options = [], value, onChange }) {
             onClick={() => onChange(opt.value)}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 cursor-pointer ${
               isSelected
-                ? 'bg-[#FF7A00] text-white shadow-xs'
+                ? 'bg-brand-deep text-on-brand shadow-xs'
                 : 'text-[#212529] dark:text-[#CCCCCC] hover:bg-white/80 dark:hover:bg-white/10'
             }`}
           >

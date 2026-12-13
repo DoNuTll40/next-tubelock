@@ -41,7 +41,7 @@ export default function BottomNav() {
                   className="absolute -top-3.5 flex flex-col items-center group active:scale-90 transition-transform"
                   title={item.label}
                 >
-                  <div className="w-[52px] h-[52px] rounded-full bg-[#FF7A00] text-white flex items-center justify-center shadow-[0_6px_20px_rgba(255,122,0,0.45)] dark:border-0 border-[3px] border-[#FBF9F5] dark:border-[#0F0F0F] group-hover:bg-[#E06C00] transition-colors">
+                  <div className="w-[52px] h-[52px] rounded-full bg-brand text-on-brand flex items-center justify-center shadow-[0_5px_16px] shadow-brand/25 dark:border-0 border-[3px] border-[#FBF9F5] dark:border-[#0F0F0F] group-hover:bg-brand-bright transition-colors">
                     <Icon className="w-6 h-6 stroke-[2.5]" />
                   </div>
                   {item.isDev && (

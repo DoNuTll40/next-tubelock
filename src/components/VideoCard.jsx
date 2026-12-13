@@ -56,6 +56,7 @@ function VideoCard({
   replace = false,
   compact = false,
   half = false,
+  edgeToEdge = false,
   onDelete = null,
   href = null,
   enablePrewarm = true,
@@ -304,7 +305,7 @@ function VideoCard({
       );
     }
 
-    const sizes = feedPosterSrcSet ? feedPosterSizes : undefined;
+    const sizes = feedPosterSrcSet ? (edgeToEdge ? 'min(100vw, 36rem)' : feedPosterSizes) : undefined;
 
     return (
       <>
@@ -673,7 +674,7 @@ function VideoCard({
           {effectiveProgressPct > 0 && (
             <div className="absolute left-0 right-0 bottom-0 z-30 h-1 bg-black/40 overflow-hidden pointer-events-none">
               <div
-                className="h-full bg-[#FF7A00]"
+                className="h-full bg-brand-progress"
                 style={{ width: `${effectiveProgressPct}%` }}
               />
             </div>
@@ -761,7 +762,7 @@ function VideoCard({
     <div
       ref={cardRef}
       data-hover-preview-card={canFeedPreview ? 'enabled' : 'disabled'}
-      className={`flex flex-col self-start group relative select-none rounded-2xl p-2 yt-card-hover cursor-pointer ${showMenu || isMenuOpen ? 'z-30' : ''}`}
+      className={`flex flex-col self-start group relative select-none yt-card-hover cursor-pointer ${edgeToEdge ? 'rounded-b-2xl' : 'rounded-2xl p-2'} ${showMenu || isMenuOpen ? 'z-30' : ''}`}
       onMouseEnter={handlePreWarm}
       onMouseLeave={handlePreWarmCancel}
       onMouseDown={feedPreviewMode === 'mobile' ? undefined : handlePreWarmImmediate}
@@ -771,7 +772,7 @@ function VideoCard({
       {renderCardLink()}
       <div
         ref={thumbnailRef}
-        className={`relative isolate aspect-video w-full rounded-2xl bg-[#1E1B18] overflow-hidden border border-[#EFECE6] dark:border-white/10 shadow-xs ${canRevealPoster ? 'z-20' : ''}`}
+        className={`relative isolate aspect-video w-full bg-[#1E1B18] overflow-hidden shadow-xs ${edgeToEdge ? '' : 'rounded-2xl border border-[#EFECE6] dark:border-white/10'} ${canRevealPoster ? 'z-20' : ''}`}
       >
         {renderThumbnail()}
 
@@ -791,7 +792,7 @@ function VideoCard({
         {/* <div className="absolute top-2.5 left-2.5 z-10 flex gap-1 items-center">
           <span
             className={`text-[10px] font-bold px-2 py-0.5 rounded-md border backdrop-blur-md uppercase tracking-wide ${is4K
-              ? 'bg-[#FF7A00] text-white border-[#FF7A00] shadow-xs'
+              ? 'bg-brand-deep text-on-brand border-brand-deep shadow-xs'
               : is2K
                 ? 'bg-amber-500/90 text-white border-amber-400/50'
                 : 'bg-black/75 text-white border-white/10 font-semibold'
@@ -822,7 +823,7 @@ function VideoCard({
 
       </div>
 
-      <div className="flex items-start gap-3 pt-3 px-0.5">
+      <div className={`flex items-start gap-3 pt-3 ${edgeToEdge ? 'px-3 pb-3' : 'px-0.5'}`}>
         <div className="relative z-20 shrink-0 mt-0.5">
           {video.author_handle ? (
             <Link href={`/@${encodeURIComponent(video.author_handle)}`} onClick={(e) => e.stopPropagation()}>

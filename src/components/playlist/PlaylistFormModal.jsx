@@ -6,7 +6,7 @@ import { requestPlaylistJson } from './PlaylistPicker';
 
 const controlClass = 'w-full min-w-0 rounded-xl border border-[#EFECE6] bg-[#F4F0E8] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#FF7A00] focus:ring-2 focus:ring-[#FF7A00]/15 disabled:opacity-60 dark:border-white/10 dark:bg-[#222222]';
 const cancelClass = 'cursor-pointer rounded-xl bg-[#F4F0E8] px-3.5 py-2.5 text-xs font-semibold hover:bg-[#EFECE6] disabled:cursor-default disabled:opacity-50 dark:bg-[#222222] dark:hover:bg-white/15';
-const submitClass = 'inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white disabled:cursor-default disabled:opacity-50';
+const submitClass = 'inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold disabled:cursor-default disabled:opacity-50';
 
 function PlaylistDialog({ dialogRef, title, busy, onClose, children }) {
   const titleId = useId();
@@ -135,7 +135,7 @@ export default function PlaylistFormModal({ playlist = null, onClose, onSaved })
           <button
             type="submit"
             disabled={busy || !title.trim()}
-            className={`${submitClass} bg-[#FF7A00] hover:bg-[#E56E00] dark:hover:bg-[#FF8C1A]`}
+            className={`${submitClass} brand-action`}
           >
             {busy && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
             {editing ? 'บันทึก' : 'สร้างเพลย์ลิสต์'}
@@ -180,7 +180,7 @@ export function PlaylistDeleteModal({ playlist, onClose, onDeleted }) {
           type="button"
           disabled={busy}
           onClick={remove}
-          className={`${submitClass} bg-rose-700 hover:bg-rose-800`}
+          className={`${submitClass} bg-rose-700 text-white hover:bg-rose-800`}
         >
           {busy ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Trash2 className="size-4" aria-hidden="true" />}
           ลบเพลย์ลิสต์

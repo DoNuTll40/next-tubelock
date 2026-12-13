@@ -218,7 +218,7 @@ function EndScreenCard({ video: v, isThirdOnMobile, onPreWarm, isFullscreen = fa
             aria-valuenow={Math.round(progressPct)}
             className="absolute inset-x-0 bottom-0 h-1 bg-black/40 pointer-events-none"
           >
-            <div className="h-full bg-[#FF7A00]" style={{ width: `${progressPct}%` }} />
+            <div className="h-full bg-brand-progress" style={{ width: `${progressPct}%` }} />
           </div>
         )}
 
@@ -419,7 +419,7 @@ function MobileEndScreenPrompt({ video: v, isFullscreen = false, onPreWarm, onSe
               aria-valuenow={Math.round(progressPct)}
               className="absolute inset-x-0 bottom-0 h-1 bg-black/40 pointer-events-none"
             >
-              <div className="h-full bg-[#FF7A00]" style={{ width: `${progressPct}%` }} />
+              <div className="h-full bg-brand-progress" style={{ width: `${progressPct}%` }} />
             </div>
           )}
 
@@ -463,11 +463,11 @@ function MobileEndScreenPrompt({ video: v, isFullscreen = false, onPreWarm, onSe
 
         <Action
           {...actionProps}
-          className={`rounded-full bg-[#FF7A00] hover:bg-[#FF8C1A] active:bg-[#E56E00] border border-[#FF9A40]/40 active:scale-[0.98] text-white font-bold flex items-center justify-center gap-1.5 shadow-[0_4px_20px_rgba(255,122,0,0.35)] transition cursor-pointer ${
+          className={`rounded-full brand-action border border-[#FF9A40]/40 active:scale-[0.98] font-bold flex items-center justify-center gap-1.5 shadow-[0_4px_20px_rgba(255,122,0,0.35)] transition cursor-pointer ${
             isFullscreen ? 'h-10 sm:h-11 text-xs sm:text-sm' : 'h-8.5 text-xs'
           }`}
         >
-          <Play className={isFullscreen ? 'w-4 h-4 fill-white text-white' : 'w-3.5 h-3.5 fill-white text-white'} />
+          <Play className={isFullscreen ? 'w-4 h-4 fill-current' : 'w-3.5 h-3.5 fill-current'} />
           <span>เล่นเลย</span>
         </Action>
       </div>
@@ -682,7 +682,7 @@ function DesktopCountdownEndScreen({
               aria-valuenow={Math.round(progressPct)}
               className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/40"
             >
-              <div className="h-full bg-[#FF7A00]" style={{ width: `${progressPct}%` }} />
+              <div className="h-full bg-brand-progress" style={{ width: `${progressPct}%` }} />
             </div>
           )}
 
@@ -751,11 +751,11 @@ function DesktopCountdownEndScreen({
           <button
             type="button"
             onClick={onPlayNext}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#FF9A40]/40 bg-[#FF7A00] font-bold text-white shadow-[0_4px_20px_rgba(255,122,0,0.35)] transition hover:bg-[#FF8C1A] active:scale-95 ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#FF9A40]/40 brand-action font-bold shadow-[0_4px_20px_rgba(255,122,0,0.35)] transition active:scale-95 ${
               isFullscreen ? 'h-10 px-6 text-sm' : 'h-9 px-5 text-xs'
             }`}
           >
-            <Play className={isFullscreen ? 'size-4 fill-white text-white' : 'size-3.5 fill-white text-white'} aria-hidden="true" />
+            <Play className={isFullscreen ? 'size-4 fill-current' : 'size-3.5 fill-current'} aria-hidden="true" />
             <span>เล่นเลย</span>
           </button>
 

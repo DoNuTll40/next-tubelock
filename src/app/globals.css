@@ -4,6 +4,44 @@
 
 @theme {
   --font-sans: 'Graphik Thai Loop', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --color-brand: #FF7A00;
+  --color-brand-bright: #FF891C;
+  --color-brand-deep: #BA5900;
+  --color-on-brand: #FFFFFF;
+  --color-brand-ink: #873D00;
+  --color-brand-light: #FFC28B;
+  --background-image-brand-progress: linear-gradient(to right, var(--color-brand) 30%, var(--color-brand-bright));
+  --background-image-brand-action: linear-gradient(to top right, var(--color-brand-deep) 78%, var(--color-brand));
+}
+
+/* Keep the logo orange at the edge and deepen the same hue beneath white labels. */
+@layer components {
+  .brand-action {
+    @apply inset-ring-1 inset-ring-brand;
+    color: var(--color-on-brand);
+    background-color: var(--color-brand-deep);
+    background-image: var(--background-image-brand-action);
+  }
+
+  .brand-action-soft {
+    @apply border-brand/30 bg-brand/10 text-brand-ink dark:text-brand-light;
+  }
+
+  @media (hover: hover) {
+    .brand-action:not(:disabled):hover {
+      background-image: none;
+    }
+
+    .brand-action-soft:not(:disabled):hover {
+      color: var(--color-on-brand);
+      background-color: var(--color-brand-deep);
+    }
+  }
+
+  .brand-action:not(:disabled):active {
+    background-color: var(--color-brand-ink);
+    background-image: none;
+  }
 }
 
 html {
@@ -69,6 +107,46 @@ html[data-theme-reveal]::view-transition-old(root) {
   to {
     --theme-reveal-progress: var(--theme-reveal-radius);
   }
+}
+
+html:has(.mobile-search[open], .mobile-search-filters[open]) {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:active-view-transition-type(mobile-search-open)::view-transition {
+    pointer-events: none;
+  }
+
+  html:active-view-transition-type(mobile-search-open)::view-transition-new(root),
+  html:active-view-transition-type(mobile-search-close)::view-transition-old(root) {
+    z-index: 1;
+    mix-blend-mode: normal;
+    box-shadow: -6px 0 18px rgb(0 0 0 / 0.14);
+    animation: mobile-search-slide 260ms cubic-bezier(0.22, 0.7, 0.25, 1) both;
+  }
+
+  html:active-view-transition-type(mobile-search-open)::view-transition-old(root),
+  html:active-view-transition-type(mobile-search-close)::view-transition-new(root) {
+    mix-blend-mode: normal;
+    animation: mobile-search-recede 260ms cubic-bezier(0.22, 0.7, 0.25, 1) both;
+  }
+
+  html:active-view-transition-type(mobile-search-close)::view-transition-old(root),
+  html:active-view-transition-type(mobile-search-close)::view-transition-new(root) {
+    animation-direction: reverse;
+    animation-timing-function: cubic-bezier(0.75, 0, 0.78, 0.3);
+  }
+}
+
+@keyframes mobile-search-slide {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes mobile-search-recede {
+  from { transform: translateX(0); }
+  to { transform: translateX(-24%); }
 }
 
 /* Custom Scrollbar */

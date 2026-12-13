@@ -194,7 +194,7 @@ function HistoryVideoItem({ item, onDelete, isDeleting }) {
 
         {/* Resolution Badge */}
         {resBadge && (
-          <div className="absolute left-1.5 top-1.5 bg-[#FF7A00] text-white text-[9px] font-bold px-1.5 py-0.2 rounded shadow-xs uppercase">
+          <div className="absolute left-1.5 top-1.5 bg-brand-deep text-on-brand text-[9px] font-bold px-1.5 py-0.2 rounded shadow-xs uppercase">
             {resBadge}
           </div>
         )}
@@ -203,7 +203,7 @@ function HistoryVideoItem({ item, onDelete, isDeleting }) {
         {progressPct > 0 && (
           <div className="absolute left-0 right-0 bottom-0 h-1 bg-black/40 overflow-hidden">
             <div
-              className="h-full bg-[#FF7A00]"
+              className="h-full bg-brand-progress"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -231,7 +231,7 @@ function HistoryVideoItem({ item, onDelete, isDeleting }) {
               className="w-4 h-4 rounded-full object-cover shrink-0"
             />
           ) : (
-            <div className="w-4 h-4 rounded-full bg-[#FF7A00] text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+            <div className="w-4 h-4 rounded-full bg-brand-deep text-on-brand text-[9px] font-bold flex items-center justify-center shrink-0">
               {(item.author_name || 'D').charAt(0)}
             </div>
           )}
@@ -413,7 +413,7 @@ export default function HistoryClient({ initialHistory = [], initialIsPaused = f
               </div>
               <Link
                 href="/"
-                className="mt-2 inline-flex items-center gap-2 px-4 py-2 bg-[#FF7A00] hover:bg-[#E56E00] text-white font-semibold text-xs rounded-xl transition active:scale-95"
+                className="mt-2 inline-flex items-center gap-2 px-4 py-2 brand-action font-semibold text-xs rounded-xl transition active:scale-95"
               >
                 <span>สำรวจวิดีโอหน้าแรก</span>
                 <ArrowRight className="w-4 h-4" />
@@ -585,7 +585,7 @@ export default function HistoryClient({ initialHistory = [], initialIsPaused = f
               <button
                 type="button"
                 onClick={handleTogglePause}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold text-white transition shadow-xs active:scale-95 cursor-pointer ${isPaused ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-[#FF7A00] hover:bg-[#E56E00]'
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition shadow-xs active:scale-95 cursor-pointer ${isPaused ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'brand-action'
                   }`}
               >
                 {isPaused ? 'เปิดบันทึกต่อ' : 'หยุดชั่วคราว'}

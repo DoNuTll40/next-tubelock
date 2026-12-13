@@ -194,7 +194,7 @@ export default function ChannelClient({ channel, initialVideos = [], initialPlay
                   {isOwner && (
                     <Link
                       href="/upload"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FF7A00] hover:bg-[#E56E00] text-white text-xs font-bold transition"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full brand-action text-xs font-bold transition"
                     >
                       <UploadCloud className="w-4 h-4" />
                       <span>อัปโหลดวิดีโอแรกของคุณ</span>

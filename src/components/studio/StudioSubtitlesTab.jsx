@@ -158,7 +158,7 @@ function CueDraftEditor({ title, draft, onChange, onSave, onCancel, saveLabel })
           <button
             type="button"
             onClick={onSave}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FF7A00] hover:bg-[#E56D00] text-white shadow-sm transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold brand-action shadow-sm transition-colors cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
             <span>{saveLabel}</span>
@@ -619,7 +619,7 @@ export default function StudioSubtitlesTab({
             <button
               type="button"
               onClick={handleAddBlankTrack}
-              className="px-3 py-1.5 rounded-xl bg-[#FF7A00] hover:bg-[#E56E00] text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              className="px-3 py-1.5 rounded-xl brand-action text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>เพิ่มแทร็กใหม่</span>
@@ -930,7 +930,7 @@ export default function StudioSubtitlesTab({
                       <button
                         type="button"
                         onClick={() => openNewCueComposer(null)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FF7A00] hover:bg-[#E56D00] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition shadow-2xs"
+                        className="px-2.5 py-1.5 rounded-lg brand-action text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition shadow-2xs"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>เพิ่มประโยค</span>

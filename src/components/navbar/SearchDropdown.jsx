@@ -27,6 +27,7 @@ function updateSearchVideosCache(items) {
 
 export default function SearchDropdown({
   isOpen,
+  mobile = false,
   searchQuery,
   onSelectQuery,
   onClose,
@@ -191,7 +192,7 @@ export default function SearchDropdown({
 
   // Click outside listener
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || mobile) return;
 
     const handleClickOutside = (e) => {
       if (
@@ -210,9 +211,11 @@ export default function SearchDropdown({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('touchstart', handleClickOutside);
     };
-  }, [isOpen, onClose, searchContainerRef]);
+  }, [isOpen, mobile, onClose, searchContainerRef]);
 
   if (!isOpen) return null;
+
+  const QueryLabel = mobile ? 'button' : 'div';
 
   // Filter items based on user query
   const trimmedQuery = searchQuery.trim().toLowerCase();
@@ -269,12 +272,19 @@ export default function SearchDropdown({
     return vMatch?.thumbnail || null;
   };
 
-  if (displayedItems.length === 0) return null;
+  if (displayedItems.length === 0) {
+    return mobile ? (
+      <div className="flex flex-col items-center gap-3 pt-16 text-sm text-[#70675E] dark:text-[#AAAAAA]">
+        <History aria-hidden="true" className="size-7" />
+        ยังไม่มีประวัติการค้นหา
+      </div>
+    ) : null;
+  }
 
   return (
     <div
       ref={dropdownRef}
-      className="absolute top-[calc(100%+6px)] left-0 right-0 z-[60] bg-white/98 dark:bg-[#212121]/98 rounded-2xl shadow-[0_16px_36px_rgba(0,0,0,0.45)] overflow-hidden animate-in fade-in zoom-in-95 duration-100 select-none"
+      className={mobile ? 'min-h-0 flex-1' : 'absolute top-[calc(100%+6px)] left-0 right-0 z-[60] bg-white/98 dark:bg-[#212121]/98 rounded-2xl shadow-[0_16px_36px_rgba(0,0,0,0.45)] overflow-hidden animate-in fade-in zoom-in-95 duration-100 select-none'}
     >
       {/* Scrollable list (Hidden scrollbar + YouTube-style Edge Fade Gradient Mask) */}
       <div
@@ -284,7 +294,7 @@ export default function SearchDropdown({
           maskImage: getMaskStyle(),
           WebkitMaskImage: getMaskStyle(),
         }}
-        className="py-2.5 px-2.5 max-h-[min(850px,65vh)] overflow-y-auto overflow-x-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+        className={`py-2.5 px-2.5 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden ${mobile ? 'h-full overscroll-contain' : 'max-h-[min(850px,65vh)]'}`}
       >
         <div className="flex flex-col">
           {displayedItems.map((item) => {
@@ -298,7 +308,10 @@ export default function SearchDropdown({
                 className="group flex items-center justify-between pl-4 pr-2 min-h-[46px] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer rounded-lg"
               >
                 {/* Left: Icon + Query Text */}
-                <div className="flex items-center gap-3.5 flex-1 min-w-0 pr-3">
+                <QueryLabel
+                  type={mobile ? 'button' : undefined}
+                  className={`flex items-center gap-3.5 flex-1 min-w-0 pr-3 ${mobile ? 'min-h-11 text-left' : ''}`}
+                >
                   {isHistoryItem ? (
                     <History className="w-[18px] h-[18px] text-[#8C857B] dark:text-[#AAAAAA] group-hover:text-[#212529] dark:group-hover:text-white shrink-0" />
                   ) : (
@@ -308,7 +321,7 @@ export default function SearchDropdown({
                   <span className="text-md font-medium text-[#212529] dark:text-[#F1F1F1] truncate leading-tight">
                     {item.query}
                   </span>
-                </div>
+                </QueryLabel>
 
                 {/* Right: Video Thumbnail Preview + Remove Button */}
                 <div className="flex items-center gap-1 shrink-0">
@@ -322,12 +335,13 @@ export default function SearchDropdown({
                     </div>
                   )}
 
-                  {/* Remove button (X) for history items on hover */}
+                  {/* Touch screens have no hover state. */}
                   {isHistoryItem && (
                     <button
                       type="button"
                       onClick={(e) => handleRemoveItem(e, item.id)}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-black/10 dark:hover:bg-white/20 text-[#8C857B] hover:text-[#212529] dark:text-[#AAAAAA] dark:hover:text-white transition cursor-pointer"
+                      aria-label={mobile ? `ลบ “${item.query}” ออกจากประวัติการค้นหา` : undefined}
+                      className={`${mobile ? 'p-2.5' : 'opacity-0 group-hover:opacity-100 p-1'} rounded-full hover:bg-black/10 dark:hover:bg-white/20 text-[#8C857B] hover:text-[#212529] dark:text-[#AAAAAA] dark:hover:text-white transition cursor-pointer`}
                       title="ลบออกจากประวัติการค้นหา"
                     >
                       <X className="w-4 h-4" />

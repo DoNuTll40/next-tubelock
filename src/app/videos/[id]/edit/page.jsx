@@ -736,14 +736,14 @@ function StudioEditorInner() {
             {loadError.status === 401 ? (
               <Link
                 href={`/login?next=/videos/${rawId}/edit`}
-                className="px-5 py-2.5 rounded-full bg-[#FF7A00] hover:bg-[#E66E00] text-white text-xs sm:text-sm font-semibold transition"
+                className="px-5 py-2.5 rounded-full brand-action text-xs sm:text-sm font-semibold transition"
               >
                 เข้าสู่ระบบ
               </Link>
             ) : (
               <Link
                 href="/videos"
-                className="px-5 py-2.5 rounded-full bg-[#FF7A00] hover:bg-[#E66E00] text-white text-xs sm:text-sm font-semibold transition"
+                className="px-5 py-2.5 rounded-full brand-action text-xs sm:text-sm font-semibold transition"
               >
                 กลับไปคลังวิดีโอ
               </Link>
@@ -901,7 +901,7 @@ function StudioEditorInner() {
                 disabled={!isDirty || isSaving || !title.trim()}
                 onClick={handleSave}
                 className={`px-4 sm:px-5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${isDirty
-                    ? 'bg-[#FF7A00] hover:bg-[#E66E00] text-white shadow-sm'
+                    ? 'brand-action shadow-sm'
                     : 'bg-zinc-200 dark:bg-white/15 text-zinc-600 dark:text-zinc-300'
                   }`}
               >
