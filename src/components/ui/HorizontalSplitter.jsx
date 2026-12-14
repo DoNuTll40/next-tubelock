@@ -17,6 +17,7 @@ export default function HorizontalSplitter({
   onDraggingChange,
   ariaLabel = 'ปรับขนาดแถบด้านข้าง',
   title = 'ลากเพื่อปรับขนาด · ดับเบิลคลิกเพื่อคืนค่าเริ่มต้น',
+  disabled = false,
 }) {
   const [dragging, setDragging] = useState(false);
   const dragState = useRef(null);
@@ -39,7 +40,7 @@ export default function HorizontalSplitter({
   }
 
   function handlePointerDown(event) {
-    if (event.button !== 0) return;
+    if (disabled || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const startWidth = currentWidth();
@@ -67,6 +68,7 @@ export default function HorizontalSplitter({
   }
 
   function handleKeyDown(event) {
+    if (disabled) return;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
       onChange(clampWidth(currentWidth() + KEYBOARD_STEP));
@@ -82,13 +84,14 @@ export default function HorizontalSplitter({
   return (
     <div
       role="separator"
-      tabIndex={0}
+      tabIndex={disabled ? -1 : 0}
+      aria-hidden={disabled || undefined}
       aria-orientation="vertical"
       aria-label={ariaLabel}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={typeof value === 'number' ? value : undefined}
-      title={title}
+      title={disabled ? undefined : title}
       data-upload-splitter=""
       data-dragging={dragging || undefined}
       onPointerDown={handlePointerDown}
@@ -96,6 +99,7 @@ export default function HorizontalSplitter({
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
       onDoubleClick={event => {
+        if (disabled) return;
         event.preventDefault();
         onReset();
       }}

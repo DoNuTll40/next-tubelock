@@ -695,7 +695,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
       data-upload-columns=""
       data-mobile-view={view}
       data-sidebar-collapsed={(isFullscreen && !sidebarOpen) || undefined}
-      style={isFullscreen && sidebarOpen && sidebarWidth !== null
+      style={isFullscreen && sidebarWidth !== null
         ? { '--upload-sidebar-w': `clamp(${SIDEBAR_MIN_WIDTH}px, ${sidebarWidth}px, min(${SIDEBAR_MAX_WIDTH}px, calc(100vw - ${EDITOR_MIN_WIDTH}px), ${Math.round(SIDEBAR_MAX_RATIO * 100)}vw))` }
         : undefined}
     >
@@ -718,22 +718,23 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
         {!isFullscreen && albumsPanel}
       </section>
       {isFullscreen ? (
-        sidebarOpen && (
-          <>
-            <HorizontalSplitter
-              value={sidebarWidth}
-              min={SIDEBAR_MIN_WIDTH}
-              max={SIDEBAR_MAX_WIDTH}
-              minPrimary={EDITOR_MIN_WIDTH}
-              maxRatio={SIDEBAR_MAX_RATIO}
-              containerRef={columnsRef}
-              secondaryRef={sidebarBody}
-              onChange={setSidebarWidth}
-              onReset={() => setSidebarWidth(null)}
-              onDraggingChange={setResizingSidebar}
-              ariaLabel="ปรับขนาดแถบภาพแนบ"
-            />
-            <aside ref={sidebarBody} data-upload-sidebar="" aria-label="เครื่องมือและภาพแนบ">
+        <>
+          <HorizontalSplitter
+            value={sidebarWidth}
+            min={SIDEBAR_MIN_WIDTH}
+            max={SIDEBAR_MAX_WIDTH}
+            minPrimary={EDITOR_MIN_WIDTH}
+            maxRatio={SIDEBAR_MAX_RATIO}
+            containerRef={columnsRef}
+            secondaryRef={sidebarBody}
+            onChange={setSidebarWidth}
+            onReset={() => setSidebarWidth(null)}
+            onDraggingChange={setResizingSidebar}
+            disabled={!sidebarOpen}
+            ariaLabel="ปรับขนาดแถบภาพแนบ"
+          />
+          <aside ref={sidebarBody} data-upload-sidebar="" aria-label="เครื่องมือและภาพแนบ" aria-hidden={!sidebarOpen || undefined} inert={!sidebarOpen || undefined}>
+            <div data-upload-sidebar-inner="">
               <div data-upload-sidebar-actions="" data-count={includeTimestamp ? '4' : '3'}>
                 <button type="button" disabled={adding} onClick={() => selectFiles()}><ImagePlus size={15} aria-hidden="true" /><span>แนบภาพ</span></button>
                 <button type="button" onClick={createAlbum}><Plus size={15} aria-hidden="true" /><span>สร้างอัลบั้ม</span></button>
@@ -742,9 +743,9 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
               </div>
               {imageLinkImportForm && <div data-upload-sidebar-link="">{imageLinkImportForm}</div>}
               {albumsPanel}
-            </aside>
-          </>
-        )
+            </div>
+          </aside>
+        </>
       ) : (
         <aside data-upload-preview="" aria-label="ตัวอย่างคำอธิบายสำหรับผู้ชม">
           <div data-upload-preview-heading=""><Eye size={16} /><h2>ตัวอย่างผู้ชม</h2><span>อัปเดตทันที</span></div>

@@ -11,6 +11,7 @@ import BrowserMediaImage from '@/components/BrowserMediaImage';
 import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import MarkdownCodeEditor from '@/components/ui/MarkdownCodeEditor';
 import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
+import { parseDescriptionMarkdown, serializeDescriptionMarkdown } from '@/lib/descriptionMarkdown.mjs';
 
 const AlbumContext = createContext(null);
 const TIMESTAMP_LINES = ['ไทม์แสตมป์:', '00:00 บทนำ', '00:30 จุดเด่น', '01:00 สรุป'];
@@ -76,7 +77,12 @@ export default function DescriptionRichTextEditor({ ref, id, initialDocument, al
         if (files.length) { onFiles(files); return true; }
         const text = event.clipboardData?.getData('text/plain');
         if (text && !event.clipboardData.getData('text/html') && /(^#{1,6} |^[-*] |^\d+\. |\*\*[^*]+\*\*|^```|^:::(?:album|image) )/m.test(text)) {
-          editor?.commands.insertContent(text, { contentType: 'markdown' });
+          if (editor?.markdown) {
+            const doc = parseDescriptionMarkdown(text, chunk => editor.markdown.parse(chunk));
+            editor.commands.insertContent(doc.content);
+          } else {
+            editor?.commands.insertContent(text, { contentType: 'markdown' });
+          }
           return true;
         }
         return false;
@@ -102,9 +108,24 @@ export default function DescriptionRichTextEditor({ ref, id, initialDocument, al
     if (tr.docChanged) editor.view.dispatch(tr.setMeta('addToHistory', false).setMeta('preventUpdate', true));
   }, [albums, editor]);
 
+  function readMarkdownFromEditor(currentEditor) {
+    if (!currentEditor) return '';
+    if (!currentEditor.markdown) return currentEditor.getMarkdown?.() || '';
+    return serializeDescriptionMarkdown(
+      currentEditor.getJSON(),
+      nodeDoc => currentEditor.markdown.serialize(nodeDoc),
+    );
+  }
+
   function updateMarkdown(value) {
     setMarkdown(value);
-    editor?.commands.setContent(value, { contentType: 'markdown' });
+    if (!editor) return;
+    if (editor.markdown) {
+      const doc = parseDescriptionMarkdown(value, chunk => editor.markdown.parse(chunk));
+      editor.commands.setContent(doc);
+    } else {
+      editor.commands.setContent(value, { contentType: 'markdown' });
+    }
   }
 
   useImperativeHandle(ref, () => ({
@@ -140,7 +161,7 @@ export default function DescriptionRichTextEditor({ ref, id, initialDocument, al
       editor.state.doc.descendants((node, pos) => { if (node.type.name === 'descriptionAlbum' && node.attrs.albumId === albumId) ranges.push([pos, pos + node.nodeSize]); });
       ranges.reverse().forEach(([from, to]) => tr.delete(from, to));
       editor.view.dispatch(tr);
-      if (mode === 'markdown') setMarkdown(editor.getMarkdown());
+      if (mode === 'markdown') setMarkdown(readMarkdownFromEditor(editor));
     },
   }));
 
@@ -191,7 +212,7 @@ export default function DescriptionRichTextEditor({ ref, id, initialDocument, al
       return;
     }
     if (nextTab === 'markdown') {
-      if (mode === 'visual') setMarkdown(editor?.getMarkdown() || '');
+      if (mode === 'visual') setMarkdown(readMarkdownFromEditor(editor));
       setMode('markdown');
       onPreviewOpenChange?.(false);
       return;

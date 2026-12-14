@@ -444,7 +444,7 @@ function parseJsonResponseSafe(rawText) {
 }
 
 const GEMINI_REQUEST_TIMEOUT_MS = 120000;
-const ASR_CHUNK_SECONDS = 300; // 5-minute chunks for resilient checkpointing with gemini-transcribe-1 (1M TPM / 150 RPM)
+const ASR_CHUNK_SECONDS = 900; // 15-minute chunks (~7.2 MB @ 64kbps, ~28.8K audio tokens; sweet spot for sync gemini-transcribe-1 + checkpointing)
 const TRANSCRIBE_INTERVAL_MS = 1000; // Gentle 1s pacing (well within 150 RPM / 1M TPM on gemini-transcribe-1)
 const TRANSLATE_CONCURRENCY = 3;
 
