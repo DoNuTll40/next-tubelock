@@ -181,9 +181,13 @@ test('the fast SD worker includes 240p for <=720p sources after unlocking 144p',
         : sdArgs.indexOf('-vf');
       const filterGraph = filterArgIndex >= 0 ? sdArgs[filterArgIndex + 1] : '';
       if (isAtMost480pSource(width, height)) {
-        assert.equal(sdArgs[sdArgs.indexOf('-x264-params') + 1], 'deblock=-1,-1:aq-mode=3:psy-rd=1.1,0.15');
-        assert.match(filterGraph, /format=yuv420p,cas=0\.25/);
+        assert.equal(sdArgs[sdArgs.indexOf('-crf') + 1], '17');
+        assert.equal(sdArgs.includes('-b:v'), false);
+        assert.equal(sdArgs[sdArgs.indexOf('-x264-params') + 1], 'aq-mode=3:psy-rd=1.1,0.15');
+        assert.doesNotMatch(filterGraph, /\bcas=/);
       } else {
+        assert.equal(sdArgs.includes('-crf'), false);
+        assert.equal(sdArgs.includes('-b:v'), true);
         assert.equal(sdArgs.includes('-x264-params'), false);
         assert.doesNotMatch(filterGraph, /\bcas=/);
       }
@@ -409,7 +413,7 @@ test('<=720p clips get 240p and uncapped 2x source video bitrate scaled proporti
   assert.deepEqual(recordedBv, ['5000k', '3500k']);
 });
 
-test('<=480p sources use veryslow + tuned x264-params + cas=0.25 while 720p/1080p+ keep standard presets', (t) => {
+test('<=480p sources use veryslow + CRF 17 + wide VBV headroom while 720p/1080p+ keep standard ABR presets', (t) => {
   assert.equal(isAtMost480pSource(854, 480), true);
   assert.equal(isAtMost480pSource(480, 854), true);
   assert.equal(isAtMost480pSource(640, 360), true);
@@ -419,48 +423,67 @@ test('<=480p sources use veryslow + tuned x264-params + cas=0.25 while 720p/1080
   assert.equal(isAtMost480pSource(720, 1280), false);
   assert.equal(isAtMost480pSource(1920, 1080), false);
 
-  const maxX264Params = 'deblock=-1,-1:aq-mode=3:psy-rd=1.1,0.15';
+  const maxX264Params = 'aq-mode=3:psy-rd=1.1,0.15';
 
   assert.deepEqual(getSdEncodeProfile(854, 480), {
     preset: 'veryslow',
+    crf: 17,
     x264Params: maxX264Params,
-    sharpenFilter: 'cas=0.25',
+    sharpenFilter: null,
     isMaxSharpness: true,
   });
   assert.deepEqual(getSdEncodeProfile(854, 480, { isPass1: true }), {
     preset: 'ultrafast',
+    crf: null,
     x264Params: null,
     sharpenFilter: null,
     isMaxSharpness: false,
   });
   assert.deepEqual(getSdEncodeProfile(256, 144, { isPass1: true }), {
     preset: 'veryslow',
+    crf: 17,
     x264Params: maxX264Params,
     sharpenFilter: null,
     isMaxSharpness: true,
   });
   assert.deepEqual(getSdEncodeProfile(1280, 720), {
     preset: 'veryfast',
+    crf: null,
     x264Params: null,
     sharpenFilter: null,
     isMaxSharpness: false,
   });
   assert.deepEqual(getSdEncodeProfile(1920, 1080), {
     preset: 'veryfast',
+    crf: null,
     x264Params: null,
     sharpenFilter: null,
     isMaxSharpness: false,
   });
 
+  // Wide VBV headroom for <=480p sources so fast-motion scenes do not macroblock
+  const lowBitrate480 = getRenditionBitratePlan({ width: 854, height: 480, sourceVideoBitrateBps: 500_000 }, 480);
+  assert.equal(lowBitrate480.bitrateK, 1000);
+  assert.equal(lowBitrate480.maxrateK, 3500);
+  assert.equal(lowBitrate480.bufsizeK, 7000);
+
+  const lowBitrate360 = getRenditionBitratePlan({ width: 640, height: 360, sourceVideoBitrateBps: 400_000 }, 360);
+  assert.equal(lowBitrate360.bitrateK, 800);
+  assert.equal(lowBitrate360.maxrateK, 2500);
+  assert.equal(lowBitrate360.bufsizeK, 5000);
+
   const ffmpegInstalled = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
-  return t.test('FFmpeg accepts <=480p cas=0.25 filter chain and tuned x264-params', {
+  return t.test('FFmpeg accepts <=480p CRF 17 + wide VBV + tuned x264-params', {
     skip: !ffmpegInstalled && 'FFmpeg is unavailable',
   }, () => {
     const profile = getSdEncodeProfile(854, 480);
-    const vf = `scale=w=854:h=480:flags=lanczos,format=yuv420p,${profile.sharpenFilter}`;
     const result = spawnSync('ffmpeg', [
       '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=854x480:r=1:d=1',
-      '-vf', vf, '-c:v', 'libx264', '-preset', profile.preset,
+      '-vf', 'scale=w=854:h=480:flags=lanczos,format=yuv420p',
+      '-c:v', 'libx264', '-preset', profile.preset,
+      '-crf', String(profile.crf),
+      '-maxrate', `${lowBitrate480.maxrateK}k`,
+      '-bufsize', `${lowBitrate480.bufsizeK}k`,
       '-x264-params', profile.x264Params, '-frames:v', '1', '-f', 'null', '-',
     ], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);

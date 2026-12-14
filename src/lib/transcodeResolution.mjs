@@ -93,15 +93,22 @@ export function isAtMost480pSource(width, height) {
   return !['720p', '1080p', '2K', '4K'].includes(label) && !supportsRendition(width, height, 720);
 }
 
-const MAX_SHARPNESS_X264_PARAMS = 'deblock=-1,-1:aq-mode=3:psy-rd=1.1,0.15';
-const MAX_SHARPNESS_SHARPEN_FILTER = 'cas=0.25';
+const MAX_SHARPNESS_X264_PARAMS = 'aq-mode=3:psy-rd=1.1,0.15';
+const MAX_SHARPNESS_CRF = 17;
+const MAX_SHARPNESS_MIN_MAXRATE_K = Object.freeze({
+  144: 800,
+  240: 1500,
+  360: 2500,
+  480: 3500,
+});
 
 /**
- * Returns the x264 preset, tuning parameters, and optional sharpening filter for SD renditions (`144p`–`480p`):
- * - Source <= 480p: uses `veryslow` + `deblock=-1,-1:aq-mode=3:psy-rd=1.1,0.15` + `cas=0.25`
- *   on Pass 2/3 (`240p`–`480p`). Pass 1 `144p` stays `ultrafast` without sharpening for instant
- *   READY unlock (or `veryslow` without sharpening when `144p` is the clip's only rendition).
- * - Source >= 720p: keeps existing `ultrafast` (144p) and `veryfast` (240p–480p) with no extra filters.
+ * Returns the x264 preset, rate-control mode, and tuning parameters for SD renditions (`144p`–`480p`):
+ * - Source <= 480p: uses CRF-capped VBR (`-crf 17` + `veryslow` + `aq-mode=3:psy-rd=1.1,0.15`,
+ *   keeping default H.264 deblock `0,0` and no sharpening filter so fast-motion scenes never
+ *   macroblock or turn pixelated). Pass 1 `144p` stays `ultrafast` ABR for instant READY unlock
+ *   unless `144p` is the clip's only rendition.
+ * - Source >= 720p: keeps existing `ultrafast` (144p) and `veryfast` (240p–480p) ABR with no extra params.
  */
 export function getSdEncodeProfile(width, height, { isPass1 = false } = {}) {
   const maxSharpnessSd = width > 0 && height > 0 && isAtMost480pSource(width, height);
@@ -110,20 +117,22 @@ export function getSdEncodeProfile(width, height, { isPass1 = false } = {}) {
     return is144Only
       ? {
           preset: 'veryslow',
+          crf: MAX_SHARPNESS_CRF,
           x264Params: MAX_SHARPNESS_X264_PARAMS,
           sharpenFilter: null,
           isMaxSharpness: true,
         }
-      : { preset: 'ultrafast', x264Params: null, sharpenFilter: null, isMaxSharpness: false };
+      : { preset: 'ultrafast', crf: null, x264Params: null, sharpenFilter: null, isMaxSharpness: false };
   }
   return maxSharpnessSd
     ? {
         preset: 'veryslow',
+        crf: MAX_SHARPNESS_CRF,
         x264Params: MAX_SHARPNESS_X264_PARAMS,
-        sharpenFilter: MAX_SHARPNESS_SHARPEN_FILTER,
+        sharpenFilter: null,
         isMaxSharpness: true,
       }
-    : { preset: 'veryfast', x264Params: null, sharpenFilter: null, isMaxSharpness: false };
+    : { preset: 'veryfast', crf: null, x264Params: null, sharpenFilter: null, isMaxSharpness: false };
 }
 
 /**
@@ -164,14 +173,29 @@ export function getRenditionBitratePlan(
     isAtMost720pSource(width, height) &&
     rawSourceBps > 0;
 
+  const isCrfSdHeadroom =
+    width > 0 &&
+    height > 0 &&
+    isAtMost480pSource(width, height) &&
+    tier in MAX_SHARPNESS_MIN_MAXRATE_K;
+
   if (!useDoubledSourceRule) {
+    const maxrateK = isCrfSdHeadroom
+      ? Math.max(base.maxrateK, base.bitrateK * 2, MAX_SHARPNESS_MIN_MAXRATE_K[tier])
+      : base.maxrateK;
+    const bufsizeK = isCrfSdHeadroom
+      ? Math.max(base.bufsizeK, maxrateK * 2)
+      : base.bufsizeK;
+    const level = isCrfSdHeadroom
+      ? resolveH264HighProfileLevel(base.level, maxrateK, bufsizeK)
+      : base.level;
     return {
       tier,
       bitrateK: base.bitrateK,
-      maxrateK: base.maxrateK,
-      bufsizeK: base.bufsizeK,
+      maxrateK,
+      bufsizeK,
       manifestBitrate: base.bitrateK * 1000,
-      level: base.level,
+      level,
       scaledFromSource: false,
     };
   }
@@ -196,8 +220,13 @@ export function getRenditionBitratePlan(
     tierBitrateMap.get(tier) ?? Math.max(32, Math.round(base.bitrateK * scaleFactor));
   const maxrateRatio = base.maxrateK / base.bitrateK;
   const bufsizeRatio = base.bufsizeK / base.bitrateK;
-  const maxrateK = Math.max(bitrateK, Math.round(bitrateK * maxrateRatio));
-  const bufsizeK = Math.max(maxrateK, Math.round(bitrateK * bufsizeRatio));
+  const baseMaxrateK = Math.max(bitrateK, Math.round(bitrateK * maxrateRatio));
+  const maxrateK = isCrfSdHeadroom
+    ? Math.max(baseMaxrateK, bitrateK * 2, MAX_SHARPNESS_MIN_MAXRATE_K[tier])
+    : baseMaxrateK;
+  const bufsizeK = isCrfSdHeadroom
+    ? Math.max(maxrateK * 2, Math.round(bitrateK * bufsizeRatio))
+    : Math.max(maxrateK, Math.round(bitrateK * bufsizeRatio));
   const level = resolveH264HighProfileLevel(base.level, maxrateK, bufsizeK);
 
   return {

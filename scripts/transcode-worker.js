@@ -2462,6 +2462,11 @@ async function runLaneFastSd({
     const pass1X264Args = pass1Profile.x264Params ? ['-x264-params', pass1Profile.x264Params] : [];
     const sdPassProfile = getSdEncodeProfile(srcWidth, srcHeight, { isPass1: false });
     const sdPassX264Args = sdPassProfile.x264Params ? ['-x264-params', sdPassProfile.x264Params] : [];
+    const buildSdRateControlArgs = (profile, plan) => (
+        Number.isFinite(profile.crf)
+            ? ['-crf', String(profile.crf), '-maxrate', `${plan.maxrateK}k`, '-bufsize', `${plan.bufsizeK}k`]
+            : ['-b:v', `${plan.bitrateK}k`, '-maxrate', `${plan.maxrateK}k`, '-bufsize', `${plan.bufsizeK}k`]
+    );
 
     const pass1CombinedArgs = [
         '-y', '-threads', '0',
@@ -2478,7 +2483,7 @@ async function runLaneFastSd({
         '-profile:v', 'high', '-level', plan144.level,
         ...buildHlsKeyframeArgs(meta, true),
         ...pass1X264Args,
-        '-b:v', `${plan144.bitrateK}k`, '-maxrate', `${plan144.maxrateK}k`, '-bufsize', `${plan144.bufsizeK}k`,
+        ...buildSdRateControlArgs(pass1Profile, plan144),
         ...sdColorArgs,
         ...audioArgs,
         ...buildSdHlsOutputArgs('144p'),
@@ -2496,7 +2501,7 @@ async function runLaneFastSd({
         '-profile:v', 'high', '-level', plan144.level,
         ...buildHlsKeyframeArgs(meta, true),
         ...pass1X264Args,
-        '-b:v', `${plan144.bitrateK}k`, '-maxrate', `${plan144.maxrateK}k`, '-bufsize', `${plan144.bufsizeK}k`,
+        ...buildSdRateControlArgs(pass1Profile, plan144),
         ...sdColorArgs,
         ...audioArgs,
         ...buildSdHlsOutputArgs('144p'),
@@ -2647,7 +2652,7 @@ async function runLaneFastSd({
         const sdLabelAmp = sdSpecs.map((s) => s.name).join(' & ');
         const sdBitrateSummary = sdSpecs.map((s) => `${s.name}:${s.plan.bitrateK}k`).join(', ');
         const presetTag = sdPassProfile.isMaxSharpness
-            ? `preset ${sdPassProfile.preset} + ${sdPassProfile.x264Params}${sdPassProfile.sharpenFilter ? ` + ${sdPassProfile.sharpenFilter}` : ''}`
+            ? `preset ${sdPassProfile.preset} + CRF ${sdPassProfile.crf} + ${sdPassProfile.x264Params}${sdPassProfile.sharpenFilter ? ` + ${sdPassProfile.sharpenFilter}` : ''}`
             : `preset ${sdPassProfile.preset}`;
         const scaledNote = sdSpecs.some((s) => s.plan.scaledFromSource)
             ? ` (${presetTag} • ต้นฉบับ×2 → ${sdBitrateSummary})`
@@ -2667,9 +2672,7 @@ async function runLaneFastSd({
                 '-profile:v', 'high', '-level', onlySpec.plan.level,
                 ...buildHlsKeyframeArgs(meta, true),
                 ...sdPassX264Args,
-                '-b:v', `${onlySpec.plan.bitrateK}k`,
-                '-maxrate', `${onlySpec.plan.maxrateK}k`,
-                '-bufsize', `${onlySpec.plan.bufsizeK}k`,
+                ...buildSdRateControlArgs(sdPassProfile, onlySpec.plan),
                 ...sdColorArgs,
                 ...audioArgs,
                 ...buildSdHlsOutputArgs(onlySpec.name),
@@ -2700,9 +2703,7 @@ async function runLaneFastSd({
                 '-profile:v', 'high', '-level', s.plan.level,
                 ...buildHlsKeyframeArgs(meta, true),
                 ...sdPassX264Args,
-                '-b:v', `${s.plan.bitrateK}k`,
-                '-maxrate', `${s.plan.maxrateK}k`,
-                '-bufsize', `${s.plan.bufsizeK}k`,
+                ...buildSdRateControlArgs(sdPassProfile, s.plan),
                 ...sdColorArgs,
                 ...audioArgs,
                 ...buildSdHlsOutputArgs(s.name),
