@@ -86,6 +86,47 @@ export function isAtMost720pSource(width, height) {
 }
 
 /**
+ * Returns true when the source clip is 480p or lower (i.e. below 720p HD).
+ */
+export function isAtMost480pSource(width, height) {
+  const label = getSourceResolutionLabel(width, height);
+  return !['720p', '1080p', '2K', '4K'].includes(label) && !supportsRendition(width, height, 720);
+}
+
+const MAX_SHARPNESS_X264_PARAMS = 'deblock=-1,-1:aq-mode=3:psy-rd=1.1,0.15';
+const MAX_SHARPNESS_SHARPEN_FILTER = 'cas=0.25';
+
+/**
+ * Returns the x264 preset, tuning parameters, and optional sharpening filter for SD renditions (`144p`–`480p`):
+ * - Source <= 480p: uses `veryslow` + `deblock=-1,-1:aq-mode=3:psy-rd=1.1,0.15` + `cas=0.25`
+ *   on Pass 2/3 (`240p`–`480p`). Pass 1 `144p` stays `ultrafast` without sharpening for instant
+ *   READY unlock (or `veryslow` without sharpening when `144p` is the clip's only rendition).
+ * - Source >= 720p: keeps existing `ultrafast` (144p) and `veryfast` (240p–480p) with no extra filters.
+ */
+export function getSdEncodeProfile(width, height, { isPass1 = false } = {}) {
+  const maxSharpnessSd = width > 0 && height > 0 && isAtMost480pSource(width, height);
+  if (isPass1) {
+    const is144Only = maxSharpnessSd && getSdRenditionTiers(width, height).length === 0;
+    return is144Only
+      ? {
+          preset: 'veryslow',
+          x264Params: MAX_SHARPNESS_X264_PARAMS,
+          sharpenFilter: null,
+          isMaxSharpness: true,
+        }
+      : { preset: 'ultrafast', x264Params: null, sharpenFilter: null, isMaxSharpness: false };
+  }
+  return maxSharpnessSd
+    ? {
+        preset: 'veryslow',
+        x264Params: MAX_SHARPNESS_X264_PARAMS,
+        sharpenFilter: MAX_SHARPNESS_SHARPEN_FILTER,
+        isMaxSharpness: true,
+      }
+    : { preset: 'veryfast', x264Params: null, sharpenFilter: null, isMaxSharpness: false };
+}
+
+/**
  * Returns the SD rendition tiers (excluding 144p, which is always unlocked first in Pass 1)
  * that Lane 1 (`fast_sd`) should produce:
  * - Source <= 720p: includes 240p alongside 360p and 480p whenever supported by source dimensions.

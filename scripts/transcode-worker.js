@@ -20,6 +20,7 @@ import { neon } from '@neondatabase/serverless';
 import {
     getRenditionBitratePlan,
     getRenditionDimensions,
+    getSdEncodeProfile,
     getSdRenditionTiers,
     getSourceResolutionLabel,
     supportsRendition,
@@ -2457,6 +2458,10 @@ async function runLaneFastSd({
     );
     const scale144 = `scale=w=${size144.width}:h=${size144.height}${sdToneMapChain},format=yuv420p`;
     const sdTiers = getSdRenditionTiers(srcWidth, srcHeight);
+    const pass1Profile = getSdEncodeProfile(srcWidth, srcHeight, { isPass1: true });
+    const pass1X264Args = pass1Profile.x264Params ? ['-x264-params', pass1Profile.x264Params] : [];
+    const sdPassProfile = getSdEncodeProfile(srcWidth, srcHeight, { isPass1: false });
+    const sdPassX264Args = sdPassProfile.x264Params ? ['-x264-params', sdPassProfile.x264Params] : [];
 
     const pass1CombinedArgs = [
         '-y', '-threads', '0',
@@ -2469,9 +2474,10 @@ async function runLaneFastSd({
         // Output 1: 144p HLS (H.264 ultra-fast unlock — fMP4 when HDR source, MPEG-TS when SDR source)
         '-map', '[out144]', ...mapAudioArgs,
         '-pix_fmt', 'yuv420p',
-        '-c:v', 'libx264', '-preset', 'ultrafast',
+        '-c:v', 'libx264', '-preset', pass1Profile.preset,
         '-profile:v', 'high', '-level', plan144.level,
         ...buildHlsKeyframeArgs(meta, true),
+        ...pass1X264Args,
         '-b:v', `${plan144.bitrateK}k`, '-maxrate', `${plan144.maxrateK}k`, '-bufsize', `${plan144.bufsizeK}k`,
         ...sdColorArgs,
         ...audioArgs,
@@ -2486,9 +2492,10 @@ async function runLaneFastSd({
         '-y', '-threads', '0', '-i', rawFilePath,
         '-vf', scale144,
         '-pix_fmt', 'yuv420p',
-        '-c:v', 'libx264', '-preset', 'ultrafast',
+        '-c:v', 'libx264', '-preset', pass1Profile.preset,
         '-profile:v', 'high', '-level', plan144.level,
         ...buildHlsKeyframeArgs(meta, true),
+        ...pass1X264Args,
         '-b:v', `${plan144.bitrateK}k`, '-maxrate', `${plan144.maxrateK}k`, '-bufsize', `${plan144.bufsizeK}k`,
         ...sdColorArgs,
         ...audioArgs,
@@ -2621,6 +2628,7 @@ async function runLaneFastSd({
 
     // PASS 2/3 COMBINED: SD Renditions (240p/360p/480p for <=720p sources; 360p+480p for >=1080p sources) in a SINGLE Decode Pass
     if (sdTiers.length > 0) {
+        const sdSharpenChain = sdPassProfile.sharpenFilter ? `,${sdPassProfile.sharpenFilter}` : '';
         const sdSpecs = sdTiers.map((tier) => {
             const dimensions = getRenditionDimensions(srcWidth, srcHeight, tier);
             const plan = getRenditionBitratePlan(
@@ -2632,15 +2640,18 @@ async function runLaneFastSd({
                 name: `${tier}p`,
                 dimensions,
                 plan,
-                scaleFilter: `scale=w=${dimensions.width}:h=${dimensions.height}:flags=lanczos${sdToneMapChain},format=yuv420p`,
+                scaleFilter: `scale=w=${dimensions.width}:h=${dimensions.height}:flags=lanczos${sdToneMapChain},format=yuv420p${sdSharpenChain}`,
             };
         });
         const sdLabelPlus = sdSpecs.map((s) => s.name).join(' + ');
         const sdLabelAmp = sdSpecs.map((s) => s.name).join(' & ');
         const sdBitrateSummary = sdSpecs.map((s) => `${s.name}:${s.plan.bitrateK}k`).join(', ');
+        const presetTag = sdPassProfile.isMaxSharpness
+            ? `preset ${sdPassProfile.preset} + ${sdPassProfile.x264Params}${sdPassProfile.sharpenFilter ? ` + ${sdPassProfile.sharpenFilter}` : ''}`
+            : `preset ${sdPassProfile.preset}`;
         const scaledNote = sdSpecs.some((s) => s.plan.scaledFromSource)
-            ? ` (ต้นฉบับ×2 → ${sdBitrateSummary})`
-            : ` (${sdBitrateSummary})`;
+            ? ` (${presetTag} • ต้นฉบับ×2 → ${sdBitrateSummary})`
+            : ` (${presetTag} • ${sdBitrateSummary})`;
 
         if (sdSpecs.length === 1) {
             const [onlySpec] = sdSpecs;
@@ -2652,9 +2663,10 @@ async function runLaneFastSd({
                 '-vf', onlySpec.scaleFilter,
                 '-sws_flags', 'lanczos',
                 '-pix_fmt', 'yuv420p',
-                '-c:v', 'libx264', '-preset', 'veryfast',
+                '-c:v', 'libx264', '-preset', sdPassProfile.preset,
                 '-profile:v', 'high', '-level', onlySpec.plan.level,
                 ...buildHlsKeyframeArgs(meta, true),
+                ...sdPassX264Args,
                 '-b:v', `${onlySpec.plan.bitrateK}k`,
                 '-maxrate', `${onlySpec.plan.maxrateK}k`,
                 '-bufsize', `${onlySpec.plan.bufsizeK}k`,
@@ -2684,9 +2696,10 @@ async function runLaneFastSd({
             const outputArgs = sdSpecs.flatMap((s) => [
                 '-map', `[out${s.tier}]`, ...mapAudioArgs,
                 '-pix_fmt', 'yuv420p',
-                '-c:v', 'libx264', '-preset', 'veryfast',
+                '-c:v', 'libx264', '-preset', sdPassProfile.preset,
                 '-profile:v', 'high', '-level', s.plan.level,
                 ...buildHlsKeyframeArgs(meta, true),
+                ...sdPassX264Args,
                 '-b:v', `${s.plan.bitrateK}k`,
                 '-maxrate', `${s.plan.maxrateK}k`,
                 '-bufsize', `${s.plan.bufsizeK}k`,
