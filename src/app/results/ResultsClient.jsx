@@ -360,7 +360,7 @@ function ResultsList({ videos, mobile }) {
 
 // Desktop results keep the horizontal layout and description snippet.
 function HorizontalVideoCard({ video }) {
-  const [imgError, setImgError] = useState(false);
+  const [failedThumbSrc, setFailedThumbSrc] = useState(null);
   const [showMenu, setShowMenu] = useState(false);
   const [posterTint, setPosterTint] = useState(null);
   const menuRef = useRef(null);
@@ -417,6 +417,7 @@ function HorizontalVideoCard({ video }) {
   const effectiveThumbnail = isMature
     ? (allow18Plus && safeId ? `/api/videos/${safeId}/poster` : RESTRICTED_POSTER)
     : (video.thumbnail_url || (video.id ? `/streams/stream_vid_${video.id}/poster.jpg` : null));
+  const imgError = Boolean(effectiveThumbnail && failedThumbSrc === effectiveThumbnail);
   const canSamplePoster = !imgError && effectiveThumbnail && !(isMature && !allow18Plus);
   const hoverColor = canSamplePoster && posterTint?.source === effectiveThumbnail ? posterTint.color : null;
   const is4K = resBadge === '4K' || (video.title && video.title.toLowerCase().includes('4k'));
@@ -457,7 +458,7 @@ function HorizontalVideoCard({ video }) {
               const color = extractDominantColor(event.currentTarget);
               if (color) setPosterTint({ source: effectiveThumbnail, color });
             } : undefined}
-            onError={() => setImgError(true)}
+            onError={() => setFailedThumbSrc(effectiveThumbnail)}
             className="transition-transform duration-300"
             loading="lazy"
           />

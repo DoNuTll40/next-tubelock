@@ -3,6 +3,7 @@ import { getSessionUserId } from '@/lib/access';
 import { apiError } from '@/lib/apiError';
 import { getDb } from '@/lib/db';
 import { rateLimitResponse } from '@/lib/rateLimit';
+import { RESTRICTED_POSTER } from '@/lib/videoUtils';
 
 let tableEnsured = false;
 
@@ -42,10 +43,36 @@ export async function GET() {
     await ensureSearchHistoryTable(sql);
 
     const rows = await sql`
-      SELECT id, query, thumbnail, updated_at
-      FROM search_history
-      WHERE user_id = ${userId}
-      ORDER BY updated_at DESC
+      SELECT
+        sh.id,
+        sh.query,
+        CASE
+          WHEN (sh.thumbnail IS NULL OR sh.thumbnail = ${RESTRICTED_POSTER}) AND mv.id IS NOT NULL
+            THEN '/api/videos/' || mv.id::text || '/poster'
+          WHEN sh.thumbnail = ${RESTRICTED_POSTER}
+            THEN NULL
+          ELSE sh.thumbnail
+        END AS thumbnail,
+        sh.updated_at
+      FROM search_history sh
+      LEFT JOIN LATERAL (
+        SELECT v.id
+        FROM videos v
+        WHERE (v.status = 'READY' OR v.status IS NULL)
+          AND COALESCE(v.visibility, 'public') = 'public'
+          AND (
+            LOWER(v.title) = LOWER(sh.query)
+            OR LOWER(v.title) LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER(sh.query), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'
+          )
+          AND (
+            LOWER(TRIM(COALESCE(v.content_rating, ''))) IN ('mature', 'restricted', 'nsfw')
+            OR LOWER(TRIM(COALESCE(v.category, ''))) IN ('adult', '18+', 'mature')
+          )
+        ORDER BY (LOWER(v.title) = LOWER(sh.query)) DESC, v.id DESC
+        LIMIT 1
+      ) mv ON (sh.thumbnail IS NULL OR sh.thumbnail = ${RESTRICTED_POSTER})
+      WHERE sh.user_id = ${userId}
+      ORDER BY sh.updated_at DESC
       LIMIT 30;
     `;
 
@@ -76,7 +103,8 @@ export async function POST(request) {
     }
     const body = await request.json().catch(() => ({}));
     const query = (body.query || '').trim();
-    const thumbnail = body.thumbnail || null;
+    const rawThumbnail = typeof body.thumbnail === 'string' ? body.thumbnail.trim() : '';
+    const thumbnail = rawThumbnail && rawThumbnail !== RESTRICTED_POSTER ? rawThumbnail : null;
 
     if (!query) {
       return NextResponse.json({ success: false, error: 'Query is required' }, { status: 400 });
@@ -88,13 +116,16 @@ export async function POST(request) {
     }
     await ensureSearchHistoryTable(sql);
 
-    // Upsert: ถ้าเคยค้นคำนี้แล้วให้อัปเดต updated_at และ thumbnail ล่าสุด
+    // Upsert: ถ้าเคยค้นคำนี้แล้วให้อัปเดต updated_at และ thumbnail ล่าสุด (ไม่ทับ path จริงด้วย restricted-poster)
     await sql`
       INSERT INTO search_history (user_id, query, thumbnail, updated_at)
       VALUES (${userId}, ${query}, ${thumbnail}, NOW())
       ON CONFLICT (user_id, query)
       DO UPDATE SET
-        thumbnail = COALESCE(EXCLUDED.thumbnail, search_history.thumbnail),
+        thumbnail = COALESCE(
+          EXCLUDED.thumbnail,
+          NULLIF(search_history.thumbnail, ${RESTRICTED_POSTER})
+        ),
         updated_at = NOW();
     `;
 

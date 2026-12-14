@@ -228,11 +228,9 @@ export default function ChannelClient({ channel, initialVideos = [], initialPlay
                     <PlaylistCard
                       key={pl.id}
                       playlist={pl}
-                      onCopyLink={(playlist) => {
+                      onCopyLink={(href) => {
                         if (typeof window !== 'undefined') {
-                          navigator.clipboard?.writeText(
-                            `${window.location.origin}/playlist/${encodeURIComponent(playlist.route_key)}`
-                          );
+                          navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
                         }
                       }}
                     />

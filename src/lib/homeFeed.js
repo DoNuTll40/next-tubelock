@@ -1,8 +1,9 @@
 import { isMatureVideo, isMusicVideo, protectVideoPoster } from './videoUtils';
 import { buildUserTasteProfile, rankHomeFeedVideos } from './recommendationEngine';
 import { resolveServerMaturePreference } from './matureAccess';
+import { listPublicFeedPlaylists } from './playlists';
 
-export async function loadHomeFeed(sql, cookieStore, userId) {
+export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists = false } = {}) {
   // ⚡ Ultra-fast Slim Projection with personalized watch_history + slim version badges
   const fetchVideos = async () => {
     if (userId) {
@@ -146,6 +147,17 @@ export async function loadHomeFeed(sql, cookieStore, userId) {
     }
   } catch (rankErr) {
     console.warn('[API_VIDEOS_RANK_FALLBACK]:', rankErr?.message);
+  }
+
+  if (includePlaylists) {
+    const playlists = await listPublicFeedPlaylists(sql, maturePref).catch(() => []);
+    const playlistSeed = Math.floor(Math.random() * 0x7fffffff) || 1;
+    return {
+      videos: rankedRows,
+      playlists,
+      playlistSeed,
+      matureMode: maturePref.mode,
+    };
   }
 
   return { videos: rankedRows, matureMode: maturePref.mode };

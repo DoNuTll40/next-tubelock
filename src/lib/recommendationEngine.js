@@ -664,3 +664,96 @@ export function rankHomeFeedVideos(
 
   return result.map((sig) => sig.video);
 }
+
+/**
+ * Filters public normal playlists according to the viewer's mature content preference:
+ * - hidden (!includeMature): excludes any playlist containing 18+ videos
+ * - masked / visible (includeMature && !onlyMature): includes both safe and 18+ public playlists
+ * - only (onlyMature): includes ONLY playlists containing 18+ videos
+ */
+export function filterFeedPlaylistsByMaturePreference(
+  playlists = [],
+  { includeMature = false, onlyMature = false } = {}
+) {
+  if (!Array.isArray(playlists) || playlists.length === 0) return [];
+  return playlists.filter((pl) => {
+    if (!pl || pl.visibility !== 'public' || (pl.kind && pl.kind !== 'normal')) return false;
+    if (!(Number(pl.item_count) > 0)) return false;
+    const hasMature = Boolean(pl.has_mature || pl.preview_is_mature);
+    if (onlyMature) return hasMature;
+    if (!includeMature && hasMature) return false;
+    return true;
+  });
+}
+
+/**
+ * Randomly shuffles eligible public playlists and interleaves them at natural intervals
+ * into the Home Feed using a deterministic seed (stable across SSR hydration & back-scroll,
+ * fresh on reload / pull-to-refresh).
+ */
+export function interleaveFeedPlaylists(videos = [], playlists = [], seed = 1) {
+  const safeVideos = Array.isArray(videos) ? videos : [];
+  const safePlaylists = Array.isArray(playlists) ? playlists.filter((p) => p && p.id != null) : [];
+
+  if (safePlaylists.length === 0) {
+    return safeVideos.map((video) => ({ type: 'video', key: `v_${video.id}`, video }));
+  }
+
+  let state = (Number(seed) >>> 0) || 1;
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const shuffledPlaylists = [...safePlaylists];
+  for (let i = shuffledPlaylists.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [shuffledPlaylists[i], shuffledPlaylists[j]] = [shuffledPlaylists[j], shuffledPlaylists[i]];
+  }
+
+  if (safeVideos.length === 0) {
+    return shuffledPlaylists.map((playlist) => ({
+      type: 'playlist',
+      key: `pl_${playlist.id}`,
+      playlist,
+    }));
+  }
+
+  const maxPlaylists = Math.min(
+    shuffledPlaylists.length,
+    Math.max(1, Math.ceil(safeVideos.length / 3))
+  );
+  const selectedPlaylists = shuffledPlaylists.slice(0, maxPlaylists);
+
+  const insertAfterVideoCount = new Map();
+  let cursor = Math.min(safeVideos.length, 2 + Math.floor(nextRand() * 4));
+  for (let i = 0; i < selectedPlaylists.length; i++) {
+    const slot = Math.min(safeVideos.length, cursor);
+    const bucket = insertAfterVideoCount.get(slot) || [];
+    bucket.push(selectedPlaylists[i]);
+    insertAfterVideoCount.set(slot, bucket);
+    cursor += 4 + Math.floor(nextRand() * 5);
+  }
+
+  const feedItems = [];
+  for (let vIdx = 0; vIdx < safeVideos.length; vIdx++) {
+    if (vIdx > 0 && insertAfterVideoCount.has(vIdx)) {
+      for (const pl of insertAfterVideoCount.get(vIdx)) {
+        feedItems.push({ type: 'playlist', key: `pl_${pl.id}`, playlist: pl });
+      }
+      insertAfterVideoCount.delete(vIdx);
+    }
+    const video = safeVideos[vIdx];
+    feedItems.push({ type: 'video', key: `v_${video.id}`, video });
+  }
+
+  for (const [, bucket] of insertAfterVideoCount) {
+    for (const pl of bucket) {
+      feedItems.push({ type: 'playlist', key: `pl_${pl.id}`, playlist: pl });
+    }
+  }
+
+  return feedItems;
+}

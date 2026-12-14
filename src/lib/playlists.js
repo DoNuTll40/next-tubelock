@@ -242,6 +242,73 @@ export async function listPlaylists(sql, userId, { sort, filter, videoId = null 
   return rows.map((row) => serializePlaylistSummary(row, videoId !== null));
 }
 
+export async function listPublicFeedPlaylists(sql, maturePref = {}) {
+  const showInFeed = Boolean(maturePref?.showInFeed);
+  const onlyMature = Boolean(maturePref?.onlyMature);
+  const maturityFilter = onlyMature
+    ? sql`AND counts.has_mature`
+    : showInFeed
+      ? sql``
+      : sql`AND NOT counts.has_mature`;
+
+  const rows = await sql`
+    SELECT p.id, p.user_id, p.title, p.description, p.visibility, p.kind, p.created_at, p.updated_at,
+           u.name AS owner_name, u.picture AS owner_picture, u.handle AS owner_handle,
+           counts.item_count, counts.has_mature, counts.categories,
+           first_video.id AS first_video_id, first_video.category AS first_video_category,
+           first_video.status AS first_video_status,
+           cover.id AS cover_video_id, cover.category AS cover_video_category,
+           cover.content_rating AS cover_content_rating, cover.thumbnail_url AS cover_thumbnail_url
+    FROM playlists p
+    LEFT JOIN users u ON u.id = p.user_id
+    JOIN LATERAL (
+      SELECT
+        COUNT(*)::int AS item_count,
+        COALESCE(BOOL_OR(${sql.unsafe(MATURE_VIDEO)}), FALSE) AS has_mature,
+        COALESCE(
+          array_agg(DISTINCT lower(v.category)) FILTER (WHERE v.category IS NOT NULL AND v.category <> ''),
+          ARRAY[]::text[]
+        ) AS categories
+      FROM playlist_items pi
+      JOIN videos v ON v.id = pi.video_id
+      WHERE pi.playlist_id = p.id
+        AND (v.status = 'READY' OR v.status IS NULL)
+        AND COALESCE(v.visibility, 'public') = 'public'
+    ) counts ON counts.item_count > 0
+    LEFT JOIN LATERAL (
+      SELECT v.id, v.category, v.status
+      FROM playlist_items pi
+      JOIN videos v ON v.id = pi.video_id
+      WHERE pi.playlist_id = p.id
+        AND (v.status = 'READY' OR v.status IS NULL)
+        AND COALESCE(v.visibility, 'public') = 'public'
+      ORDER BY pi.position, pi.added_at, pi.id
+      LIMIT 1
+    ) first_video ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT v.id, v.category, v.content_rating, ${sql.unsafe(SLIM_POSTER)} AS thumbnail_url
+      FROM playlist_items pi
+      JOIN videos v ON v.id = pi.video_id
+      WHERE pi.playlist_id = p.id
+        AND (v.status = 'READY' OR v.status IS NULL)
+        AND COALESCE(v.visibility, 'public') = 'public'
+      ORDER BY ${sql.unsafe(MATURE_VIDEO)}, pi.position, pi.added_at, pi.id
+      LIMIT 1
+    ) cover ON TRUE
+    WHERE p.kind = 'normal'
+      AND p.visibility = 'public'
+      ${maturityFilter}
+    ORDER BY p.updated_at DESC, p.id DESC
+    LIMIT 60
+  `;
+
+  return rows.map((row) => ({
+    ...serializePlaylistSummary(row, false),
+    has_mature: Boolean(row.has_mature),
+    categories: Array.isArray(row.categories) ? row.categories : [],
+  }));
+}
+
 export async function getPlaylistDetails(sql, rawId, userId) {
   const playlist = await resolvePlaylistByParam(sql, rawId, userId);
   if (playlist.errorStatus) return playlist;

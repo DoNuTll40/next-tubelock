@@ -4,13 +4,18 @@ import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } fr
 import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import VideoCard from '@/components/VideoCard';
+import PlaylistCard from '@/components/playlist/PlaylistCard';
 import VideoUploadBadge from '@/components/VideoUploadBadge';
 import CategoryChips from '@/components/CategoryChips';
 import MatureFeedFlameIcon from '@/components/icons/MatureFeedFlameIcon';
 import { AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import FeedSkeleton from '@/components/FeedSkeleton';
-import { ArrowLeft, Eye, EyeOff, Film, Loader2, LockKeyhole } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Film, Loader2, LockKeyhole, X } from 'lucide-react';
 import { formatResolutionBadge, isMatureVideo } from '@/lib/videoUtils';
+import {
+  filterFeedPlaylistsByMaturePreference,
+  interleaveFeedPlaylists,
+} from '@/lib/recommendationEngine';
 import { getActiveVideoUpload } from '@/lib/videoUploadProgress';
 import {
   FEED_CACHE_KEY,
@@ -34,14 +39,25 @@ function readFeedCache() {
 }
 
 function isFeedCacheFresh(cache, matureMode) {
-  return Array.isArray(cache?.videos) && cache.videos.length > 0 &&
+  const hasItems =
+    (Array.isArray(cache?.videos) && cache.videos.length > 0) ||
+    (Array.isArray(cache?.playlists) && cache.playlists.length > 0);
+  return hasItems &&
     cache.matureMode === matureMode && Date.now() - (cache.fetchedAt || 0) < FEED_CACHE_FRESH_MS;
 }
 
 function writeFeedCache(patch) {
   if (typeof window === 'undefined') return;
   window[FEED_CACHE_KEY] = {
-    ...(window[FEED_CACHE_KEY] || { videos: null, fetchedAt: 0, scrollY: 0, category: 'all', matureMode: MATURE_MODES.HIDDEN }),
+    ...(window[FEED_CACHE_KEY] || {
+      videos: null,
+      playlists: null,
+      playlistSeed: 1,
+      fetchedAt: 0,
+      scrollY: 0,
+      category: 'all',
+      matureMode: MATURE_MODES.HIDDEN,
+    }),
     ...patch,
   };
 }
@@ -59,6 +75,23 @@ export default function HomeFeed({ initialFeed }) {
     }
     return initialFeed?.videos ?? [];
   });
+  const [playlists, setPlaylists] = useState(() => {
+    const cache = readFeedCache();
+    const currentMode = readMatureDisplayPreference().mode;
+    if (initialFeed ? isFeedCacheFresh(cache, currentMode) : Array.isArray(cache?.playlists) && cache.matureMode === currentMode) {
+      return cache.playlists ?? [];
+    }
+    return initialFeed?.playlists ?? [];
+  });
+  const [playlistSeed, setPlaylistSeed] = useState(() => {
+    const cache = readFeedCache();
+    const currentMode = readMatureDisplayPreference().mode;
+    if (initialFeed ? isFeedCacheFresh(cache, currentMode) : cache?.playlistSeed && cache.matureMode === currentMode) {
+      return cache.playlistSeed || 1;
+    }
+    return initialFeed?.playlistSeed ?? 1;
+  });
+  const [feedNotice, setFeedNotice] = useState(null);
   const [loading, setLoading] = useState(() => {
     const cache = readFeedCache();
     const currentMode = readMatureDisplayPreference().mode;
@@ -163,11 +196,21 @@ export default function HomeFeed({ initialFeed }) {
         setLoading(true);
       }
       const modeSnapshot = readMatureDisplayPreference().mode;
-      const res = await fetch('/api/videos', { cache: 'no-store' });
+      const res = await fetch('/api/videos?includePlaylists=1', { cache: 'no-store' });
       const json = await res.json();
       const nextVideos = json?.data || [];
-      writeFeedCache({ videos: nextVideos, fetchedAt: Date.now(), matureMode: modeSnapshot });
+      const nextPlaylists = Array.isArray(json?.playlists) ? json.playlists : [];
+      const nextSeed = Number(json?.playlistSeed) || Math.floor(Math.random() * 0x7fffffff) || 1;
+      writeFeedCache({
+        videos: nextVideos,
+        playlists: nextPlaylists,
+        playlistSeed: nextSeed,
+        fetchedAt: Date.now(),
+        matureMode: modeSnapshot,
+      });
       setVideos(nextVideos);
+      setPlaylists(nextPlaylists);
+      setPlaylistSeed(nextSeed);
     } catch (err) {
       console.error('Failed to load feed videos:', err);
     } finally {
@@ -183,7 +226,13 @@ export default function HomeFeed({ initialFeed }) {
     if (isFeedCacheFresh(cache, currentMode)) return;
 
     if (initialFeed?.matureMode === currentMode) {
-      writeFeedCache({ videos: initialFeed.videos, fetchedAt: Date.now(), matureMode: currentMode });
+      writeFeedCache({
+        videos: initialFeed.videos,
+        playlists: initialFeed.playlists ?? [],
+        playlistSeed: initialFeed.playlistSeed ?? 1,
+        fetchedAt: Date.now(),
+        matureMode: currentMode,
+      });
       return;
     }
 
@@ -202,8 +251,14 @@ export default function HomeFeed({ initialFeed }) {
       const nextPref = readMatureDisplayPreference();
       if (!nextPref.showInFeed) {
         setVideos((prev) => prev.filter((v) => !isMatureVideo(v)));
+        setPlaylists((prev) =>
+          filterFeedPlaylistsByMaturePreference(prev, { includeMature: false, onlyMature: false })
+        );
       } else if (nextPref.onlyMature) {
         setVideos((prev) => prev.filter((v) => isMatureVideo(v)));
+        setPlaylists((prev) =>
+          filterFeedPlaylistsByMaturePreference(prev, { includeMature: true, onlyMature: true })
+        );
       }
       loadData(false);
     };
@@ -218,8 +273,26 @@ export default function HomeFeed({ initialFeed }) {
 
   const handleQuickHideMature = useCallback(() => {
     setVideos((prev) => prev.filter((v) => !isMatureVideo(v)));
+    setPlaylists((prev) =>
+      filterFeedPlaylistsByMaturePreference(prev, { includeMature: false, onlyMature: false })
+    );
     maturePref.hideNow();
   }, [maturePref]);
+
+  useEffect(() => {
+    if (!feedNotice) return;
+    const timer = setTimeout(() => setFeedNotice(null), 2600);
+    return () => clearTimeout(timer);
+  }, [feedNotice]);
+
+  const handleCopyPlaylistLink = useCallback(async (href) => {
+    try {
+      await navigator.clipboard.writeText(new URL(href, window.location.origin).href);
+      setFeedNotice({ message: 'คัดลอกลิงก์เพลย์ลิสต์แล้ว' });
+    } catch {
+      setFeedNotice({ message: 'คัดลอกลิงก์ไม่สำเร็จ', error: true });
+    }
+  }, []);
 
   // Touch Handlers for Mobile Pull to Refresh
   const handleTouchStart = (e) => {
@@ -309,6 +382,45 @@ export default function HomeFeed({ initialFeed }) {
       return true;
     });
   }, [videos, activeCategory]);
+
+  // Filter public playlists by active category chip
+  const filteredPlaylists = useMemo(() => {
+    if (!Array.isArray(playlists) || playlists.length === 0) return [];
+    if (activeCategory === 'all') return playlists;
+
+    return playlists.filter((pl) => {
+      const plCats = Array.isArray(pl.categories)
+        ? pl.categories.map((c) => String(c).toLowerCase())
+        : [];
+      const titleLower = (pl.title || '').toLowerCase();
+
+      if (activeCategory === 'shorts') {
+        return plCats.includes('shorts') || titleLower.includes('#shorts') || titleLower.includes('shorts');
+      }
+      if (activeCategory === 'music') {
+        return plCats.includes('music') || titleLower.includes('mv') || titleLower.includes('เพลง') || titleLower.includes('music');
+      }
+      if (activeCategory === 'entertainment') {
+        return plCats.includes('entertainment') || titleLower.includes('บันเทิง');
+      }
+      if (activeCategory === 'gaming') {
+        return plCats.includes('gaming') || titleLower.includes('เกม') || titleLower.includes('game');
+      }
+      if (activeCategory === 'tech') {
+        return plCats.includes('tech') || titleLower.includes('ไอที') || titleLower.includes('tech') || titleLower.includes('code');
+      }
+      if (activeCategory === 'education') {
+        return plCats.includes('education') || titleLower.includes('การศึกษา');
+      }
+      // Technical single-stream filters (4K, AV1, HLS, etc.) apply only to video cards
+      return false;
+    });
+  }, [playlists, activeCategory]);
+
+  const feedItems = useMemo(
+    () => interleaveFeedPlaylists(filteredVideos, filteredPlaylists, playlistSeed),
+    [filteredVideos, filteredPlaylists, playlistSeed]
+  );
 
   return (
     <div
@@ -409,7 +521,7 @@ export default function HomeFeed({ initialFeed }) {
         {loading ? (
           /* SKELETON LOADING GRID with GSAP Shimmer Wave */
           <FeedSkeleton count={8} />
-        ) : filteredVideos.length === 0 ? (
+        ) : feedItems.length === 0 ? (
           <div className={`flex items-start gap-3 px-4 pt-8 pb-12 sm:gap-4 sm:px-2 sm:pt-10 ${isMobile ? 'mx-auto max-w-xl' : ''}`}>
             <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#FF7A00]/10 text-[#A84400] dark:bg-[#FF963D]/12 dark:text-[#FFB067]">
               <Film aria-hidden="true" className="size-5 stroke-[1.65]" />
@@ -439,10 +551,22 @@ export default function HomeFeed({ initialFeed }) {
                 ? 'grid-cols-2 xl:grid-cols-3 gap-y-4'
                 : 'grid-cols-1 gap-y-5 max-w-xl mx-auto md:grid-cols-2 md:gap-y-4 md:max-w-none xl:grid-cols-3'
           }`}>
-            {filteredVideos.map((vid, index) => {
+            {feedItems.map((item, index) => {
+              if (item.type === 'playlist') {
+                return (
+                  <div key={item.key}>
+                    <PlaylistCard
+                      playlist={item.playlist}
+                      inFeed
+                      onCopyLink={handleCopyPlaylistLink}
+                    />
+                  </div>
+                );
+              }
+              const vid = item.video;
               const upload = activeUploads?.get(String(vid.id));
               return (
-                <div key={vid.id}>
+                <div key={item.key}>
                   <VideoCard
                     video={vid}
                     prioritizeThumbnail={index === 0}
@@ -457,6 +581,25 @@ export default function HomeFeed({ initialFeed }) {
           </div>
         )}
       </AnimatedTabPanel>
+
+      {feedNotice && (
+        <div
+          role={feedNotice.error ? 'alert' : 'status'}
+          className={`fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-xs text-white shadow-lg sm:bottom-6 ${
+            feedNotice.error ? 'bg-rose-700' : 'bg-[#212529]'
+          }`}
+        >
+          <span>{feedNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedNotice(null)}
+            aria-label="ปิดการแจ้งเตือน"
+            className="shrink-0 cursor-pointer text-white/80 hover:text-white"
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

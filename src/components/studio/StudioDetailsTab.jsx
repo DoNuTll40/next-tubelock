@@ -253,7 +253,7 @@ export default function StudioDetailsTab({
 
           {/* Current / Custom active cover card (if not in the 3 extracted frames) */}
           {showCustomPreviewCard && (
-            <div className="relative aspect-video rounded-xl overflow-hidden border border-[#FF7A00] ring-2 ring-[#FF7A00]/35 bg-[#141414]">
+            <div className="relative isolate aspect-video rounded-xl overflow-hidden border border-[#FF7A00] ring-2 ring-[#FF7A00]/35 bg-[#141414]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={thumbnailUrl}
@@ -284,7 +284,7 @@ export default function StudioDetailsTab({
                 key={opt.id || idx}
                 type="button"
                 onClick={() => setThumbnailUrl(opt.dataUrl)}
-                className={`group relative aspect-video rounded-xl overflow-hidden border transition cursor-pointer bg-[#141414] ${
+                className={`group relative isolate aspect-video rounded-xl overflow-hidden border transition cursor-pointer bg-[#141414] ${
                   isSelected
                     ? 'border-[#FF7A00] ring-2 ring-[#FF7A00]/40'
                     : 'border-[#EFECE6] dark:border-white/10 hover:border-[#FF7A00]/60'

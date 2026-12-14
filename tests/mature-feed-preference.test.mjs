@@ -11,7 +11,17 @@ import {
   validateAdultBirthDate,
 } from '../src/lib/posterPreference.js';
 import { resolveServerMaturePreference } from '../src/lib/matureAccess.js';
-import { rankHomeFeedVideos, rankRelatedVideos } from '../src/lib/recommendationEngine.js';
+import {
+  filterFeedPlaylistsByMaturePreference,
+  interleaveFeedPlaylists,
+  rankHomeFeedVideos,
+  rankRelatedVideos,
+} from '../src/lib/recommendationEngine.js';
+import {
+  mapSearchSuggestionVideo,
+  resolveSearchItemThumbnail,
+  RESTRICTED_POSTER,
+} from '../src/lib/videoUtils.js';
 
 test('validateAdultBirthDate enforces exact 18+ birthday and real calendar dates', () => {
   const today = new Date(2026, 11, 4); // 2026-12-04
@@ -179,4 +189,106 @@ test('rankHomeFeedVideos and rankRelatedVideos respect includeMature / allowMatu
 
   const onlyMatureRelated = rankRelatedVideos(candidates[0], candidates, { allowMature: true, onlyMature: true });
   assert.deepEqual(onlyMatureRelated.map((v) => v.id), [2]);
+});
+
+test('filterFeedPlaylistsByMaturePreference and interleaveFeedPlaylists handle public playlists and 18+ gates', () => {
+  const playlists = [
+    { id: 101, title: 'OST Mix', visibility: 'public', kind: 'normal', item_count: 4, has_mature: false },
+    { id: 102, title: 'myfans.jp', visibility: 'public', kind: 'normal', item_count: 2, has_mature: true },
+    { id: 103, title: 'Private Mix', visibility: 'private', kind: 'normal', item_count: 5, has_mature: false },
+    { id: 104, title: 'Empty Public', visibility: 'public', kind: 'normal', item_count: 0, has_mature: false },
+    { id: 105, title: 'Watch Later', visibility: 'public', kind: 'watch_later', item_count: 3, has_mature: false },
+  ];
+
+  assert.deepEqual(
+    filterFeedPlaylistsByMaturePreference(playlists, { includeMature: false, onlyMature: false }).map((p) => p.id),
+    [101]
+  );
+  assert.deepEqual(
+    filterFeedPlaylistsByMaturePreference(playlists, { includeMature: true, onlyMature: false }).map((p) => p.id),
+    [101, 102]
+  );
+  assert.deepEqual(
+    filterFeedPlaylistsByMaturePreference(playlists, { includeMature: true, onlyMature: true }).map((p) => p.id),
+    [102]
+  );
+
+  const videos = Array.from({ length: 12 }, (_, idx) => ({ id: idx + 1, title: `Video ${idx + 1}` }));
+  const mixedA = interleaveFeedPlaylists(videos, [playlists[0], playlists[1]], 12345);
+  const mixedASameSeed = interleaveFeedPlaylists(videos, [playlists[0], playlists[1]], 12345);
+  assert.deepEqual(mixedA, mixedASameSeed);
+  assert.equal(mixedA.filter((item) => item.type === 'video').length, 12);
+  assert.equal(mixedA.filter((item) => item.type === 'playlist').length, 2);
+  assert.equal(mixedA[0].type, 'video');
+});
+
+test('search thumbnails update dynamically when 18+ poster visibility changes', () => {
+  const rawApiVideos = [
+    {
+      id: 940,
+      title: 'FC2-PPV-4516028',
+      content_rating: 'mature',
+      category: 'general',
+      thumbnail_url: RESTRICTED_POSTER,
+    },
+    {
+      id: 12,
+      title: 'Chill Lofi',
+      content_rating: 'all',
+      category: 'music',
+      thumbnail_url: '/streams/stream_vid_12/poster.jpg',
+    },
+  ];
+  const mappedVideos = rawApiVideos.map(mapSearchSuggestionVideo);
+
+  const matureSuggestion = {
+    id: 'vid_940',
+    videoId: 940,
+    query: 'FC2-PPV-4516028',
+    thumbnail: mappedVideos[0].thumbnail,
+    isMature: true,
+    isSuggestion: true,
+  };
+
+  // Masked mode: display restricted poster, but persist /api/videos/940/poster
+  assert.deepEqual(resolveSearchItemThumbnail(matureSuggestion, mappedVideos, false), {
+    displayThumbnail: RESTRICTED_POSTER,
+    persistedThumbnail: '/api/videos/940/poster',
+  });
+
+  // Full 18+ mode (visible / only): display real unblurred poster endpoint
+  assert.deepEqual(resolveSearchItemThumbnail(matureSuggestion, mappedVideos, true), {
+    displayThumbnail: '/api/videos/940/poster',
+    persistedThumbnail: '/api/videos/940/poster',
+  });
+
+  // Legacy history item previously polluted with RESTRICTED_POSTER upgrades automatically when 18+ posters are enabled
+  const legacyHistoryItem = {
+    id: 'db_7',
+    query: 'FC2-PPV-4516028',
+    thumbnail: RESTRICTED_POSTER,
+  };
+  assert.deepEqual(resolveSearchItemThumbnail(legacyHistoryItem, mappedVideos, true), {
+    displayThumbnail: '/api/videos/940/poster',
+    persistedThumbnail: '/api/videos/940/poster',
+  });
+  assert.deepEqual(resolveSearchItemThumbnail(legacyHistoryItem, mappedVideos, false), {
+    displayThumbnail: RESTRICTED_POSTER,
+    persistedThumbnail: '/api/videos/940/poster',
+  });
+
+  // History item storing /api/videos/940/poster re-masks immediately when 18+ posters are turned off
+  const savedMatureHistory = {
+    id: 'db_8',
+    query: 'FC2-PPV-4516028',
+    thumbnail: '/api/videos/940/poster',
+  };
+  assert.deepEqual(resolveSearchItemThumbnail(savedMatureHistory, [], false), {
+    displayThumbnail: RESTRICTED_POSTER,
+    persistedThumbnail: '/api/videos/940/poster',
+  });
+  assert.deepEqual(resolveSearchItemThumbnail(savedMatureHistory, [], true), {
+    displayThumbnail: '/api/videos/940/poster',
+    persistedThumbnail: '/api/videos/940/poster',
+  });
 });

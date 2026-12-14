@@ -261,7 +261,7 @@ export default function StepDetails({
                   type="button"
                   disabled={isSavingThumbnail}
                   onClick={() => onSelectThumbnail && onSelectThumbnail(opt.dataUrl, opt.label || `เฟรมที่ ${idx + 1}`)}
-                  className={`group relative aspect-video rounded-xl overflow-hidden border transition cursor-pointer bg-[#141414] ${
+                  className={`group relative isolate aspect-video rounded-xl overflow-hidden border transition cursor-pointer bg-[#141414] ${
                     isSelected
                       ? 'border-[#FF7A00] ring-2 ring-[#FF7A00]/40'
                       : 'border-[#EFECE6] dark:border-white/10 hover:border-[#FF7A00]/60'

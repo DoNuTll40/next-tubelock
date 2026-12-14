@@ -13,6 +13,7 @@ function loadHandler({
   userId = null,
   queryError = null,
   rows = [],
+  playlists = [],
   maturePref = { mode: 'hidden', showInFeed: false, onlyMature: false, showPosters: false, duration: null, expiresAt: null, ageVerified: false },
 } = {}) {
   const queries = [];
@@ -39,6 +40,10 @@ function loadHandler({
     buildUserTasteProfile: () => ({}),
     rankHomeFeedVideos: rows => rows,
     resolveServerMaturePreference: async () => maturePref,
+    listPublicFeedPlaylists: async (_sql, pref) =>
+      playlists.filter((pl) =>
+        pref?.onlyMature ? pl.has_mature : pref?.showInFeed ? true : !pl.has_mature
+      ),
   };
   const body = `${feedSource}\n${routeSource}`.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const GET = compileFunction(`${body}\nreturn GET;`, Object.keys(dependencies))(...Object.values(dependencies));
@@ -121,4 +126,44 @@ test('public feed hides mature videos by default while Studio (?mine=1) and unlo
   assert.equal(studioRes.status, 200);
   const studioJson = await studioRes.json();
   assert.deepEqual(studioJson.data.map((v) => v.id), [1, 2]);
+});
+
+test('home feed ?includePlaylists=1 includes public playlists filtered by mature preference', async () => {
+  const sampleRows = [
+    { id: 1, title: 'Normal Clip', content_rating: 'all', status: 'READY', visibility: 'public' },
+  ];
+  const samplePlaylists = [
+    { id: 10, title: 'Chill Music', visibility: 'public', kind: 'normal', item_count: 3, has_mature: false },
+    { id: 11, title: 'myfans.jp', visibility: 'public', kind: 'normal', item_count: 2, has_mature: true },
+  ];
+
+  // Hidden mode excludes playlists containing 18+ videos
+  const hiddenFeed = loadHandler({ userId: 2, rows: sampleRows, playlists: samplePlaylists });
+  const hiddenRes = await hiddenFeed.GET(new Request('https://fixture.invalid/api/videos?includePlaylists=1'));
+  assert.equal(hiddenRes.status, 200);
+  const hiddenJson = await hiddenRes.json();
+  assert.deepEqual(hiddenJson.playlists.map((p) => p.id), [10]);
+  assert.equal(typeof hiddenJson.playlistSeed, 'number');
+
+  // Unlocked mixed mode includes both safe and 18+ public playlists
+  const mixedFeed = loadHandler({
+    userId: 2,
+    rows: sampleRows,
+    playlists: samplePlaylists,
+    maturePref: { mode: 'visible', showInFeed: true, onlyMature: false, showPosters: true, duration: 'session', expiresAt: null, ageVerified: true },
+  });
+  const mixedRes = await mixedFeed.GET(new Request('https://fixture.invalid/api/videos?includePlaylists=1'));
+  const mixedJson = await mixedRes.json();
+  assert.deepEqual(mixedJson.playlists.map((p) => p.id), [10, 11]);
+
+  // Mature-only mode includes ONLY playlists containing 18+ videos
+  const onlyFeed = loadHandler({
+    userId: 2,
+    rows: sampleRows,
+    playlists: samplePlaylists,
+    maturePref: { mode: 'only', showInFeed: true, onlyMature: true, showPosters: true, duration: 'session', expiresAt: null, ageVerified: true },
+  });
+  const onlyRes = await onlyFeed.GET(new Request('https://fixture.invalid/api/videos?includePlaylists=1'));
+  const onlyJson = await onlyRes.json();
+  assert.deepEqual(onlyJson.playlists.map((p) => p.id), [11]);
 });

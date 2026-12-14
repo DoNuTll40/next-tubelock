@@ -90,7 +90,7 @@ export function PlaylistCover({ playlist, className = '', onLoad, children }) {
   );
 }
 
-export default function PlaylistCard({ playlist, onCopyLink, onEdit, onDelete }) {
+export default function PlaylistCard({ playlist, onCopyLink, onEdit, onDelete, inFeed = false }) {
   const menuId = useId();
   const menuRef = useRef(null);
   const triggerRef = useRef(null);
@@ -147,7 +147,7 @@ export default function PlaylistCard({ playlist, onCopyLink, onEdit, onDelete })
 
   return (
     <article
-      className={`min-w-0 rounded-2xl p-2 -m-2 yt-card-hover ${isMenuOpen ? 'relative z-30' : ''}`}
+      className={`min-w-0 rounded-2xl p-2 ${inFeed ? 'self-start' : '-m-2'} yt-card-hover ${isMenuOpen ? 'relative z-30' : ''}`}
       style={cardThemeStyle}
     >
       <Link
@@ -201,9 +201,30 @@ export default function PlaylistCard({ playlist, onCopyLink, onEdit, onDelete })
             {playlist.title}
           </Link>
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#6C655D] dark:text-[#AAAAAA]">
+            {inFeed && playlist.owner_name && (
+              <>
+                {playlist.owner_handle ? (
+                  <Link
+                    href={`/@${encodeURIComponent(playlist.owner_handle)}`}
+                    prefetch={false}
+                    className="max-w-[140px] truncate font-medium hover:text-[#212529] dark:hover:text-[#F1F1F1] transition-colors"
+                  >
+                    {playlist.owner_name}
+                  </Link>
+                ) : (
+                  <span className="max-w-[140px] truncate font-medium">{playlist.owner_name}</span>
+                )}
+                <span aria-hidden="true">•</span>
+              </>
+            )}
             <PlaylistVisibility visibility={playlist.visibility} />
             <span aria-hidden="true">•</span>
             <span>เพลย์ลิสต์</span>
+            {inFeed && (playlist.has_mature || playlist.preview_is_mature) && (
+              <span className="font-semibold text-rose-500 bg-rose-500/10 dark:bg-rose-500/20 px-1.5 py-0.2 rounded text-[10px] border border-rose-500/30 shrink-0">
+                18+
+              </span>
+            )}
           </div>
           {Number.isFinite(updatedAt) && (
             <p className="text-xs text-[#6C655D] dark:text-[#AAAAAA]">
@@ -261,21 +282,31 @@ export default function PlaylistCard({ playlist, onCopyLink, onEdit, onDelete })
                 <ListVideo className="size-4 shrink-0" aria-hidden="true" />
                 ดูทั้งเพลย์ลิสต์
               </Link>
-              <button type="button" onClick={() => runMenuAction(() => onCopyLink(detailHref))} className={menuItem}>
+              <button
+                type="button"
+                onClick={() => runMenuAction(() => {
+                  if (typeof onCopyLink === 'function') {
+                    onCopyLink(detailHref, playlist);
+                  } else if (typeof window !== 'undefined') {
+                    navigator.clipboard?.writeText(new URL(detailHref, window.location.origin).href);
+                  }
+                })}
+                className={menuItem}
+              >
                 <Link2 className="size-4 shrink-0" aria-hidden="true" />
                 คัดลอกลิงก์
               </button>
-              {playlist.kind === 'normal' && (
-                <>
-                  <button type="button" onClick={() => runMenuAction(onEdit)} className={menuItem}>
-                    <Pencil className="size-4 shrink-0" aria-hidden="true" />
-                    แก้ไขรายละเอียด
-                  </button>
-                  <button type="button" onClick={() => runMenuAction(onDelete)} className={`${menuItem} text-rose-600 dark:text-rose-400`}>
-                    <Trash2 className="size-4 shrink-0" aria-hidden="true" />
-                    ลบเพลย์ลิสต์
-                  </button>
-                </>
+              {playlist.kind === 'normal' && typeof onEdit === 'function' && (
+                <button type="button" onClick={() => runMenuAction(onEdit)} className={menuItem}>
+                  <Pencil className="size-4 shrink-0" aria-hidden="true" />
+                  แก้ไขรายละเอียด
+                </button>
+              )}
+              {playlist.kind === 'normal' && typeof onDelete === 'function' && (
+                <button type="button" onClick={() => runMenuAction(onDelete)} className={`${menuItem} text-rose-600 dark:text-rose-400`}>
+                  <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+                  ลบเพลย์ลิสต์
+                </button>
               )}
             </div>
           )}

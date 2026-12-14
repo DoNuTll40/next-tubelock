@@ -4,6 +4,12 @@ import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import React, { useState, useEffect, useRef } from 'react';
 import { History, Search, X } from 'lucide-react';
 import { MATURE_CHANGE_EVENT, MATURE_SYNC_STORAGE_KEY } from '@/lib/posterPreference';
+import { useMaturePreference } from '@/lib/usePosterPreference';
+import {
+  mapSearchSuggestionVideo,
+  resolveSearchItemThumbnail,
+  RESTRICTED_POSTER,
+} from '@/lib/videoUtils';
 
 // Default initial search history matching YouTube style & local database videos
 const DEFAULT_HISTORY = [];
@@ -13,6 +19,7 @@ const searchCache = {
   historyAt: 0,
   videos: null,
   videosAt: 0,
+  videosMode: null,
 };
 
 function updateSearchHistoryCache(items) {
@@ -20,9 +27,10 @@ function updateSearchHistoryCache(items) {
   searchCache.historyAt = Date.now();
 }
 
-function updateSearchVideosCache(items) {
+function updateSearchVideosCache(items, mode) {
   searchCache.videos = items;
   searchCache.videosAt = Date.now();
+  searchCache.videosMode = mode;
 }
 
 export default function SearchDropdown({
@@ -33,6 +41,7 @@ export default function SearchDropdown({
   onClose,
   searchContainerRef,
 }) {
+  const maturePref = useMaturePreference();
   const [history, setHistory] = useState([]);
   const [videos, setVideos] = useState([]);
   const [canScrollMore, setCanScrollMore] = useState(true);
@@ -74,6 +83,7 @@ export default function SearchDropdown({
       }
       searchCache.videos = null;
       searchCache.videosAt = 0;
+      searchCache.videosMode = null;
       setVideos([]);
     };
     window.addEventListener(MATURE_CHANGE_EVENT, invalidate);
@@ -138,19 +148,43 @@ export default function SearchDropdown({
         .catch(() => { });
     }
 
-    // 3. Fetch video suggestions at most once every 2 minutes
-    if (!searchCache.videos || now - searchCache.videosAt >= SEARCH_CACHE_TTL_MS) {
-      fetch('/api/videos')
+    // 3. Fetch video suggestions at most once every 2 minutes (or immediately when mature mode changes)
+    const modeAtFetch = maturePref.mode;
+    if (
+      !searchCache.videos ||
+      searchCache.videosMode !== modeAtFetch ||
+      now - searchCache.videosAt >= SEARCH_CACHE_TTL_MS
+    ) {
+      fetch('/api/videos', { cache: 'no-store' })
         .then((res) => res.json())
         .then((data) => {
           if (!cancelled && data?.data && Array.isArray(data.data)) {
-            const mapped = data.data.map((v) => ({
-              id: v.id,
-              title: v.title || '',
-              thumbnail: v.thumbnail_url || (v.id ? `/streams/stream_vid_${v.id}/poster.jpg` : null),
-            }));
-            updateSearchVideosCache(mapped);
+            const mapped = data.data.map(mapSearchSuggestionVideo).filter(Boolean);
+            updateSearchVideosCache(mapped, modeAtFetch);
             setVideos(mapped);
+
+            // Heal any legacy localStorage history entries that previously stored RESTRICTED_POSTER
+            try {
+              const saved = localStorage.getItem('tubelock_search_history');
+              const parsed = saved ? JSON.parse(saved) : null;
+              if (Array.isArray(parsed) && parsed.some((h) => h?.thumbnail === RESTRICTED_POSTER)) {
+                let changed = false;
+                const healed = parsed.map((h) => {
+                  if (h?.thumbnail !== RESTRICTED_POSTER) return h;
+                  const { persistedThumbnail } = resolveSearchItemThumbnail(h, mapped, true);
+                  if (persistedThumbnail && persistedThumbnail !== h.thumbnail) {
+                    changed = true;
+                    return { ...h, thumbnail: persistedThumbnail };
+                  }
+                  return h;
+                });
+                if (changed) {
+                  updateSearchHistoryCache(healed);
+                  setHistory(healed);
+                  localStorage.setItem('tubelock_search_history', JSON.stringify(healed));
+                }
+              }
+            } catch (_) {}
           }
         })
         .catch(() => { });
@@ -163,7 +197,7 @@ export default function SearchDropdown({
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, [isOpen, maturePref.mode]);
 
   // Save history to localStorage & module cache
   const saveHistory = (newHistory) => {
@@ -237,8 +271,10 @@ export default function SearchDropdown({
       .filter((v) => !matchingHistory.some((h) => h.query.toLowerCase() === v.title.toLowerCase()))
       .map((v) => ({
         id: `vid_${v.id}`,
+        videoId: v.id,
         query: v.title,
         thumbnail: v.thumbnail,
+        isMature: Boolean(v.isMature),
         isSuggestion: true,
       }));
 
@@ -256,21 +292,6 @@ export default function SearchDropdown({
       ];
     }
   }
-
-  const resolveThumbnail = (item) => {
-    if (item.thumbnail) return item.thumbnail;
-    const def = DEFAULT_HISTORY.find(
-      (d) => d.query.toLowerCase() === item.query.toLowerCase()
-    );
-    if (def?.thumbnail) return def.thumbnail;
-
-    const vMatch = videos.find(
-      (v) =>
-        v.title.toLowerCase().includes(item.query.toLowerCase()) ||
-        item.query.toLowerCase().includes(v.title.toLowerCase())
-    );
-    return vMatch?.thumbnail || null;
-  };
 
   if (displayedItems.length === 0) {
     return mobile ? (
@@ -299,12 +320,16 @@ export default function SearchDropdown({
         <div className="flex flex-col">
           {displayedItems.map((item) => {
             const isHistoryItem = !item.isSuggestion;
-            const thumbnail = resolveThumbnail(item);
+            const { displayThumbnail, persistedThumbnail } = resolveSearchItemThumbnail(
+              item,
+              videos,
+              maturePref.showPosters
+            );
 
             return (
               <div
                 key={item.id}
-                onClick={() => onSelectQuery(item.query, thumbnail)}
+                onClick={() => onSelectQuery(item.query, persistedThumbnail)}
                 className="group flex items-center justify-between pl-4 pr-2 min-h-[46px] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer rounded-lg"
               >
                 {/* Left: Icon + Query Text */}
@@ -325,10 +350,10 @@ export default function SearchDropdown({
 
                 {/* Right: Video Thumbnail Preview + Remove Button */}
                 <div className="flex items-center gap-1 shrink-0">
-                  {thumbnail && (
+                  {displayThumbnail && (
                     <div className="relative w-14 h-8 sm:w-16 sm:h-9 rounded-md overflow-hidden bg-black/20 shrink-0 border border-black/10 dark:border-white/10 shadow-xs">
                       <VideoThumbnailImage
-                        src={thumbnail}
+                        src={displayThumbnail}
                         alt=""
                         loading="lazy"
                       />

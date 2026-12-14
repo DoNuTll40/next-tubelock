@@ -105,7 +105,7 @@ export default function StudioMiniPlayer({
   const canPlay = status === 'READY';
 
   return (
-    <div className="group/miniwrap relative aspect-video w-full bg-[#121212] rounded-t-2xl overflow-hidden border-b border-[#EFECE6] dark:border-white/10">
+    <div className="group/miniwrap relative isolate aspect-video w-full bg-[#121212] rounded-t-2xl overflow-hidden border-b border-[#EFECE6] dark:border-white/10">
       {isPreviewing ? (
         <>
           {streamUrl ? (

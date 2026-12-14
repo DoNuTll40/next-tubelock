@@ -207,6 +207,7 @@ export function clearFeedClientCache() {
       window[FEED_CACHE_KEY] = {
         ...window[FEED_CACHE_KEY],
         videos: null,
+        playlists: null,
         fetchedAt: 0,
       };
     }

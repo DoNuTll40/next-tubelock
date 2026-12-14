@@ -7,6 +7,7 @@ import { Menu, Search, Mic, Plus, Bell, X } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useSidebar } from '@/context/SidebarContext';
 import { useViewMode } from '@/context/ViewModeContext';
+import { RESTRICTED_POSTER } from '@/lib/videoUtils';
 import MobileSearch from './navbar/MobileSearch';
 import ProfileDropdown from './navbar/ProfileDropdown';
 import SearchDropdown from './navbar/SearchDropdown';
@@ -30,16 +31,21 @@ export default function Navbar({ session }) {
     if (urlQuery) setSearchQuery(urlQuery);
   }
 
+  const sanitizeHistoryThumb = (thumb) =>
+    typeof thumb === 'string' && thumb.trim() && thumb.trim() !== RESTRICTED_POSTER
+      ? thumb.trim()
+      : null;
+
   const handleSelectQuery = (query, thumbnail) => {
     setSearchQuery(query);
     setIsSearchFocused(false);
     if (query.trim()) {
-      let effectiveThumb = thumbnail || null;
+      let effectiveThumb = sanitizeHistoryThumb(thumbnail);
       try {
         const saved = localStorage.getItem('tubelock_search_history');
         const parsed = saved ? JSON.parse(saved) : [];
         const existing = parsed.find((item) => item.query.toLowerCase() === query.trim().toLowerCase());
-        effectiveThumb ||= existing?.thumbnail || null;
+        effectiveThumb ||= sanitizeHistoryThumb(existing?.thumbnail);
         const filtered = parsed.filter((item) => item.query.toLowerCase() !== query.trim().toLowerCase());
         const updated = [{ id: 'h_' + Date.now(), query: query.trim(), thumbnail: effectiveThumb }, ...filtered].slice(0, 25);
         localStorage.setItem('tubelock_search_history', JSON.stringify(updated));
@@ -69,7 +75,7 @@ export default function Navbar({ session }) {
         const saved = localStorage.getItem('tubelock_search_history');
         const parsed = saved ? JSON.parse(saved) : [];
         const existing = parsed.find((item) => item.query.toLowerCase() === searchQuery.trim().toLowerCase());
-        foundThumb = existing?.thumbnail || null;
+        foundThumb = sanitizeHistoryThumb(existing?.thumbnail);
         const filtered = parsed.filter((item) => item.query.toLowerCase() !== searchQuery.trim().toLowerCase());
         const updated = [{ id: 'h_' + Date.now(), query: searchQuery.trim(), thumbnail: foundThumb }, ...filtered].slice(0, 25);
         localStorage.setItem('tubelock_search_history', JSON.stringify(updated));

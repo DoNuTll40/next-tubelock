@@ -873,7 +873,7 @@ function StudioEditorInner() {
         {/* Main Studio Workspace */}
         <main className="flex-1 min-w-0 w-full space-y-5">
           {/* Sticky Studio Top Bar (YouTube Studio Screenshot 2 style) */}
-          <header className="sticky top-14 z-20 bg-[#FBF9F5]/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md py-3 border-b border-[#EFECE6] dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
+          <header className="sticky top-14 z-30 bg-[#FBF9F5]/98 dark:bg-[#0F0F0F]/98 backdrop-blur-md py-3 border-b border-[#EFECE6] dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight truncate">
                 {tabHeading}

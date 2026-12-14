@@ -97,8 +97,19 @@ export async function GET(request) {
       return NextResponse.json({ success: true, data: studioData }, { headers: noCacheHeaders });
     }
 
-    const { videos } = await loadHomeFeed(sql, cookieStore, userId);
-    return NextResponse.json({ success: true, data: videos }, { headers: noCacheHeaders });
+    const includePlaylists = searchParams.get('includePlaylists') === '1';
+    const feed = await loadHomeFeed(sql, cookieStore, userId, { includePlaylists });
+    return NextResponse.json(
+      includePlaylists
+        ? {
+            success: true,
+            data: feed.videos,
+            playlists: feed.playlists || [],
+            playlistSeed: feed.playlistSeed || 1,
+          }
+        : { success: true, data: feed.videos },
+      { headers: noCacheHeaders }
+    );
   } catch (err) {
     return apiError(err, { context: 'GET /api/videos', body: { data: [] } });
   }

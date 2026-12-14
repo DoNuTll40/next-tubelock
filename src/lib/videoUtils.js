@@ -521,6 +521,102 @@ export function protectVideoPoster(video) {
   return { ...safeVideo, thumbnail_url: RESTRICTED_POSTER };
 }
 
+const MATURE_POSTER_ROUTE_REGEX = /^\/api\/videos\/(\d+)\/poster(?:\?.*)?$/i;
+
+export function mapSearchSuggestionVideo(v) {
+  if (!v) return null;
+  const mature = isMatureVideo(v);
+  const id = v.id;
+  return {
+    id,
+    title: v.title || '',
+    isMature: mature,
+    thumbnail: mature
+      ? (id ? `/api/videos/${id}/poster` : RESTRICTED_POSTER)
+      : (v.thumbnail_url || (id ? `/streams/stream_vid_${id}/poster.jpg` : null)),
+  };
+}
+
+/**
+ * Resolves both the live display thumbnail (respecting current 18+ poster visibility)
+ * and the persisted history thumbnail (preserving `/api/videos/:id/poster` instead of
+ * baking in `/images/restricted-poster.svg`) for SearchDropdown items.
+ */
+export function resolveSearchItemThumbnail(item, videos = [], showMaturePosters = false) {
+  if (!item) return { displayThumbnail: null, persistedThumbnail: null };
+
+  const allowPosters = Boolean(showMaturePosters);
+  const rawThumb =
+    typeof item.thumbnail === 'string' && item.thumbnail.trim() ? item.thumbnail.trim() : null;
+  const queryLower = String(item.query || '').trim().toLowerCase();
+
+  const safeVideos = Array.isArray(videos) ? videos : [];
+  const exactMatch = queryLower
+    ? safeVideos.find((v) => v?.title && v.title.trim().toLowerCase() === queryLower)
+    : null;
+  const partialMatch =
+    !exactMatch && queryLower
+      ? safeVideos.find(
+          (v) =>
+            v?.title &&
+            (v.title.toLowerCase().includes(queryLower) ||
+              queryLower.includes(v.title.toLowerCase()))
+        )
+      : null;
+  const vMatch = exactMatch || partialMatch || null;
+
+  if (item.isMature) {
+    const posterRoute =
+      (rawThumb && MATURE_POSTER_ROUTE_REGEX.test(rawThumb) && rawThumb) ||
+      (item.videoId ? `/api/videos/${item.videoId}/poster` : null) ||
+      (vMatch?.id ? `/api/videos/${vMatch.id}/poster` : null);
+    return {
+      displayThumbnail: allowPosters && posterRoute ? posterRoute : RESTRICTED_POSTER,
+      persistedThumbnail: posterRoute || null,
+    };
+  }
+
+  if (rawThumb && MATURE_POSTER_ROUTE_REGEX.test(rawThumb)) {
+    return {
+      displayThumbnail: allowPosters ? rawThumb : RESTRICTED_POSTER,
+      persistedThumbnail: rawThumb,
+    };
+  }
+
+  if (!rawThumb || rawThumb === RESTRICTED_POSTER) {
+    if (vMatch) {
+      if (vMatch.isMature) {
+        const posterRoute = vMatch.id ? `/api/videos/${vMatch.id}/poster` : null;
+        return {
+          displayThumbnail: allowPosters && posterRoute ? posterRoute : RESTRICTED_POSTER,
+          persistedThumbnail: posterRoute || null,
+        };
+      }
+      return {
+        displayThumbnail: vMatch.thumbnail || rawThumb,
+        persistedThumbnail: vMatch.thumbnail || null,
+      };
+    }
+    return {
+      displayThumbnail: rawThumb,
+      persistedThumbnail: rawThumb === RESTRICTED_POSTER ? null : rawThumb,
+    };
+  }
+
+  if (exactMatch?.isMature) {
+    const posterRoute = exactMatch.id ? `/api/videos/${exactMatch.id}/poster` : null;
+    return {
+      displayThumbnail: allowPosters && posterRoute ? posterRoute : RESTRICTED_POSTER,
+      persistedThumbnail: posterRoute || null,
+    };
+  }
+
+  return {
+    displayThumbnail: rawThumb,
+    persistedThumbnail: rawThumb,
+  };
+}
+
 export function isPreviewImage(name) {
   return /\.(?:jpe?g|png|webp|gif|avif|svg|bmp|ico|heic|heif)$/i.test(name || '');
 }
