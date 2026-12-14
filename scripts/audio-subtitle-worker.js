@@ -444,8 +444,8 @@ function parseJsonResponseSafe(rawText) {
 }
 
 const GEMINI_REQUEST_TIMEOUT_MS = 120000;
-const ASR_CHUNK_SECONDS = 300; // 5-minute chunks (~9,600 audio tokens @ 32 tok/s, safely within 10K TPM for gemini-3.5-transcribe)
-const TRANSCRIBE_INTERVAL_MS = 60500; // Pace 1 chunk/minute for Tier 1 10K TPM
+const ASR_CHUNK_SECONDS = 300; // 5-minute chunks for resilient checkpointing with gemini-transcribe-1 (1M TPM / 150 RPM)
+const TRANSCRIBE_INTERVAL_MS = 1000; // Gentle 1s pacing (well within 150 RPM / 1M TPM on gemini-transcribe-1)
 const TRANSLATE_CONCURRENCY = 3;
 
 function buildRequestBodyForModel(rawBodyStr, modelName, allowThinkingTune = true) {
@@ -1196,7 +1196,7 @@ async function generateSubtitlesWithGemini(
     if (!url.endsWith('/v1beta/interactions')) return fetchWithRetry(url, ...args);
     const waitMs = TRANSCRIBE_INTERVAL_MS - (performance.now() - lastTranscribeStartedAt);
     if (waitMs > 0) {
-      await logger.log(`⏳ เว้น ${Math.ceil(waitMs / 1000)} วินาทีตามโควตา ${TRANSCRIBE_MODEL} (10K TPM)...`, { toDb: true });
+      await logger.log(`⏳ เว้น ${Math.ceil(waitMs / 1000)} วินาทีตามโควตา ${TRANSCRIBE_MODEL} (150 RPM / 1M TPM)...`, { toDb: true });
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     lastTranscribeStartedAt = performance.now();

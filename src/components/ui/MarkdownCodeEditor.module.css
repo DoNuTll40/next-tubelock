@@ -1,0 +1,286 @@
+.scroller {
+  --md-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --md-font-size: 0.8125rem;
+  --md-line-height: 1.625rem;
+  --md-pad-y: 0.875rem;
+  --md-pad-x: 1rem;
+  --md-bg: transparent;
+  --md-gutter-bg: color-mix(in srgb, var(--upload-input, #f4f0e8) 65%, var(--upload-surface, #fff));
+  --md-line: var(--upload-line, #efece6);
+  --md-text: var(--upload-text, #212529);
+  --md-muted: var(--upload-muted, #6c655d);
+  --md-ln: color-mix(in srgb, var(--upload-muted, #6c655d) 72%, transparent);
+  --md-accent: var(--upload-accent, #ad4d00);
+  --md-caret: var(--upload-accent, #ad4d00);
+  --md-active-line: color-mix(in srgb, var(--upload-brand, #ff963d) 7%, transparent);
+  --md-selection: color-mix(in srgb, var(--upload-brand, #ff963d) 28%, transparent);
+
+  /* Light mode Prism Markdown tokens */
+  --tok-title: #c55700;
+  --tok-punct: #8a8178;
+  --tok-bold: #111827;
+  --tok-italic: #7c4a1d;
+  --tok-strike: #8a8178;
+  --tok-code: #0369a1;
+  --tok-code-bg: rgb(3 105 161 / 0.08);
+  --tok-quote: #047857;
+  --tok-list: #c55700;
+  --tok-url-label: #b45309;
+  --tok-url-href: #2563eb;
+  --tok-embed-bg: rgb(197 87 0 / 0.1);
+  --tok-embed-kw: #c55700;
+  --tok-embed-val: #0369a1;
+  --tok-tag: #be123c;
+  --tok-attr: #7c3aed;
+
+  position: relative;
+  min-height: 15rem;
+  max-height: 32rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--md-bg);
+}
+
+:global(.dark) .scroller {
+  --md-gutter-bg: color-mix(in srgb, var(--upload-input, #222) 72%, var(--upload-surface, #181818));
+  --md-ln: #6f6f6f;
+  --md-active-line: rgb(255 150 61 / 0.07);
+  --md-selection: rgb(255 150 61 / 0.28);
+
+  /* Dark mode Prism Markdown tokens */
+  --tok-title: #ff963d;
+  --tok-punct: #767676;
+  --tok-bold: #ffffff;
+  --tok-italic: #f3cfa4;
+  --tok-strike: #888888;
+  --tok-code: #7dd3fc;
+  --tok-code-bg: rgb(125 211 252 / 0.1);
+  --tok-quote: #6ee7b7;
+  --tok-list: #fb923c;
+  --tok-url-label: #fcd34d;
+  --tok-url-href: #60a5fa;
+  --tok-embed-bg: rgb(255 150 61 / 0.14);
+  --tok-embed-kw: #ff963d;
+  --tok-embed-val: #93c5fd;
+  --tok-tag: #fda4af;
+  --tok-attr: #c4b5fd;
+}
+
+.scroller:focus-within {
+  box-shadow: inset 0 0 0 1px var(--upload-brand, #ff963d);
+}
+
+.surface {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--md-gutter, 3.25rem) minmax(0, 1fr);
+  align-content: start;
+  min-height: 100%;
+  padding-block: var(--md-pad-y);
+}
+
+.surface::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--md-gutter, 3.25rem);
+  background: var(--md-gutter-bg);
+  border-right: 1px solid var(--md-line);
+  pointer-events: none;
+}
+
+.lineNumber {
+  position: relative;
+  z-index: 1;
+  grid-column: 1;
+  padding: 0 0.75rem 0 0.5rem;
+  text-align: right;
+  font-family: var(--md-font);
+  font-size: 0.75rem;
+  line-height: var(--md-line-height);
+  font-variant-numeric: tabular-nums;
+  color: var(--md-ln);
+  user-select: none;
+}
+
+.lineNumber[data-active] {
+  color: var(--md-accent);
+  font-weight: 600;
+}
+
+.codeLine {
+  position: relative;
+  z-index: 1;
+  grid-column: 2;
+  min-width: 0;
+  padding-inline: var(--md-pad-x);
+  color: var(--md-text);
+  font-family: var(--md-font);
+  font-size: var(--md-font-size);
+  line-height: var(--md-line-height);
+  letter-spacing: 0;
+  tab-size: 2;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  pointer-events: none;
+}
+
+.codeLine[data-active] {
+  background: var(--md-active-line);
+}
+
+.scroller .textarea {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--md-gutter, 3.25rem);
+  z-index: 2;
+  display: block;
+  width: calc(100% - var(--md-gutter, 3.25rem));
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+  border: 0;
+  padding: var(--md-pad-y) var(--md-pad-x);
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--md-caret);
+  font-family: var(--md-font);
+  font-size: var(--md-font-size);
+  line-height: var(--md-line-height);
+  letter-spacing: 0;
+  tab-size: 2;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  outline: none;
+}
+
+.scroller .textarea:focus-visible {
+  outline: none;
+}
+
+.scroller .textarea::selection {
+  background: var(--md-selection);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.scroller .textarea::placeholder {
+  color: var(--md-muted);
+  -webkit-text-fill-color: var(--md-muted);
+}
+
+/* Prism token colors (color / background / decoration only to keep exact caret alignment) */
+.codeLine :global(.token.punctuation),
+.codeLine :global(.token.hr) {
+  color: var(--tok-punct);
+}
+
+.codeLine :global(.token.title) {
+  color: var(--tok-title);
+}
+
+.codeLine :global(.token.title.punctuation) {
+  color: var(--tok-punct);
+}
+
+.codeLine :global(.token.bold) {
+  color: var(--tok-bold);
+}
+
+.codeLine :global(.token.bold.punctuation) {
+  color: var(--tok-punct);
+}
+
+.codeLine :global(.token.italic) {
+  color: var(--tok-italic);
+}
+
+.codeLine :global(.token.italic.punctuation) {
+  color: var(--tok-punct);
+}
+
+.codeLine :global(.token.strike) {
+  color: var(--tok-strike);
+  text-decoration: line-through;
+}
+
+.codeLine :global(.token.strike.punctuation) {
+  color: var(--tok-punct);
+  text-decoration: none;
+}
+
+.codeLine :global(.token.blockquote) {
+  color: var(--tok-quote);
+}
+
+.codeLine :global(.token.list) {
+  color: var(--tok-list);
+}
+
+.codeLine :global(.token.code),
+.codeLine :global(.token.code-snippet),
+.codeLine :global(.token.code-block) {
+  color: var(--tok-code);
+}
+
+.codeLine :global(.token.code-snippet) {
+  background: var(--tok-code-bg);
+  border-radius: 0.25rem;
+}
+
+.codeLine :global(.token.code-language) {
+  color: var(--tok-title);
+}
+
+.codeLine :global(.token.url) {
+  color: var(--tok-punct);
+}
+
+.codeLine :global(.token.url.content) {
+  color: var(--tok-url-label);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.codeLine :global(.token.url.url-href),
+.codeLine :global(.token.url-reference) {
+  color: var(--tok-url-href);
+}
+
+.codeLine :global(.token.url.string) {
+  color: var(--tok-quote);
+}
+
+.codeLine :global(.token.tubelock-embed) {
+  background: var(--tok-embed-bg);
+  border-radius: 0.25rem;
+}
+
+.codeLine :global(.token.tubelock-embed.keyword) {
+  color: var(--tok-embed-kw);
+}
+
+.codeLine :global(.token.tubelock-embed.attr-value) {
+  color: var(--tok-embed-val);
+}
+
+.codeLine :global(.token.tag) {
+  color: var(--tok-tag);
+}
+
+.codeLine :global(.token.attr-name) {
+  color: var(--tok-attr);
+}
+
+.codeLine :global(.token.attr-value) {
+  color: var(--tok-url-href);
+}

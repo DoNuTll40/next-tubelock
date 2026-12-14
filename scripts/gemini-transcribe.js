@@ -1,7 +1,7 @@
 import { isDailyQuotaExceeded, parseRetryAfterSeconds } from '../src/lib/subtitleCheckpoint.mjs';
 
 const API = 'https://generativelanguage.googleapis.com';
-export const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+export const TRANSCRIBE_MODEL = 'gemini-transcribe-1';
 
 const NO_SPACE_SCRIPT_END = /[\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\u3400-\u4DBF]$/;
 const NO_SPACE_SCRIPT_START = /^[\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\u3400-\u4DBF]/;

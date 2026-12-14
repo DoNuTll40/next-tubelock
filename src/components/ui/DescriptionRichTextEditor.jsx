@@ -6,8 +6,10 @@ import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, useEd
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown } from '@tiptap/markdown';
-import { Bold, Code2, GripVertical, Heading2, Images, Italic, Link2, List, ListOrdered, Quote, Redo2, Strikethrough, Underline, Undo2, X } from 'lucide-react';
+import { Bold, Code2, Eye, GripVertical, Heading2, Images, Italic, Link2, List, ListOrdered, Pencil, Quote, Redo2, Strikethrough, Underline, Undo2, X } from 'lucide-react';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
+import MarkdownCodeEditor from '@/components/ui/MarkdownCodeEditor';
 import { descriptionImagePreviewSrc } from '@/lib/descriptionDocument.mjs';
 
 const AlbumContext = createContext(null);
@@ -54,7 +56,7 @@ export function safeDescriptionLink(value) {
   } catch { return null; }
 }
 
-export default function DescriptionRichTextEditor({ ref, id, initialDocument, albums, onChange, onFiles, onManageAlbum }) {
+export default function DescriptionRichTextEditor({ ref, id, initialDocument, albums, onChange, onFiles, onManageAlbum, preview = null, previewOpen = false, onPreviewOpenChange }) {
   const [mode, setMode] = useState('visual');
   const [markdown, setMarkdown] = useState('');
   const [linkOpen, setLinkOpen] = useState(false);
@@ -174,16 +176,50 @@ export default function DescriptionRichTextEditor({ ref, id, initialDocument, al
     else chain[commands[key]]().run();
   }
 
+  const isPreview = Boolean(preview) && previewOpen;
+  const activeTab = isPreview ? 'preview' : mode;
+  const modeTabs = [
+    { id: 'visual', label: 'แก้ไข', icon: <Pencil size={13} aria-hidden="true" /> },
+    ...(preview ? [{ id: 'preview', label: 'ตัวอย่างผู้ชม', icon: <Eye size={13} aria-hidden="true" /> }] : []),
+    { id: 'markdown', label: 'Markdown', icon: <Code2 size={13} aria-hidden="true" /> },
+  ];
+
+  function handleTabChange(nextTab) {
+    setLinkOpen(false);
+    if (nextTab === 'preview') {
+      onPreviewOpenChange?.(true);
+      return;
+    }
+    if (nextTab === 'markdown') {
+      if (mode === 'visual') setMarkdown(editor?.getMarkdown() || '');
+      setMode('markdown');
+      onPreviewOpenChange?.(false);
+      return;
+    }
+    setMode('visual');
+    onPreviewOpenChange?.(false);
+  }
+
   return <AlbumContext.Provider value={{ albums, onManageAlbum }}><div data-rich-editor="">
     <div data-rich-toolbar="" role="group" aria-label="จัดรูปแบบคำอธิบาย">
-      <div data-rich-tools="">{tools.map(([label, Icon, key]) => <button key={key} type="button" title={label} aria-label={label} aria-pressed={['undo', 'redo'].includes(key) ? undefined : Boolean(state?.[key])} disabled={!editor || mode === 'markdown' || (['undo', 'redo'].includes(key) && !state?.[key])} onMouseDown={event => event.preventDefault()} onClick={() => runTool(key)}><Icon size={16} aria-hidden="true" /></button>)}</div>
-      <button data-rich-mode="" type="button" aria-pressed={mode === 'markdown'} onClick={() => { if (mode === 'visual') { setMarkdown(editor?.getMarkdown() || ''); setMode('markdown'); } else setMode('visual'); setLinkOpen(false); }}><Code2 size={15} />{mode === 'markdown' ? 'แก้ไขแบบภาพ' : 'Markdown'}</button>
+      <div data-rich-tools="">{tools.map(([label, Icon, key]) => <button key={key} type="button" title={label} aria-label={label} aria-pressed={['undo', 'redo'].includes(key) ? undefined : Boolean(state?.[key])} disabled={!editor || isPreview || mode === 'markdown' || (['undo', 'redo'].includes(key) && !state?.[key])} onMouseDown={event => event.preventDefault()} onClick={() => runTool(key)}><Icon size={16} aria-hidden="true" /></button>)}</div>
+      <div data-rich-actions="">
+        <AnimatedTabs
+          label="โหมดการแก้ไขคำอธิบาย"
+          variant="pill"
+          behavior="filter"
+          tabs={modeTabs}
+          value={activeTab}
+          onChange={handleTabChange}
+        />
+      </div>
     </div>
-    {linkOpen && <form data-rich-link="" onSubmit={saveLink}>
+    {linkOpen && !isPreview && <form data-rich-link="" onSubmit={saveLink}>
       <label><span className="sr-only">ลิงก์ข้อความ</span><input ref={linkInput} value={link} onChange={event => setLink(event.target.value)} placeholder="https://…" aria-label="ลิงก์ข้อความ" aria-invalid={Boolean(linkError)} /></label><button type="submit">บันทึก</button><button type="button" onClick={() => { editor.chain().focus().unsetLink().run(); setLinkOpen(false); }}>เอาลิงก์ออก</button><button type="button" aria-label="ปิดการเพิ่มลิงก์" onClick={() => setLinkOpen(false)}><X size={16} /></button>{linkError && <p role="alert">{linkError}</p>}
     </form>}
-    <div hidden={mode !== 'visual'}><EditorContent editor={editor} /></div>
-    {mode === 'markdown' && <textarea ref={markdownInput} data-rich-markdown="" aria-label="คำอธิบาย Markdown" value={markdown} onChange={event => updateMarkdown(event.target.value)} spellCheck={false} />}
-    <p data-rich-help="">{mode === 'markdown' ? 'ตำแหน่งภาพใช้ :::image และอัลบั้มใช้ :::album สลับกลับเพื่อดูหน้าตาจริง' : 'วางข้อความจาก Word / เว็บ หรือวาง Markdown ได้ · ลากบล็อกภาพหรืออัลบั้มเพื่อเปลี่ยนตำแหน่ง'}</p>
+    <div data-rich-visual="" hidden={isPreview || mode !== 'visual'}><EditorContent editor={editor} /></div>
+    {!isPreview && mode === 'markdown' && <MarkdownCodeEditor ref={markdownInput} value={markdown} onChange={updateMarkdown} />}
+    {isPreview && <div data-rich-preview-pane="" aria-label="ตัวอย่างคำอธิบายสำหรับผู้ชม">{preview}</div>}
+    <p data-rich-help="">{isPreview ? 'ตัวอย่างการแสดงผลฝั่งผู้ชม · เลือกแท็บ แก้ไข หรือ Markdown เพื่อกลับไปแก้ไข' : mode === 'markdown' ? 'ตำแหน่งภาพใช้ :::image และอัลบั้มใช้ :::album สลับกลับเพื่อดูหน้าตาจริง' : 'วางข้อความจาก Word / เว็บ หรือวาง Markdown ได้ · ลากบล็อกภาพหรืออัลบั้มเพื่อเปลี่ยนตำแหน่ง'}</p>
   </div></AlbumContext.Provider>;
 }

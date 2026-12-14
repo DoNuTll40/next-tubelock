@@ -365,7 +365,7 @@ export async function POST(request) {
     } else if (shouldDispatchAudioSub) {
       const requestedAi = subtitleMode === 'requested-ai';
       const subtitleJobId = `${Date.now()}-${randomUUID()}-${requestedAi ? 'ai' : 'auto'}`;
-      const primarySubtitleModel = 'gemini-3.8-flash';
+      const primarySubtitleModel = 'gemini-transcribe-1';
       try {
         const claimed = await sql`
           UPDATE videos

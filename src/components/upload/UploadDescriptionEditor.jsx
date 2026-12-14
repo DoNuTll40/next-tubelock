@@ -2,10 +2,12 @@
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowLeft, ArrowRight, Check, CornerDownLeft, Eye, GripVertical, Image as ImageIcon, ImagePlus, Images, Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, CornerDownLeft, Eye, GripVertical, Image as ImageIcon, ImagePlus, Images, Link2, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Pencil, Plus, Trash2, X } from 'lucide-react';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
 import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import DescriptionRichTextEditor from '@/components/ui/DescriptionRichTextEditor';
+import HorizontalSplitter from '@/components/ui/HorizontalSplitter';
+import RichDescription from '@/components/watch/RichDescription';
 import { DESCRIPTION_ALBUM_IMAGE_LIMIT, descriptionImagePreviewSrc, parseDescriptionImageUrlList } from '@/lib/descriptionDocument.mjs';
 import UploadDescriptionPreview from './UploadDescriptionPreview';
 import styles from './UploadDescriptionEditor.module.css';
@@ -13,6 +15,10 @@ import styles from './UploadDescriptionEditor.module.css';
 const THUMBNAIL_EDGE = 960;
 const THUMBNAIL_MIN_BYTES = 256 * 1024;
 const PREPARE_CONCURRENCY = 3;
+const SIDEBAR_MIN_WIDTH = 260;
+const SIDEBAR_MAX_WIDTH = 720;
+const EDITOR_MIN_WIDTH = 420;
+const SIDEBAR_MAX_RATIO = 0.55;
 
 // Full-size camera photos make a 50-image grid expensive to decode and paint.
 // Small display copies keep the editor and live preview responsive; the original file is what gets uploaded.
@@ -200,8 +206,15 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
   const [announcement, setAnnouncement] = useState('');
   const [prepare, setPrepare] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenPreview, setFullscreenPreview] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(null);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
   const dialog = useRef(null);
   const dialogBody = useRef(null);
+  const columnsRef = useRef(null);
+  const sidebarBody = useRef(null);
   const viewScroll = useRef({ edit: 0, preview: 0 });
   const manageSections = useRef(new Map());
   const dialogHeading = useRef(null);
@@ -258,12 +271,21 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
   }
 
   function manageAlbum(id) {
-    const section = manageSections.current.get(id);
-    if (!section) return;
-    const body = dialogBody.current;
-    section.focus({ preventScroll: true });
-    const top = body.scrollTop + section.getBoundingClientRect().top - body.getBoundingClientRect().top;
-    body.scrollTo({ top: top - 16, behavior: reduceMotion ? 'instant' : 'smooth' });
+    const scrollToAlbum = () => {
+      const section = manageSections.current.get(id);
+      if (!section) return;
+      const body = isFullscreen && sidebarBody.current ? sidebarBody.current : dialogBody.current;
+      if (!body) return;
+      section.focus({ preventScroll: true });
+      const top = body.scrollTop + section.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      body.scrollTo({ top: top - 16, behavior: reduceMotion ? 'instant' : 'smooth' });
+    };
+    if (isFullscreen && !sidebarOpen) {
+      setSidebarOpen(true);
+      requestAnimationFrame(scrollToAlbum);
+      return;
+    }
+    scrollToAlbum();
   }
 
   function openEditor() {
@@ -504,6 +526,10 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     setUploadProgress(null);
     setPrepare(null);
     setDialogOpen(false);
+    setIsFullscreen(false);
+    setFullscreenPreview(false);
+    setSidebarOpen(true);
+    setResizingSidebar(false);
     setEdit(null);
     if (fileOptions) {
       objectUrls.current.forEach(url => URL.revokeObjectURL(url));
@@ -540,120 +566,196 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
     } catch { /* Other drag payloads are not gallery photos. */ }
   }, [updateAlbum]);
 
+  function toggleFullscreen() {
+    setIsFullscreen(current => {
+      const next = !current;
+      if (!next) setFullscreenPreview(false);
+      else setSidebarOpen(true);
+      return next;
+    });
+  }
+
+  const previewCard = <>
+    <div data-upload-watch=""><h3>{title || 'วิดีโอยังไม่มีชื่อ'}</h3><div data-upload-watch-desc="">{previewMeta && <p data-upload-meta="">{previewMeta}</p>}{tags.length > 0 && <p data-upload-tags="">{tags.map(tag => `#${tag}`).join(' ')}</p>}<UploadDescriptionPreview document={richDocument} albums={readyAlbums} /></div></div>
+    {total > 0 && <p data-upload-preview-help="">แตะภาพเพื่อเปิดภาพเต็ม</p>}
+  </>;
+
+  const fullscreenPreviewContent = <>
+    {previewMeta && <p data-upload-meta="">{previewMeta}</p>}
+    {tags.length > 0 && <p data-upload-tags="">{tags.map(tag => `#${tag}`).join(' ')}</p>}
+    {description.trim() || readyAlbums.length > 0
+      ? <RichDescription document={richDocument} albums={readyAlbums} expanded />
+      : <p data-upload-preview-empty="">ยังไม่มีคำอธิบาย</p>}
+  </>;
+
+  const imageLinkImportForm = imageLinkOpen && (
+    <ImageUrlImportForm
+      remainingSlots={DESCRIPTION_ALBUM_IMAGE_LIMIT}
+      disabled={adding}
+      heading="วางลิงก์รูปภาพ (https://) — ใส่หลายบรรทัดเพื่อสร้างอัลบั้มทันที"
+      submitLabel="เพิ่มภาพจากลิงก์"
+      error={imageLinkError}
+      onSubmitUrls={(rawText, caption) => addImagesFromUrl(rawText, caption, null)}
+      onClose={() => { setImageLinkOpen(false); setImageLinkError(''); }}
+    />
+  );
+
+  const albumsPanel = <>
+    <div data-upload-albums-heading=""><h3>ภาพแนบ <span>{attachmentSummary}</span></h3><span>สูงสุด {DESCRIPTION_ALBUM_IMAGE_LIMIT} รูปต่ออัลบั้ม</span></div>
+    <p className="sr-only" aria-live="polite">{announcement}</p>
+    <div data-upload-albums=""><AnimatePresence initial={false}>
+      {edit && albums.map((album, albumIndex) => <motion.section key={album.id} ref={element => {
+        if (element) manageSections.current.set(album.id, element);
+        else manageSections.current.delete(album.id);
+      }} tabIndex={-1} aria-label={album.title.trim() || `ภาพแนบที่ ${albumIndex + 1}`} data-upload-album="" data-drag-over={dragOver === album.id || undefined} initial={{ opacity: 0, y: reduceMotion ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.18 }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragOver(album.id); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(null); }} onDrop={event => drop(event, album.id)}>
+        <div data-upload-album-heading="">{album.images.length === 1 ? <><ImageIcon size={17} aria-hidden="true" /><strong data-upload-single-title="">ภาพแนบ</strong></> : <><Images size={17} aria-hidden="true" /><input aria-label={`ชื่ออัลบั้มที่ ${albumIndex + 1}`} placeholder="ตั้งชื่ออัลบั้ม…" value={album.title} onChange={event => updateAlbum(album.id, current => ({ ...current, title: event.target.value }))} /></>}<span>{album.images.length}/{DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป</span><button type="button" data-upload-insert-album="" title="แทรกตรงเคอร์เซอร์" aria-label={`แทรก${album.images.length === 1 ? 'ภาพ' : 'อัลบั้ม'}ที่ ${albumIndex + 1} ในข้อความ`} onClick={() => richEditor.current?.insertAlbum(album.id)}><CornerDownLeft size={15} /></button><button type="button" disabled={adding} data-upload-delete-album="" aria-label={`ลบ${album.images.length === 1 ? 'ภาพแนบ' : 'อัลบั้ม'}ที่ ${albumIndex + 1}`} onClick={() => { richEditor.current?.removeAlbum(album.id); album.images.forEach(release); if (albumLinkId === album.id) { setAlbumLinkId(null); setAlbumLinkError(''); } changeAlbums(current => current.filter(item => item.id !== album.id)); }}><Trash2 size={15} /></button></div>
+        <ul data-upload-photo-grid="">{album.images.map((photo, index) => <Photo key={photo.id} photo={photo} index={index} count={album.images.length} albumId={album.id} onRemove={removePhoto} onMove={movePhoto} onCaption={captionPhoto} onDragStart={startPhotoDrag} onDrop={drop} />)}</ul>
+        <div data-upload-add-actions="">
+          <button type="button" data-upload-add-photos="" disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT} onClick={() => selectFiles(album.id)}>
+            <ImagePlus size={16} />
+            {album.images.length === 1 ? 'เพิ่มภาพเพื่อสร้างอัลบั้ม' : album.images.length ? 'เพิ่มภาพในอัลบั้ม' : 'เลือกภาพ หรือลากไฟล์มาวาง'}
+          </button>
+          <button
+            type="button"
+            data-upload-add-url=""
+            data-active={albumLinkId === album.id || undefined}
+            aria-expanded={albumLinkId === album.id}
+            disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT}
+            onClick={() => {
+              setAlbumLinkError('');
+              setImageLinkOpen(false);
+              setAlbumLinkId(current => current === album.id ? null : album.id);
+            }}
+          >
+            <Link2 size={16} />
+            เพิ่มจาก URL
+          </button>
+        </div>
+        {albumLinkId === album.id && (
+          <ImageUrlImportForm
+            remainingSlots={Math.max(0, DESCRIPTION_ALBUM_IMAGE_LIMIT - album.images.length)}
+            disabled={adding}
+            heading={album.images.length === 1 ? 'วางลิงก์รูปภาพ (https://) เพื่อเพิ่มลงในอัลบั้มนี้ — ใส่หลายบรรทัดได้' : 'วางลิงก์รูปภาพ (https://) — เพิ่มได้หลายรูปพร้อมกัน 1 ลิงก์ต่อบรรทัด'}
+            submitLabel="เพิ่มลงอัลบั้ม"
+            error={albumLinkError}
+            onSubmitUrls={(rawText, caption) => addImagesFromUrl(rawText, caption, album.id)}
+            onClose={() => { setAlbumLinkId(null); setAlbumLinkError(''); }}
+          />
+        )}
+      </motion.section>)}
+    </AnimatePresence></div>
+    {!albums.length && (
+      <div data-upload-empty-group="">
+        <button type="button" data-upload-empty="" onClick={() => selectFiles()}>
+          <ImagePlus size={25} />
+          <strong>เพิ่มภาพให้เรื่องราวของคุณ</strong>
+          <span>เลือกหลายรูปเพื่อเริ่มอัลบั้มแรก</span>
+        </button>
+        <button
+          type="button"
+          data-upload-empty-url=""
+          onClick={() => {
+            setImageLinkOpen(true);
+            setImageLinkError('');
+            setAlbumLinkId(null);
+          }}
+        >
+          <Link2 size={15} />
+          หรือเพิ่มภาพจากลิงก์ URL (https://)
+        </button>
+      </div>
+    )}
+  </>;
+
   return <div className={styles.uploadLab}>
     <section data-upload-summary="" aria-label="สรุปคำอธิบายวิดีโอ">
       <div data-upload-summary-heading=""><h2>คำอธิบายวิดีโอ</h2><button ref={editButton} type="button" aria-haspopup="dialog" onClick={openEditor}><Pencil size={15} aria-hidden="true" />แก้ไขคำอธิบาย</button></div>
       <p data-upload-summary-text="">{description.trim() || 'เพิ่มคำอธิบายเพื่อบอกเล่าเรื่องราวของวิดีโอนี้'}</p>
       <div data-upload-summary-footer=""><Images size={16} aria-hidden="true" /><span>{attachmentSummary}</span><div data-upload-summary-covers="">{readyAlbums.slice(0, 3).map(album => <BrowserMediaImage key={album.id} src={descriptionImagePreviewSrc(album.images[0].src)} alt="" loading="lazy" decoding="async" />)}</div></div>
     </section>
-    <dialog ref={dialog} data-upload-dialog="" aria-labelledby={dialogTitleId} aria-describedby={dialogHelpId} onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); void closeEditor(); }} onClose={handleClose} onPointerDown={event => { backdropPressed.current = event.target === event.currentTarget; }} onClick={event => { if (backdropPressed.current && event.target === event.currentTarget) void closeEditor(); }}>
+    <dialog ref={dialog} data-upload-dialog="" data-fullscreen={isFullscreen || undefined} data-resizing={resizingSidebar || undefined} aria-labelledby={dialogTitleId} aria-describedby={dialogHelpId} onCancel={event => { if (event.target !== event.currentTarget) return; event.preventDefault(); void closeEditor(); }} onClose={handleClose} onPointerDown={event => { backdropPressed.current = event.target === event.currentTarget; }} onClick={event => { if (backdropPressed.current && event.target === event.currentTarget) void closeEditor(); }}>
       <div data-upload-dialog-layout="">
         {saving && <DescriptionSaveProgress progress={uploadProgress} />}
-        <header data-upload-dialog-header=""><div><h2 ref={dialogHeading} tabIndex={-1} id={dialogTitleId}>แก้ไขคำอธิบาย</h2><p id={dialogHelpId}>จัดรูปแบบข้อความและวางอัลบั้มในตำแหน่งที่ต้องการ</p></div><button type="button" disabled={adding || saving} aria-label="ปิดตัวแก้ไขคำอธิบาย" onClick={() => void closeEditor()}><X size={20} /></button></header>
+        <header data-upload-dialog-header="">
+          <div><h2 ref={dialogHeading} tabIndex={-1} id={dialogTitleId}>แก้ไขคำอธิบาย</h2><p id={dialogHelpId}>จัดรูปแบบข้อความและวางอัลบั้มในตำแหน่งที่ต้องการ</p></div>
+          <div data-upload-dialog-actions="">
+            {isFullscreen && (
+              <button type="button" data-upload-sidebar-toggle="" disabled={saving} aria-pressed={sidebarOpen} aria-label={sidebarOpen ? 'ซ่อนแถบภาพแนบ' : 'แสดงแถบภาพแนบ'} title={sidebarOpen ? 'ซ่อนแถบภาพแนบ' : 'แสดงแถบภาพแนบ'} onClick={() => setSidebarOpen(open => !open)}>
+                {sidebarOpen ? <PanelRightClose size={18} aria-hidden="true" /> : <PanelRightOpen size={18} aria-hidden="true" />}
+              </button>
+            )}
+            <button type="button" data-upload-fullscreen="" disabled={saving} aria-pressed={isFullscreen} aria-label={isFullscreen ? 'ย่อขนาดหน้าต่าง' : 'ขยายเต็มหน้าจอ'} title={isFullscreen ? 'ย่อขนาดหน้าต่าง' : 'ขยายเต็มหน้าจอ'} onClick={toggleFullscreen}>{isFullscreen ? <Minimize2 size={18} aria-hidden="true" /> : <Maximize2 size={18} aria-hidden="true" />}</button>
+            <button type="button" disabled={adding || saving} aria-label="ปิดตัวแก้ไขคำอธิบาย" title="ปิด" onClick={() => void closeEditor()}><X size={20} aria-hidden="true" /></button>
+          </div>
+        </header>
         <div data-upload-mobile-tabs="" inert={saving}><AnimatedTabs label="มุมมองคำอธิบาย" variant="pill" behavior="filter" fullWidth tabs={[{ id: 'edit', label: 'แก้ไข' }, { id: 'preview', label: 'ตัวอย่างผู้ชม' }]} value={view} onChange={switchView} /></div>
         <div ref={dialogBody} data-upload-dialog-body="" inert={saving}>
-    <div data-upload-columns="" data-mobile-view={view}>
+    <div
+      ref={columnsRef}
+      data-upload-columns=""
+      data-mobile-view={view}
+      data-sidebar-collapsed={(isFullscreen && !sidebarOpen) || undefined}
+      style={isFullscreen && sidebarOpen && sidebarWidth !== null
+        ? { '--upload-sidebar-w': `clamp(${SIDEBAR_MIN_WIDTH}px, ${sidebarWidth}px, min(${SIDEBAR_MAX_WIDTH}px, calc(100vw - ${EDITOR_MIN_WIDTH}px), ${Math.round(SIDEBAR_MAX_RATIO * 100)}vw))` }
+        : undefined}
+    >
       <section data-upload-editor="" aria-label="ออกแบบคำอธิบายหน้า Upload">
         <label data-upload-label="" htmlFor={descriptionId}>คำอธิบาย</label>
         <div data-upload-description="" onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) drop(event, null); }}>
-          {edit && <DescriptionRichTextEditor ref={richEditor} id={descriptionId} initialDocument={richDocument} albums={displayAlbums} onChange={changeDocument} onFiles={files => void addFiles(files)} onManageAlbum={manageAlbum} />}
-          <div data-upload-toolbar="">
-            <button type="button" disabled={adding} onClick={() => selectFiles()}><ImagePlus size={16} />แนบภาพ</button>
-            <button type="button" onClick={createAlbum}><Plus size={16} />สร้างอัลบั้ม</button>
-            <button type="button" disabled={adding} aria-expanded={imageLinkOpen} onClick={() => { setImageLinkOpen(open => !open); setImageLinkError(''); setAlbumLinkId(null); }}><Link2 size={16} />แนบภาพจากลิงก์</button>
-            {includeTimestamp && <button type="button" onClick={() => richEditor.current?.appendTimestamp()}><Plus size={16} />เพิ่มโครงร่างไทม์แสตมป์</button>}
-            <span>{description.length.toLocaleString()} ตัวอักษร</span>
-          </div>
-          {imageLinkOpen && (
-            <div data-upload-toolbar-link="">
-              <ImageUrlImportForm
-                remainingSlots={DESCRIPTION_ALBUM_IMAGE_LIMIT}
-                disabled={adding}
-                heading="วางลิงก์รูปภาพ (https://) — ใส่หลายบรรทัดเพื่อสร้างอัลบั้มทันที"
-                submitLabel="เพิ่มภาพจากลิงก์"
-                error={imageLinkError}
-                onSubmitUrls={(rawText, caption) => addImagesFromUrl(rawText, caption, null)}
-                onClose={() => { setImageLinkOpen(false); setImageLinkError(''); }}
-              />
+          {edit && <DescriptionRichTextEditor ref={richEditor} id={descriptionId} initialDocument={richDocument} albums={displayAlbums} onChange={changeDocument} onFiles={files => void addFiles(files)} onManageAlbum={manageAlbum} preview={isFullscreen ? fullscreenPreviewContent : null} previewOpen={isFullscreen && fullscreenPreview} onPreviewOpenChange={setFullscreenPreview} />}
+          {!isFullscreen && <>
+            <div data-upload-toolbar="">
+              <button type="button" disabled={adding} onClick={() => selectFiles()}><ImagePlus size={16} />แนบภาพ</button>
+              <button type="button" onClick={createAlbum}><Plus size={16} />สร้างอัลบั้ม</button>
+              <button type="button" disabled={adding} aria-expanded={imageLinkOpen} onClick={() => { setImageLinkOpen(open => !open); setImageLinkError(''); setAlbumLinkId(null); }}><Link2 size={16} />แนบภาพจากลิงก์</button>
+              {includeTimestamp && <button type="button" onClick={() => richEditor.current?.appendTimestamp()}><Plus size={16} />เพิ่มโครงร่างไทม์แสตมป์</button>}
+              <span>{description.length.toLocaleString()} ตัวอักษร</span>
             </div>
-          )}
+            {imageLinkImportForm && <div data-upload-toolbar-link="">{imageLinkImportForm}</div>}
+          </>}
         </div>
         <input ref={picker} type="file" multiple accept={fileOptions?.types.join(',') || 'image/*'} hidden aria-label="เลือกภาพแนบคำอธิบาย" onChange={event => { void addFiles([...event.target.files], targetAlbum.current); event.target.value = ''; }} />
-        <div data-upload-albums-heading=""><h3>ภาพแนบ <span>{attachmentSummary}</span></h3><span>สูงสุด {DESCRIPTION_ALBUM_IMAGE_LIMIT} รูปต่ออัลบั้ม</span></div>
-        <p className="sr-only" aria-live="polite">{announcement}</p>
-        <div data-upload-albums=""><AnimatePresence initial={false}>
-          {edit && albums.map((album, albumIndex) => <motion.section key={album.id} ref={element => {
-            if (element) manageSections.current.set(album.id, element);
-            else manageSections.current.delete(album.id);
-          }} tabIndex={-1} aria-label={album.title.trim() || `ภาพแนบที่ ${albumIndex + 1}`} data-upload-album="" data-drag-over={dragOver === album.id || undefined} initial={{ opacity: 0, y: reduceMotion ? 0 : 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.18 }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragOver(album.id); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(null); }} onDrop={event => drop(event, album.id)}>
-            <div data-upload-album-heading="">{album.images.length === 1 ? <><ImageIcon size={17} aria-hidden="true" /><strong data-upload-single-title="">ภาพแนบ</strong></> : <><Images size={17} aria-hidden="true" /><input aria-label={`ชื่ออัลบั้มที่ ${albumIndex + 1}`} placeholder="ตั้งชื่ออัลบั้ม…" value={album.title} onChange={event => updateAlbum(album.id, current => ({ ...current, title: event.target.value }))} /></>}<span>{album.images.length}/{DESCRIPTION_ALBUM_IMAGE_LIMIT} รูป</span><button type="button" data-upload-insert-album="" title="แทรกตรงเคอร์เซอร์" aria-label={`แทรก${album.images.length === 1 ? 'ภาพ' : 'อัลบั้ม'}ที่ ${albumIndex + 1} ในข้อความ`} onClick={() => richEditor.current?.insertAlbum(album.id)}><CornerDownLeft size={15} /></button><button type="button" disabled={adding} data-upload-delete-album="" aria-label={`ลบ${album.images.length === 1 ? 'ภาพแนบ' : 'อัลบั้ม'}ที่ ${albumIndex + 1}`} onClick={() => { richEditor.current?.removeAlbum(album.id); album.images.forEach(release); if (albumLinkId === album.id) { setAlbumLinkId(null); setAlbumLinkError(''); } changeAlbums(current => current.filter(item => item.id !== album.id)); }}><Trash2 size={15} /></button></div>
-            <ul data-upload-photo-grid="">{album.images.map((photo, index) => <Photo key={photo.id} photo={photo} index={index} count={album.images.length} albumId={album.id} onRemove={removePhoto} onMove={movePhoto} onCaption={captionPhoto} onDragStart={startPhotoDrag} onDrop={drop} />)}</ul>
-            <div data-upload-add-actions="">
-              <button type="button" data-upload-add-photos="" disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT} onClick={() => selectFiles(album.id)}>
-                <ImagePlus size={16} />
-                {album.images.length === 1 ? 'เพิ่มภาพเพื่อสร้างอัลบั้ม' : album.images.length ? 'เพิ่มภาพในอัลบั้ม' : 'เลือกภาพ หรือลากไฟล์มาวาง'}
-              </button>
-              <button
-                type="button"
-                data-upload-add-url=""
-                data-active={albumLinkId === album.id || undefined}
-                aria-expanded={albumLinkId === album.id}
-                disabled={adding || album.images.length >= DESCRIPTION_ALBUM_IMAGE_LIMIT}
-                onClick={() => {
-                  setAlbumLinkError('');
-                  setImageLinkOpen(false);
-                  setAlbumLinkId(current => current === album.id ? null : album.id);
-                }}
-              >
-                <Link2 size={16} />
-                เพิ่มจาก URL
-              </button>
-            </div>
-            {albumLinkId === album.id && (
-              <ImageUrlImportForm
-                remainingSlots={Math.max(0, DESCRIPTION_ALBUM_IMAGE_LIMIT - album.images.length)}
-                disabled={adding}
-                heading={album.images.length === 1 ? 'วางลิงก์รูปภาพ (https://) เพื่อเพิ่มลงในอัลบั้มนี้ — ใส่หลายบรรทัดได้' : 'วางลิงก์รูปภาพ (https://) — เพิ่มได้หลายรูปพร้อมกัน 1 ลิงก์ต่อบรรทัด'}
-                submitLabel="เพิ่มลงอัลบั้ม"
-                error={albumLinkError}
-                onSubmitUrls={(rawText, caption) => addImagesFromUrl(rawText, caption, album.id)}
-                onClose={() => { setAlbumLinkId(null); setAlbumLinkError(''); }}
-              />
-            )}
-          </motion.section>)}
-        </AnimatePresence></div>
-        {!albums.length && (
-          <div data-upload-empty-group="">
-            <button type="button" data-upload-empty="" onClick={() => selectFiles()}>
-              <ImagePlus size={25} />
-              <strong>เพิ่มภาพให้เรื่องราวของคุณ</strong>
-              <span>เลือกหลายรูปเพื่อเริ่มอัลบั้มแรก</span>
-            </button>
-            <button
-              type="button"
-              data-upload-empty-url=""
-              onClick={() => {
-                setImageLinkOpen(true);
-                setImageLinkError('');
-                setAlbumLinkId(null);
-              }}
-            >
-              <Link2 size={15} />
-              หรือเพิ่มภาพจากลิงก์ URL (https://)
-            </button>
-          </div>
-        )}
+        {!isFullscreen && albumsPanel}
       </section>
-      <aside data-upload-preview="" aria-label="ตัวอย่างคำอธิบายสำหรับผู้ชม">
-        <div data-upload-preview-heading=""><Eye size={16} /><h2>ตัวอย่างผู้ชม</h2><span>อัปเดตทันที</span></div>
-        <div data-upload-watch=""><h3>{title || 'วิดีโอยังไม่มีชื่อ'}</h3><div data-upload-watch-desc="">{previewMeta && <p data-upload-meta="">{previewMeta}</p>}{tags.length > 0 && <p data-upload-tags="">{tags.map(tag => `#${tag}`).join(' ')}</p>}<UploadDescriptionPreview document={richDocument} albums={readyAlbums} /></div></div>
-        {total > 0 && <p data-upload-preview-help="">แตะภาพเพื่อเปิดภาพเต็ม</p>}
-      </aside>
+      {isFullscreen ? (
+        sidebarOpen && (
+          <>
+            <HorizontalSplitter
+              value={sidebarWidth}
+              min={SIDEBAR_MIN_WIDTH}
+              max={SIDEBAR_MAX_WIDTH}
+              minPrimary={EDITOR_MIN_WIDTH}
+              maxRatio={SIDEBAR_MAX_RATIO}
+              containerRef={columnsRef}
+              secondaryRef={sidebarBody}
+              onChange={setSidebarWidth}
+              onReset={() => setSidebarWidth(null)}
+              onDraggingChange={setResizingSidebar}
+              ariaLabel="ปรับขนาดแถบภาพแนบ"
+            />
+            <aside ref={sidebarBody} data-upload-sidebar="" aria-label="เครื่องมือและภาพแนบ">
+              <div data-upload-sidebar-actions="" data-count={includeTimestamp ? '4' : '3'}>
+                <button type="button" disabled={adding} onClick={() => selectFiles()}><ImagePlus size={15} aria-hidden="true" /><span>แนบภาพ</span></button>
+                <button type="button" onClick={createAlbum}><Plus size={15} aria-hidden="true" /><span>สร้างอัลบั้ม</span></button>
+                <button type="button" disabled={adding} data-active={imageLinkOpen || undefined} aria-expanded={imageLinkOpen} onClick={() => { setImageLinkOpen(open => !open); setImageLinkError(''); setAlbumLinkId(null); }}><Link2 size={15} aria-hidden="true" /><span>แนบภาพจากลิงก์</span></button>
+                {includeTimestamp && <button type="button" onClick={() => richEditor.current?.appendTimestamp()}><Plus size={15} aria-hidden="true" /><span>ไทม์แสตมป์</span></button>}
+              </div>
+              {imageLinkImportForm && <div data-upload-sidebar-link="">{imageLinkImportForm}</div>}
+              {albumsPanel}
+            </aside>
+          </>
+        )
+      ) : (
+        <aside data-upload-preview="" aria-label="ตัวอย่างคำอธิบายสำหรับผู้ชม">
+          <div data-upload-preview-heading=""><Eye size={16} /><h2>ตัวอย่างผู้ชม</h2><span>อัปเดตทันที</span></div>
+          {previewCard}
+        </aside>
+      )}
     </div>
         </div>
         <footer data-upload-dialog-footer="">
           <div>
-            <span>{attachmentSummary}{draftNote && <span data-upload-draft-note=""> · {draftNote}</span>}</span>
+            <span>{attachmentSummary}{isFullscreen && ` · ${description.length.toLocaleString()} ตัวอักษร`}{draftNote && <span data-upload-draft-note=""> · {draftNote}</span>}</span>
             {adding && <p role="status">{preparingLabel}</p>}
             {error && <p data-upload-error="" role="alert" tabIndex={-1}>{error}</p>}
           </div>
