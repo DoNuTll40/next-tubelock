@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   lane-fast-sd:
-    name: "Lane 1/5 (Fast 144p + Storyboard + 360p/480p + Hi-Res) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
+    name: "Lane 1/5 (Fast 144p + Storyboard + 240p/360p/480p + Hi-Res) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'fast_sd') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -65,7 +65,7 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund @neondatabase/serverless
 
-      - name: Run HLS Lane 1 (Fast Unlock 144p + Storyboard + 360p/480p + Hi-Res)
+      - name: Run HLS Lane 1 (Fast Unlock 144p + Storyboard + 240p/360p/480p + Hi-Res)
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

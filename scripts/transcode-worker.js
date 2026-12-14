@@ -3,7 +3,7 @@
  * Optimized for GitHub Actions Public Repo Runner (5x 4 vCPU / 16GB RAM / Freed NVMe + RAM Disk)
  *
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
- * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p, 360p, or 360p + 480p) + Hi-Res FLAC
+ * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p/360p/480p for <=720p, 360p+480p for >=1080p) + Hi-Res FLAC
  * - Lane 2 (`hd`):       Pass 4 (720p HD dedicated)
  * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD dedicated)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
@@ -17,7 +17,13 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { neon } from '@neondatabase/serverless';
-import { getRenditionDimensions, getSourceResolutionLabel, supportsRendition } from '../src/lib/transcodeResolution.mjs';
+import {
+    getRenditionBitratePlan,
+    getRenditionDimensions,
+    getSdRenditionTiers,
+    getSourceResolutionLabel,
+    supportsRendition,
+} from '../src/lib/transcodeResolution.mjs';
 import { computePreviewDimensions, computePreviewReelPlan, PREVIEW_FILE_NAME, PREVIEW_FPS } from '../src/lib/previewReel.mjs';
 import {
     computeLaneShardPlan,
@@ -1664,9 +1670,30 @@ function parseProbeMeta(probeData) {
     const hdr10Meta = extractHdr10Metadata(vStream, isHdr, hdrType);
     const sourceCodec = vStream.codec_name || 'h264';
     const codec = isHdr ? 'hevc' : 'h264';
-    const bitrate = probeData.format?.bit_rate
-        ? Math.round(parseInt(probeData.format.bit_rate, 10))
-        : (vStream.bit_rate ? Math.round(parseInt(vStream.bit_rate, 10)) : 0);
+    const rawFormatBitrate = probeData.format?.bit_rate ? parseInt(probeData.format.bit_rate, 10) : 0;
+    const rawVideoStreamBitrate = parseInt(
+        vStream.bit_rate || vStream.tags?.BPS || vStream.tags?.['BPS-eng'] || '0',
+        10
+    ) || 0;
+    const rawAudioStreamBitrate = parseInt(
+        aStream?.bit_rate || aStream?.tags?.BPS || aStream?.tags?.['BPS-eng'] || '0',
+        10
+    ) || 0;
+    const bitrate = rawFormatBitrate > 0
+        ? Math.round(rawFormatBitrate)
+        : (rawVideoStreamBitrate > 0 ? Math.round(rawVideoStreamBitrate) : 0);
+    const videoBitrate = rawVideoStreamBitrate > 0
+        ? Math.round(rawVideoStreamBitrate)
+        : rawFormatBitrate > 0
+            ? Math.max(
+                1,
+                Math.round(
+                    rawAudioStreamBitrate > 0 && rawFormatBitrate > rawAudioStreamBitrate * 1.15
+                        ? rawFormatBitrate - rawAudioStreamBitrate
+                        : rawFormatBitrate
+                )
+            )
+            : 0;
 
     const resolutionLabel = getSourceResolutionLabel(srcWidth, srcHeight);
 
@@ -1680,6 +1707,7 @@ function parseProbeMeta(probeData) {
         codec,
         sourceCodec,
         bitrate,
+        videoBitrate,
         resolutionLabel,
         gopSize,
         pixFmt,
@@ -1800,7 +1828,15 @@ function buildMasterM3U8(qualities) {
             }
         } else if (hasFmp4) {
             // Dual-tier SDR H.264 rendition inside an fMP4 master playlist (seamless SourceBuffer.changeType)
-            const avcHex = tier >= 1080 ? '2a' : tier >= 720 ? '1f' : tier >= 240 ? '1e' : '15';
+            const brK = Math.round((Number(q.bitrate) || 0) / 1000);
+            const baseAvcHex = tier >= 1080 ? '2a' : tier >= 720 ? '1f' : tier >= 240 ? '1e' : '15';
+            const avcHex =
+                brK > 50000 ? '33'
+                    : brK > 20000 ? '2a'
+                        : brK > 14000 ? '28'
+                            : (baseAvcHex === '1e' && brK > 10000) ? '1f'
+                                : (baseAvcHex === '15' && brK > 4000) ? '1e'
+                                    : baseAvcHex;
             const codecs = hasAudioTrack ? `avc1.6400${avcHex},mp4a.40.2` : `avc1.6400${avcHex}`;
             lines.push(
                 `#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate},${resolution},CODECS="${codecs}",VIDEO-RANGE=SDR`
@@ -2413,13 +2449,14 @@ async function runLaneFastSd({
     let lastProgressUpdate = 0;
     let progressInFlight = false;
     let hasStoryboard = false;
+    const sourceVideoBitrateBps = Number(meta.videoBitrate ?? bitrate) || 0;
     const size144 = getRenditionDimensions(srcWidth, srcHeight, 144);
-    const size360 = getRenditionDimensions(srcWidth, srcHeight, 360);
-    const size480 = getRenditionDimensions(srcWidth, srcHeight, 480);
+    const plan144 = getRenditionBitratePlan(
+        { width: srcWidth, height: srcHeight, sourceVideoBitrateBps },
+        144
+    );
     const scale144 = `scale=w=${size144.width}:h=${size144.height}${sdToneMapChain},format=yuv420p`;
-    const scale360 = `scale=w=${size360.width}:h=${size360.height}:flags=lanczos${sdToneMapChain},format=yuv420p`;
-    const scale480 = `scale=w=${size480.width}:h=${size480.height}:flags=lanczos${sdToneMapChain},format=yuv420p`;
-    const singleSdTier = [360, 240].find((tier) => supportsRendition(srcWidth, srcHeight, tier));
+    const sdTiers = getSdRenditionTiers(srcWidth, srcHeight);
 
     const pass1CombinedArgs = [
         '-y', '-threads', '0',
@@ -2433,9 +2470,9 @@ async function runLaneFastSd({
         '-map', '[out144]', ...mapAudioArgs,
         '-pix_fmt', 'yuv420p',
         '-c:v', 'libx264', '-preset', 'ultrafast',
-        '-profile:v', 'high', '-level', '2.1',
+        '-profile:v', 'high', '-level', plan144.level,
         ...buildHlsKeyframeArgs(meta, true),
-        '-b:v', '200k', '-maxrate', '250k', '-bufsize', '400k',
+        '-b:v', `${plan144.bitrateK}k`, '-maxrate', `${plan144.maxrateK}k`, '-bufsize', `${plan144.bufsizeK}k`,
         ...sdColorArgs,
         ...audioArgs,
         ...buildSdHlsOutputArgs('144p'),
@@ -2450,9 +2487,9 @@ async function runLaneFastSd({
         '-vf', scale144,
         '-pix_fmt', 'yuv420p',
         '-c:v', 'libx264', '-preset', 'ultrafast',
-        '-profile:v', 'high', '-level', '2.1',
+        '-profile:v', 'high', '-level', plan144.level,
         ...buildHlsKeyframeArgs(meta, true),
-        '-b:v', '200k', '-maxrate', '250k', '-bufsize', '400k',
+        '-b:v', `${plan144.bitrateK}k`, '-maxrate', `${plan144.maxrateK}k`, '-bufsize', `${plan144.bufsizeK}k`,
         ...sdColorArgs,
         ...audioArgs,
         ...buildSdHlsOutputArgs('144p'),
@@ -2550,7 +2587,7 @@ async function runLaneFastSd({
             name: '144p',
             ...size144,
             tier: 144,
-            bitrate: 200000,
+            bitrate: plan144.manifestBitrate,
             is_hdr: false,
             is_fmp4: isHdr,
             hdr_type: null,
@@ -2582,94 +2619,134 @@ async function runLaneFastSd({
         },
     });
 
-    // PASS 2 & 3 COMBINED: 360p + 480p in a SINGLE Decode Pass (H.264 SDR — Hable tone-mapped fMP4 on HDR sources, MPEG-TS on SDR sources)
-    if (supportsRendition(srcWidth, srcHeight, 480)) {
-        await logger.log(
-            isHdr
-                ? '⚡ Pass 2/3: กำลังหั่น 360p + 480p SDR (H.264 fMP4 + Hable Tone-Map) พร้อมกัน...'
-                : '⚡ Pass 2/3: กำลังหั่น 360p + 480p SD พร้อมกัน...'
-        );
-        const pass23Args = [
-            '-y', '-threads', '0',
-            '-i', rawFilePath,
-            '-filter_complex',
-            '[0:v]split=2[v360][v480];' +
-            `[v360]${scale360}[out360];` +
-            `[v480]${scale480}[out480]`,
-            '-sws_flags', 'lanczos',
-            // 360p Output (H.264 SDR)
-            '-map', '[out360]', ...mapAudioArgs,
-            '-pix_fmt', 'yuv420p',
-            '-c:v', 'libx264', '-preset', 'veryfast',
-            '-profile:v', 'high', '-level', '3.0',
-            ...buildHlsKeyframeArgs(meta, true),
-            '-b:v', '600k', '-maxrate', '700k', '-bufsize', '1200k',
-            ...sdColorArgs,
-            ...audioArgs,
-            ...buildSdHlsOutputArgs('360p'),
-            // 480p Output (H.264 SDR)
-            '-map', '[out480]', ...mapAudioArgs,
-            '-pix_fmt', 'yuv420p',
-            '-c:v', 'libx264', '-preset', 'veryfast',
-            '-profile:v', 'high', '-level', '3.0',
-            ...buildHlsKeyframeArgs(meta, true),
-            '-b:v', '1000k', '-maxrate', '1200k', '-bufsize', '2000k',
-            ...sdColorArgs,
-            ...audioArgs,
-            ...buildSdHlsOutputArgs('480p'),
-        ];
+    // PASS 2/3 COMBINED: SD Renditions (240p/360p/480p for <=720p sources; 360p+480p for >=1080p sources) in a SINGLE Decode Pass
+    if (sdTiers.length > 0) {
+        const sdSpecs = sdTiers.map((tier) => {
+            const dimensions = getRenditionDimensions(srcWidth, srcHeight, tier);
+            const plan = getRenditionBitratePlan(
+                { width: srcWidth, height: srcHeight, sourceVideoBitrateBps },
+                tier
+            );
+            return {
+                tier,
+                name: `${tier}p`,
+                dimensions,
+                plan,
+                scaleFilter: `scale=w=${dimensions.width}:h=${dimensions.height}:flags=lanczos${sdToneMapChain},format=yuv420p`,
+            };
+        });
+        const sdLabelPlus = sdSpecs.map((s) => s.name).join(' + ');
+        const sdLabelAmp = sdSpecs.map((s) => s.name).join(' & ');
+        const sdBitrateSummary = sdSpecs.map((s) => `${s.name}:${s.plan.bitrateK}k`).join(', ');
+        const scaledNote = sdSpecs.some((s) => s.plan.scaledFromSource)
+            ? ` (ต้นฉบับ×2 → ${sdBitrateSummary})`
+            : ` (${sdBitrateSummary})`;
 
-        await runFFmpeg(
-            pass23Args,
-            (sec) => {
-                if (!progressInFlight && Date.now() - lastProgressUpdate > 4000 && duration > 0) {
-                    lastProgressUpdate = Date.now();
-                    progressInFlight = true;
-                    const pct = Math.min(99, Math.round((sec / duration) * 100));
-                    updateLaneProgress({
-                        lane: 'fast_sd',
-                        lanePct: Math.min(98, 45 + Math.round(pct * 0.53)),
-                        status: 'READY',
-                        stageDetail: `⚡ เปิดดูได้แล้ว • กำลังหั่น 360p & 480p${isHdr ? ' [SDR Tone-Map]' : ' SD'}: ${pct}% (${formatTime(sec)} / ${formatTime(duration)} นาที)`,
-                    }).finally(() => {
-                        progressInFlight = false;
-                    });
-                }
-            },
-            'Pass 2/3: 360p + 480p',
-            duration,
-            { cwd: hlsOutputDir }
-        );
+        if (sdSpecs.length === 1) {
+            const [onlySpec] = sdSpecs;
+            await logger.log(
+                `⚡ Pass 2: กำลังหั่น ${onlySpec.name}${isHdr ? ' SDR (H.264 fMP4 + Hable Tone-Map)' : ' SD'}${scaledNote}...`
+            );
+            const pass2OnlyArgs = [
+                '-y', '-threads', '0', '-i', rawFilePath,
+                '-vf', onlySpec.scaleFilter,
+                '-sws_flags', 'lanczos',
+                '-pix_fmt', 'yuv420p',
+                '-c:v', 'libx264', '-preset', 'veryfast',
+                '-profile:v', 'high', '-level', onlySpec.plan.level,
+                ...buildHlsKeyframeArgs(meta, true),
+                '-b:v', `${onlySpec.plan.bitrateK}k`,
+                '-maxrate', `${onlySpec.plan.maxrateK}k`,
+                '-bufsize', `${onlySpec.plan.bufsizeK}k`,
+                ...sdColorArgs,
+                ...audioArgs,
+                ...buildSdHlsOutputArgs(onlySpec.name),
+            ];
+            await runFFmpeg(
+                pass2OnlyArgs,
+                null,
+                `Pass 2: ${onlySpec.name}`,
+                duration,
+                { cwd: hlsOutputDir }
+            );
+        } else {
+            await logger.log(
+                isHdr
+                    ? `⚡ Pass 2/3: กำลังหั่น ${sdLabelPlus} SDR (H.264 fMP4 + Hable Tone-Map) พร้อมกัน${scaledNote}...`
+                    : `⚡ Pass 2/3: กำลังหั่น ${sdLabelPlus} SD พร้อมกัน${scaledNote}...`
+            );
+            const splitInputs = sdSpecs.map((s) => `[v${s.tier}]`).join('');
+            const scaleStages = sdSpecs
+                .map((s) => `[v${s.tier}]${s.scaleFilter}[out${s.tier}]`)
+                .join(';');
+            const filterComplex = `[0:v]split=${sdSpecs.length}${splitInputs};${scaleStages}`;
+
+            const outputArgs = sdSpecs.flatMap((s) => [
+                '-map', `[out${s.tier}]`, ...mapAudioArgs,
+                '-pix_fmt', 'yuv420p',
+                '-c:v', 'libx264', '-preset', 'veryfast',
+                '-profile:v', 'high', '-level', s.plan.level,
+                ...buildHlsKeyframeArgs(meta, true),
+                '-b:v', `${s.plan.bitrateK}k`,
+                '-maxrate', `${s.plan.maxrateK}k`,
+                '-bufsize', `${s.plan.bufsizeK}k`,
+                ...sdColorArgs,
+                ...audioArgs,
+                ...buildSdHlsOutputArgs(s.name),
+            ]);
+
+            const pass23Args = [
+                '-y', '-threads', '0',
+                '-i', rawFilePath,
+                '-filter_complex', filterComplex,
+                '-sws_flags', 'lanczos',
+                ...outputArgs,
+            ];
+
+            await runFFmpeg(
+                pass23Args,
+                (sec) => {
+                    if (!progressInFlight && Date.now() - lastProgressUpdate > 4000 && duration > 0) {
+                        lastProgressUpdate = Date.now();
+                        progressInFlight = true;
+                        const pct = Math.min(99, Math.round((sec / duration) * 100));
+                        updateLaneProgress({
+                            lane: 'fast_sd',
+                            lanePct: Math.min(98, 45 + Math.round(pct * 0.53)),
+                            status: 'READY',
+                            stageDetail: `⚡ เปิดดูได้แล้ว • กำลังหั่น ${sdLabelAmp}${isHdr ? ' [SDR Tone-Map]' : ' SD'}: ${pct}% (${formatTime(sec)} / ${formatTime(duration)} นาที)`,
+                        }).finally(() => {
+                            progressInFlight = false;
+                        });
+                    }
+                },
+                `Pass 2/3: ${sdLabelPlus}`,
+                duration,
+                { cwd: hlsOutputDir }
+            );
+        }
 
         const sdFiles = fs.readdirSync(hlsOutputDir).filter(
-            (f) => f !== 'master.m3u8' && (f.includes('360p') || f.includes('480p'))
+            (f) => f !== 'master.m3u8' && sdSpecs.some((s) => f.includes(s.name))
         );
-        await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, sdFiles, true, '360p & 480p');
+        await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, sdFiles, true, sdLabelAmp);
 
-        const merged = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
-            {
-                name: '360p',
-                ...size360,
-                tier: 360,
-                bitrate: 600000,
+        const merged = await registerQualitiesAndPublishMaster(
+            driveId,
+            streamFolderId,
+            hlsOutputDir,
+            sdSpecs.map((s) => ({
+                name: s.name,
+                ...s.dimensions,
+                tier: s.tier,
+                bitrate: s.plan.manifestBitrate,
                 is_hdr: false,
                 is_fmp4: isHdr,
                 hdr_type: null,
                 audio_channels: audioChannels,
                 audio_layout: audioLayout,
-            },
-            {
-                name: '480p',
-                ...size480,
-                tier: 480,
-                bitrate: 1000000,
-                is_hdr: false,
-                is_fmp4: isHdr,
-                hdr_type: null,
-                audio_channels: audioChannels,
-                audio_layout: audioLayout,
-            },
-        ]);
+            }))
+        );
         const readyNames = merged.map((q) => q.name).join(', ');
         await updateLaneProgress({
             lane: 'fast_sd',
@@ -2678,62 +2755,9 @@ async function runLaneFastSd({
             stageDetail: `⚡ พร้อมรับชม (${readyNames}) • ${afterSd}`,
             invalidateCache: true,
         });
-        await logger.log(`✅ อัปโหลด 360p + 480p และซิงก์ master.m3u8 เรียบร้อย (พร้อมแล้ว: ${readyNames})`, {
+        await logger.log(`✅ อัปโหลด ${sdLabelPlus} และซิงก์ master.m3u8 เรียบร้อย (พร้อมแล้ว: ${readyNames})`, {
             level: 'success',
         });
-    } else if (singleSdTier) {
-        const name = `${singleSdTier}p`;
-        const dimensions = getRenditionDimensions(srcWidth, srcHeight, singleSdTier);
-        const scale = `scale=w=${dimensions.width}:h=${dimensions.height}:flags=lanczos${sdToneMapChain},format=yuv420p`;
-        const bitrateKbps = singleSdTier === 240 ? 350 : 600;
-        const maxRateKbps = singleSdTier === 240 ? 420 : 700;
-        await logger.log(`⚡ Pass 2: กำลังหั่น ${name}${isHdr ? ' SDR (H.264 fMP4 + Hable Tone-Map)' : ' SD'}...`);
-        const pass2OnlyArgs = [
-            '-y', '-threads', '0', '-i', rawFilePath,
-            '-vf', scale,
-            '-sws_flags', 'lanczos',
-            '-pix_fmt', 'yuv420p',
-            '-c:v', 'libx264', '-preset', 'veryfast',
-            '-profile:v', 'high', '-level', '3.0',
-            ...buildHlsKeyframeArgs(meta, true),
-            '-b:v', `${bitrateKbps}k`, '-maxrate', `${maxRateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`,
-            ...sdColorArgs,
-            ...audioArgs,
-            ...buildSdHlsOutputArgs(name),
-        ];
-        await runFFmpeg(
-            pass2OnlyArgs,
-            null,
-            `Pass 2: ${name}`,
-            duration,
-            { cwd: hlsOutputDir }
-        );
-
-        const pass2Files = fs.readdirSync(hlsOutputDir).filter((f) => f.includes(name));
-        await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, pass2Files, true, name);
-
-        const merged = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
-            {
-                name,
-                ...dimensions,
-                tier: singleSdTier,
-                bitrate: bitrateKbps * 1000,
-                is_hdr: false,
-                is_fmp4: isHdr,
-                hdr_type: null,
-                audio_channels: audioChannels,
-                audio_layout: audioLayout,
-            },
-        ]);
-        const readyNames = merged.map((q) => q.name).join(', ');
-        await updateLaneProgress({
-            lane: 'fast_sd',
-            lanePct: sdProgress,
-            status: 'READY',
-            stageDetail: `⚡ พร้อมรับชม (${readyNames}) • ${afterSd}`,
-            invalidateCache: true,
-        });
-        await logger.log(`✅ อัปโหลด ${name} สำเร็จ (พร้อมแล้ว: ${readyNames})`, { level: 'success' });
     } else if (!meta.hiResEligible && !hasSourceRendition) {
         await updateLaneProgress({
             lane: 'fast_sd',
@@ -2758,7 +2782,7 @@ async function runLaneFastSd({
                     name: '144p',
                     ...size144,
                     tier: 144,
-                    bitrate: 200000,
+                    bitrate: plan144.manifestBitrate,
                     is_hdr: false,
                     is_fmp4: isHdr,
                     hdr_type: null,
@@ -2813,16 +2837,22 @@ async function runLaneHd({
         return;
     }
 
+    const sourceVideoBitrateBps = Number(meta.videoBitrate ?? meta.bitrate) || 0;
+    const plan720 = getRenditionBitratePlan(
+        { width: meta.srcWidth, height: meta.srcHeight, sourceVideoBitrateBps },
+        tier
+    );
+
     await runDualRangeLanePass({
         lane: 'hd',
         passLabel: 'Pass 4: 720p HD',
         qualityName: '720p',
         tier,
-        level: '3.1',
-        bitrateK: 3500,
-        maxrateK: 4500,
-        bufsizeK: 6000,
-        manifestBitrate: 3500000,
+        level: plan720.level,
+        bitrateK: plan720.bitrateK,
+        maxrateK: plan720.maxrateK,
+        bufsizeK: plan720.bufsizeK,
+        manifestBitrate: plan720.manifestBitrate,
         rawFilePath,
         hlsOutputDir,
         driveId,
@@ -2830,7 +2860,9 @@ async function runLaneHd({
         streamFolderName,
         masterPlaylistPath,
         meta,
-        stagePrefix: '⚡ กำลังหั่น 720p HD (คมชัด)',
+        stagePrefix: plan720.scaledFromSource
+            ? `⚡ กำลังหั่น 720p HD (ต้นฉบับ×2 • ${plan720.bitrateK}k)`
+            : '⚡ กำลังหั่น 720p HD (คมชัด)',
     });
 }
 

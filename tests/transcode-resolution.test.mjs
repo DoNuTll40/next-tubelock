@@ -6,8 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { compileFunction } from 'node:vm';
 import {
+  getActiveRenditionTiers,
+  getRenditionBitratePlan,
   getRenditionDimensions,
+  getSdRenditionTiers,
   getSourceResolutionLabel,
+  isAtMost720pSource,
   supportsRendition,
 } from '../src/lib/transcodeResolution.mjs';
 import { detectResolutionLabel } from '../src/lib/videoUtils.js';
@@ -71,30 +75,35 @@ test('low SD labels and rendition eligibility honor the source dimensions', () =
   }
 });
 
-test('the fast SD worker publishes 240p or 360p after unlocking 144p', async (t) => {
+test('the fast SD worker includes 240p for <=720p sources after unlocking 144p', async (t) => {
   const cases = [
-    { width: 426, height: 240, tier: 240 },
-    { width: 640, height: 360, tier: 360 },
-    { width: 640, height: 352, tier: 360 },
-    { width: 240, height: 426, tier: 240, isHdr: true },
+    { width: 426, height: 240, tier: 240, expectedSdTiers: [240] },
+    { width: 640, height: 360, tier: 360, expectedSdTiers: [240, 360] },
+    { width: 640, height: 352, tier: 360, expectedSdTiers: [240, 360] },
+    { width: 854, height: 480, tier: 480, expectedSdTiers: [240, 360, 480] },
+    { width: 1280, height: 720, tier: 720, expectedSdTiers: [240, 360, 480] },
+    { width: 240, height: 426, tier: 240, expectedSdTiers: [240], isHdr: true },
   ];
   const mediaToolsInstalled = ['ffmpeg', 'ffprobe'].every(
     (tool) => spawnSync(tool, ['-version'], { stdio: 'ignore' }).status === 0
   );
-  for (const { width, height, tier, isHdr = false } of cases) {
+  for (const { width, height, tier, expectedSdTiers, isHdr = false } of cases) {
     await t.test(`${width}×${height}${isHdr ? ' HDR source' : ''}`, async (caseTest) => {
       const output = new Set();
       const rows = [];
       const masters = [];
       let master;
       let sdArgs;
-      const name = `${tier}p`;
+      const topSdTier = expectedSdTiers[expectedSdTiers.length - 1];
+      const name = `${topSdTier}p`;
       const worker = loadWorkerFunctions([
         'runLaneFastSd', 'normalizeQualitiesList', 'readRunQualitiesFromDb',
         'registerQualitiesAndPublishMaster', 'buildMasterM3U8', 'buildHlsKeyframeArgs',
       ], {
         path,
+        getRenditionBitratePlan,
         getRenditionDimensions,
+        getSdRenditionTiers,
         supportsRendition,
         TRANSCODE_RUN_ID: 'sd-run',
         versionNum: null,
@@ -124,12 +133,14 @@ test('the fast SD worker publishes 240p or 360p after unlocking 144p', async (t)
         publishDolbyVisionRendition: async () => {},
         publishAtmosAudio: async () => {},
         runFFmpeg: async (args) => {
-          const playlist = args.find((arg) => /^\d+p\.m3u8$/.test(arg));
-          assert.ok(playlist);
-          output.add(playlist);
-          output.add(args[args.indexOf('-hls_segment_filename') + 1].replace('%03d', '000'));
-          if (args.includes('-hls_fmp4_init_filename')) output.add(args[args.indexOf('-hls_fmp4_init_filename') + 1]);
-          if (playlist === `${name}.m3u8`) sdArgs = args;
+          const playlists = args.filter((arg) => /^\d+p\.m3u8$/.test(arg));
+          assert.ok(playlists.length > 0);
+          for (const pl of playlists) output.add(pl);
+          for (let i = 0; i < args.length; i++) {
+            if (args[i] === '-hls_segment_filename') output.add(args[i + 1].replace('%03d', '000'));
+            if (args[i] === '-hls_fmp4_init_filename') output.add(args[i + 1]);
+          }
+          if (playlists.includes(`${name}.m3u8`)) sdArgs = args;
         },
         uploadBatchFilesAndCleanup: async (_drive, _folder, _dir, files) => {
           assert.ok(files.some((file) => /\.(ts|m4s)$/.test(file)));
@@ -147,9 +158,17 @@ test('the fast SD worker publishes 240p or 360p after unlocking 144p', async (t)
         },
       });
 
-      assert.deepEqual(rows.map(({ name: rendition, tier: quality }) => [rendition, quality]), [['144p', 144], [name, tier]]);
-      assert.doesNotMatch(masters[0], new RegExp(`X-TUBELOCK-QUALITY=${tier}\\b`));
-      assert.match(masters[1], new RegExp(`RESOLUTION=${width}x${height},X-TUBELOCK-QUALITY=${tier}\\b[^\\n]*\\n${name}\\.m3u8`));
+      assert.deepEqual(
+        rows.map(({ name: rendition, tier: quality }) => [rendition, quality]),
+        [['144p', 144], ...expectedSdTiers.map((sdTier) => [`${sdTier}p`, sdTier])]
+      );
+      assert.doesNotMatch(masters[0], new RegExp(`X-TUBELOCK-QUALITY=${topSdTier}\\b`));
+      const expectedTopDims = getRenditionDimensions(width, height, topSdTier);
+      assert.match(
+        masters[1],
+        new RegExp(`RESOLUTION=${expectedTopDims.width}x${expectedTopDims.height},X-TUBELOCK-QUALITY=${topSdTier}\\b[^\\n]*\\n${name}\\.m3u8`)
+      );
+      assert.match(masters[1], /X-TUBELOCK-QUALITY=240\b[^\n]*\n240p\.m3u8/);
       if (isHdr) assert.match(masters[1], /X-TUBELOCK-QUALITY=240,CODECS="avc1\.64001e",VIDEO-RANGE=SDR/);
       assert.ok(sdArgs);
 
@@ -164,13 +183,20 @@ test('the fast SD worker publishes 240p or 360p after unlocking 144p', async (t)
         const args = [...sdArgs];
         args.splice(input, 2, '-f', 'lavfi', '-i', `color=s=${width}x${height}:r=30:d=1`);
         execFileSync('ffmpeg', ['-v', 'error', ...args], { cwd: dir });
-        const playlistPath = path.join(dir, `${name}.m3u8`);
-        assert.match(readFileSync(playlistPath, 'utf8'), /#EXT-X-ENDLIST/);
-        const probe = execFileSync('ffprobe', [
-          '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,level',
-          '-of', 'json', playlistPath,
-        ], { encoding: 'utf8' });
-        assert.deepEqual(JSON.parse(probe).streams[0], { width, height, level: 30 });
+        for (const sdTier of expectedSdTiers) {
+          const playlistPath = path.join(dir, `${sdTier}p.m3u8`);
+          assert.match(readFileSync(playlistPath, 'utf8'), /#EXT-X-ENDLIST/);
+          const probe = execFileSync('ffprobe', [
+            '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,level',
+            '-of', 'json', playlistPath,
+          ], { encoding: 'utf8' });
+          const expectedDims = getRenditionDimensions(width, height, sdTier);
+          assert.deepEqual(JSON.parse(probe).streams[0], {
+            width: expectedDims.width,
+            height: expectedDims.height,
+            level: 30,
+          });
+        }
       }
     });
   }
@@ -277,4 +303,92 @@ test('portrait HDR master advertises the rendition tier and its corresponding HE
   assert.match(master, /RESOLUTION=720x1280\b/);
   assert.match(master, /X-TUBELOCK-QUALITY=720\b/);
   assert.match(master, /CODECS="hvc1\.2\.4\.L93\.B0"/);
+});
+
+test('<=720p clips get 240p and uncapped 2x source video bitrate scaled proportionally, while >=1080p stays standard', async () => {
+  // 1. Ladder checks (landscape & portrait)
+  assert.equal(isAtMost720pSource(1280, 720), true);
+  assert.equal(isAtMost720pSource(720, 1280), true);
+  assert.equal(isAtMost720pSource(854, 480), true);
+  assert.equal(isAtMost720pSource(1920, 1080), false);
+  assert.equal(isAtMost720pSource(1080, 1920), false);
+  assert.equal(isAtMost720pSource(3840, 2160), false);
+
+  assert.deepEqual(getSdRenditionTiers(1280, 720), [240, 360, 480]);
+  assert.deepEqual(getSdRenditionTiers(720, 1280), [240, 360, 480]);
+  assert.deepEqual(getSdRenditionTiers(854, 480), [240, 360, 480]);
+  assert.deepEqual(getSdRenditionTiers(640, 360), [240, 360]);
+  assert.deepEqual(getSdRenditionTiers(426, 240), [240]);
+  assert.deepEqual(getSdRenditionTiers(256, 144), []);
+  assert.deepEqual(getSdRenditionTiers(1920, 1080), [360, 480]);
+  assert.deepEqual(getSdRenditionTiers(3840, 2160), [360, 480]);
+
+  assert.deepEqual(getActiveRenditionTiers(1280, 720), [144, 240, 360, 480, 720]);
+  assert.deepEqual(getActiveRenditionTiers(1920, 1080), [144, 360, 480, 720, 1080]);
+
+  // 2. 480p clip with 1,500 kbps source video bitrate -> top 480p = 3,000 kbps (3x standard 1000k)
+  const src480 = { width: 854, height: 480, sourceVideoBitrateBps: 1_500_000 };
+  assert.equal(getRenditionBitratePlan(src480, 480).bitrateK, 3000);
+  assert.equal(getRenditionBitratePlan(src480, 360).bitrateK, 1800);
+  assert.equal(getRenditionBitratePlan(src480, 240).bitrateK, 1050);
+  assert.equal(getRenditionBitratePlan(src480, 144).bitrateK, 600);
+
+  // 3. 720p clip with 2,800 kbps source video bitrate -> top 720p = 5,600 kbps (1.6x standard 3500k)
+  const src720 = { width: 1280, height: 720, sourceVideoBitrateBps: 2_800_000 };
+  assert.equal(getRenditionBitratePlan(src720, 720).bitrateK, 5600);
+  assert.equal(getRenditionBitratePlan(src720, 480).bitrateK, 1600);
+  assert.equal(getRenditionBitratePlan(src720, 360).bitrateK, 960);
+  assert.equal(getRenditionBitratePlan(src720, 240).bitrateK, 560);
+  assert.equal(getRenditionBitratePlan(src720, 144).bitrateK, 320);
+
+  // 4. Uncapped high-bitrate 720p clip (e.g. 12 Mbps -> 24 Mbps) upgrades H.264 level safely
+  const high720 = getRenditionBitratePlan({ width: 1280, height: 720, sourceVideoBitrateBps: 12_000_000 }, 720);
+  assert.equal(high720.bitrateK, 24000);
+  assert.equal(high720.level, '4.2');
+
+  // 5. Fallback when ffprobe cannot read source bitrate (0) -> uses standard bitrates
+  const unknown720 = { width: 1280, height: 720, sourceVideoBitrateBps: 0 };
+  assert.equal(getRenditionBitratePlan(unknown720, 720).bitrateK, 3500);
+  assert.equal(getRenditionBitratePlan(unknown720, 480).bitrateK, 1000);
+  assert.equal(getRenditionBitratePlan(unknown720, 240).bitrateK, 350);
+
+  // 6. >=1080p clip ignores sourceVideoBitrateBps and keeps standard bitrates + no 240p
+  const src1080 = { width: 1920, height: 1080, sourceVideoBitrateBps: 9_000_000 };
+  assert.equal(getRenditionBitratePlan(src1080, 720).bitrateK, 3500);
+  assert.equal(getRenditionBitratePlan(src1080, 480).bitrateK, 1000);
+  assert.equal(getRenditionBitratePlan(src1080, 360).bitrateK, 600);
+  assert.equal(getRenditionBitratePlan(src1080, 144).bitrateK, 200);
+
+  // 7. End-to-end worker Lane 2 (runLaneHd) uses 2x source bitrate for 720p source, standard 3500k for 1080p source
+  const recordedBv = [];
+  const worker = loadWorkerFunctions([
+    'runLaneHd', 'runDualRangeLanePass', 'runHighQualityPass',
+  ], {
+    LANE_TIERS: laneTiers,
+    getRenditionBitratePlan,
+    getRenditionDimensions,
+    supportsRendition,
+    logger: { log: async () => {} },
+    updateLaneProgress: async () => {},
+    buildAudioEncodeArgs: () => ['-an'],
+    buildHlsKeyframeArgs: () => [],
+    runFFmpeg: async (args) => {
+      recordedBv.push(args[args.indexOf('-b:v') + 1]);
+    },
+    fs: { readdirSync: () => ['720p.m3u8', 'stream_720p_000.ts'] },
+    uploadBatchFilesAndCleanup: async () => {},
+    registerQualitiesAndPublishMaster: async (_drive, _folder, _dir, qualities) => qualities,
+  });
+
+  await worker.runLaneHd({
+    hlsOutputDir: 'work',
+    rawFilePath: '720p.mp4',
+    meta: { srcWidth: 1280, srcHeight: 720, resolutionLabel: '720p', videoBitrate: 2_500_000, isHdr: false },
+  });
+  await worker.runLaneHd({
+    hlsOutputDir: 'work',
+    rawFilePath: '1080p.mp4',
+    meta: { srcWidth: 1920, srcHeight: 1080, resolutionLabel: '1080p', videoBitrate: 5_000_000, isHdr: false },
+  });
+  assert.deepEqual(recordedBv, ['5000k', '3500k']);
 });

@@ -41,3 +41,133 @@ export function getRenditionDimensions(width, height, tier) {
     height: Math.max(2, Math.floor(height * scale / 2) * 2),
   };
 }
+
+export const STANDARD_RENDITION_SPECS = Object.freeze({
+  144: Object.freeze({ bitrateK: 200, maxrateK: 250, bufsizeK: 400, level: '2.1' }),
+  240: Object.freeze({ bitrateK: 350, maxrateK: 420, bufsizeK: 700, level: '3.0' }),
+  360: Object.freeze({ bitrateK: 600, maxrateK: 700, bufsizeK: 1200, level: '3.0' }),
+  480: Object.freeze({ bitrateK: 1000, maxrateK: 1200, bufsizeK: 2000, level: '3.0' }),
+  720: Object.freeze({ bitrateK: 3500, maxrateK: 4500, bufsizeK: 6000, level: '3.1' }),
+  1080: Object.freeze({ bitrateK: 8500, maxrateK: 11000, bufsizeK: 16000, level: '4.2' }),
+  1440: Object.freeze({ bitrateK: 12000, maxrateK: 16000, bufsizeK: 24000, level: '5.1' }),
+  2160: Object.freeze({ bitrateK: 20000, maxrateK: 24000, bufsizeK: 36000, level: '5.2' }),
+});
+
+const H264_HIGH_LEVEL_CAPS_K = [
+  { level: '2.1', maxVbvK: 5000 },
+  { level: '3.0', maxVbvK: 12500 },
+  { level: '3.1', maxVbvK: 17500 },
+  { level: '4.0', maxVbvK: 25000 },
+  { level: '4.2', maxVbvK: 62500 },
+  { level: '5.1', maxVbvK: 300000 },
+  { level: '5.2', maxVbvK: Infinity },
+];
+
+function resolveH264HighProfileLevel(baseLevel, maxrateK, bufsizeK) {
+  const startIdx = Math.max(
+    0,
+    H264_HIGH_LEVEL_CAPS_K.findIndex((entry) => entry.level === baseLevel)
+  );
+  const peakVbvK = Math.max(Number(maxrateK) || 0, Number(bufsizeK) || 0);
+  for (let i = startIdx; i < H264_HIGH_LEVEL_CAPS_K.length; i++) {
+    if (peakVbvK <= H264_HIGH_LEVEL_CAPS_K[i].maxVbvK) {
+      return H264_HIGH_LEVEL_CAPS_K[i].level;
+    }
+  }
+  return '5.2';
+}
+
+/**
+ * Returns true when the source clip is 720p or lower (i.e. below 1080p Full HD).
+ */
+export function isAtMost720pSource(width, height) {
+  const label = getSourceResolutionLabel(width, height);
+  return !['1080p', '2K', '4K'].includes(label) && !supportsRendition(width, height, 1080);
+}
+
+/**
+ * Returns the SD rendition tiers (excluding 144p, which is always unlocked first in Pass 1)
+ * that Lane 1 (`fast_sd`) should produce:
+ * - Source <= 720p: includes 240p alongside 360p and 480p whenever supported by source dimensions.
+ * - Source >= 1080p: keeps standard [360, 480].
+ */
+export function getSdRenditionTiers(width, height) {
+  const candidates = isAtMost720pSource(width, height) ? [240, 360, 480] : [360, 480];
+  return candidates.filter((tier) => supportsRendition(width, height, tier));
+}
+
+export function getActiveRenditionTiers(width, height) {
+  const candidates = isAtMost720pSource(width, height)
+    ? [144, 240, 360, 480, 720]
+    : [144, 360, 480, 720, 1080, 1440, 2160];
+  return candidates.filter((tier) => tier === 144 || supportsRendition(width, height, tier));
+}
+
+/**
+ * Computes the video bitrate plan (`bitrateK`, `maxrateK`, `bufsizeK`, `manifestBitrate`, `level`)
+ * for a given tier:
+ * - For sources <= 720p with a known positive `sourceVideoBitrateBps`: sets the highest active tier
+ *   to `sourceVideoBitrateBps * 2` (uncapped) and scales lower tiers down proportionally so ABR
+ *   switching stays smooth and strictly ascending.
+ * - For sources >= 1080p (or when source bitrate cannot be read by ffprobe): uses standard bitrates.
+ */
+export function getRenditionBitratePlan(
+  { width = 0, height = 0, sourceVideoBitrateBps = 0 } = {},
+  tier
+) {
+  const base = STANDARD_RENDITION_SPECS[tier] || STANDARD_RENDITION_SPECS[360];
+  const rawSourceBps = Number(sourceVideoBitrateBps) || 0;
+  const useDoubledSourceRule =
+    width > 0 &&
+    height > 0 &&
+    isAtMost720pSource(width, height) &&
+    rawSourceBps > 0;
+
+  if (!useDoubledSourceRule) {
+    return {
+      tier,
+      bitrateK: base.bitrateK,
+      maxrateK: base.maxrateK,
+      bufsizeK: base.bufsizeK,
+      manifestBitrate: base.bitrateK * 1000,
+      level: base.level,
+      scaledFromSource: false,
+    };
+  }
+
+  const activeTiers = getActiveRenditionTiers(width, height);
+  const topTier = activeTiers[activeTiers.length - 1] || 144;
+  const topBase = STANDARD_RENDITION_SPECS[topTier] || base;
+  const topTargetK = Math.max(64, Math.round((rawSourceBps * 2) / 1000));
+  const scaleFactor = topTargetK / topBase.bitrateK;
+
+  let prevBitrateK = 0;
+  const tierBitrateMap = new Map();
+  for (const t of activeTiers) {
+    const tBase = STANDARD_RENDITION_SPECS[t] || base;
+    const rawTierK = t === topTier ? topTargetK : Math.round(tBase.bitrateK * scaleFactor);
+    const safeTierK = Math.max(32, prevBitrateK + 1, rawTierK);
+    tierBitrateMap.set(t, safeTierK);
+    prevBitrateK = safeTierK;
+  }
+
+  const bitrateK =
+    tierBitrateMap.get(tier) ?? Math.max(32, Math.round(base.bitrateK * scaleFactor));
+  const maxrateRatio = base.maxrateK / base.bitrateK;
+  const bufsizeRatio = base.bufsizeK / base.bitrateK;
+  const maxrateK = Math.max(bitrateK, Math.round(bitrateK * maxrateRatio));
+  const bufsizeK = Math.max(maxrateK, Math.round(bitrateK * bufsizeRatio));
+  const level = resolveH264HighProfileLevel(base.level, maxrateK, bufsizeK);
+
+  return {
+    tier,
+    bitrateK,
+    maxrateK,
+    bufsizeK,
+    manifestBitrate: bitrateK * 1000,
+    level,
+    scaledFromSource: true,
+    topTier,
+    topTargetK,
+  };
+}
