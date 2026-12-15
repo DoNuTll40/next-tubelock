@@ -1,0 +1,75 @@
+.trigger, .dialog button, .dialog header, .dialog footer {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.trigger, .dialog button {
+  justify-content: center;
+  flex: none;
+  border: 1px solid #8884;
+  border-radius: 9px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.trigger {
+  height: 34px;
+  color: #a44900;
+  background: #ff7a0019;
+  border-color: #ff7a0066;
+}
+.trigger:hover { background: #ff7a0030; }
+.trigger b { font-weight: inherit; }
+:global(.dark) .trigger { color: #ff922e; }
+.dialog {
+  margin: auto;
+  width: min(420px, 94vw);
+  max-height: 90dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #8884;
+  border-radius: 16px;
+  background: white;
+  color: #212529;
+  font-size: 13px;
+  box-shadow: 0 16px 80px #0005;
+}
+:global(.dark) .dialog { background: #191919; color: #f1f1f1; }
+.dialog::backdrop { background: #0009; }
+.dialog header { padding: 12px 16px; border-bottom: 1px solid #8883; gap: 9px; }
+.dialog header > svg { color: #ff7a00; }
+.dialog h2 { font-size: 16px; font-weight: 700; }
+.dialog header button { margin-left: auto; border: 0; padding: 7px; }
+.dialog form, .dialog > p { padding: 16px; }
+.dialog form { display: grid; gap: 14px; }
+.times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dialog input, .dialog textarea {
+  display: block;
+  margin-top: 5px;
+  width: 100%;
+  border: 1px solid #8884;
+  border-radius: 9px;
+  background: #8881;
+  padding: 8px 10px;
+  color: inherit;
+}
+.dialog input { font: 13px/1.4 ui-monospace, monospace; }
+.dialog textarea { resize: vertical; min-height: 70px; font-size: 14px; }
+.dialog input:focus, .dialog textarea:focus { outline: none; border-color: #ff7a00; }
+.dialog button:focus-visible, .trigger:focus-visible { outline: 2px solid #ff7a00; outline-offset: 2px; }
+.dialog button:hover { background: #8882; }
+.dialog p { font-size: 12px; }
+.dialog [role=alert] { color: #b52038; }
+:global(.dark) .dialog [role=alert] { color: #ff8995; }
+.dialog footer { justify-content: flex-end; gap: 8px; }
+.dialog button[type=submit] { background: #b65200; color: white; border-color: #ff7a00; }
+.dialog button[type=submit]:hover { background: #cb5a00; }
+@container (max-width: 390px) {
+  .trigger b { display: none; }
+}
+@media (max-width: 450px) {
+  .trigger b { display: none; }
+  .dialog input { padding-inline: 6px; font-size: 12px; }
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useState, useEffect, useId, useMemo, useRef } from 'react';
+import { Suspense, useState, useEffect, useId, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -29,6 +29,7 @@ import StudioLoadingSplash from '@/components/studio/StudioLoadingSplash';
 import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import StudioDetailsTab from '@/components/studio/StudioDetailsTab';
 import StudioSubtitlesTab from '@/components/studio/StudioSubtitlesTab';
+import studio from '@/components/studio/SubtitleWorkspace.module.css';
 import StudioTechTab from '@/components/studio/StudioTechTab';
 import StudioVersionsTab from '@/components/studio/StudioVersionsTab';
 import { AnimatedTabPanel, AnimatedTabs } from '@/components/ui/AnimatedTabs';
@@ -148,6 +149,19 @@ function StudioEditorInner() {
   const [contentRating, setContentRating] = useState('all');
   const [visibility, setVisibility] = useState('public');
   const [subtitleTracks, setSubtitleTracks] = useState([]);
+  const [trackIndex, setTrackIndex] = useState(0);
+  const [showWave, setShowWave] = useState(false);
+  const [expandWave, setExpandWave] = useState(false);
+  const [inspectorSlot, setInspectorSlot] = useState(null);
+  const playerRef = useRef(null);
+  const [previewQuality, setPreviewQuality] = useState(null);
+  const monitorToggleRef = useRef(null);
+  // Playback ticks belong to the timeline, not the entire video details form.
+  const timelineListener = useRef(null);
+  const reportPlayback = useCallback((sample) => timelineListener.current?.(sample), []);
+  const editingSubtitles = activeTab === 'subtitles' && subtitleTracks.length > 0;
+  const expanded = editingSubtitles && expandWave;
+  const usingWave = editingSubtitles && (showWave || expanded);
   const [playlistState, setPlaylistState] = useState(null);
   const playlistDraft = playlistState?.videoId === videoId ? playlistState : null;
   const loadPlaylistsForVideo = activeTab === 'details' && !playlistDraft ? videoId : null;
@@ -464,6 +478,10 @@ function StudioEditorInner() {
   }, [video?.id, hasActiveWorker]);
 
   const handleSelectTab = (nextTab) => {
+    if (nextTab !== 'subtitles') {
+      setShowWave(false);
+      setExpandWave(false);
+    }
     setTabState({ value: nextTab, forParam: qTab });
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -991,9 +1009,15 @@ function StudioEditorInner() {
           )}
 
           {/* Split Editor + Right Summary Card */}
-          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
+          <div
+            className={expanded ? studio.expanded : 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start'}
+            role={expanded ? 'dialog' : undefined}
+            tabIndex={expanded ? -1 : undefined}
+            aria-modal={expanded || undefined}
+            aria-label={expanded ? 'ตัดซับเต็มจอ' : undefined}
+          >
             {/* Active Tab Form */}
-            <AnimatedTabPanel id={tabsId} value={activeTab} className="min-w-0">
+            <AnimatedTabPanel id={tabsId} value={activeTab} className={expanded ? studio.contents : 'min-w-0'}>
               {activeTab === 'details' && (
                 <StudioDetailsTab
                   videoId={video.id}
@@ -1040,6 +1064,14 @@ function StudioEditorInner() {
                   videoTitle={title || video.title || 'video'}
                   tracks={subtitleTracks}
                   onChangeTracks={setSubtitleTracks}
+                  selectedIdx={trackIndex}
+                  setSelectedIdx={setTrackIndex}
+                  workspace={{
+                    durationMs: Math.round(Number(video.duration) * 1000) || 0,
+                    playerRef, monitorToggleRef, timelineListener, inspectorSlot, previewQuality,
+                    usingWave, setShowWave, expanded, setExpanded: setExpandWave,
+                    onSave: handleSave, isSaving, isDirty, saveFeedback,
+                  }}
                   subtitleStatus={video.subtitleStatus || 'waiting'}
                   audioStatus={video.audioStatus || 'waiting'}
                   subtitleMeta={video.subtitleMeta || null}
@@ -1075,7 +1107,7 @@ function StudioEditorInner() {
             </AnimatedTabPanel>
 
             {/* Right YouTube Studio Summary Sidebar */}
-            <aside className="xl:sticky xl:top-36 space-y-4">
+            <aside className={expanded ? studio.preview : 'xl:sticky xl:top-36 space-y-4'}>
               <div className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl overflow-hidden shadow-xs">
                 <StudioMiniPlayer
                   videoId={video.id}
@@ -1084,9 +1116,16 @@ function StudioEditorInner() {
                   duration={video.duration}
                   status={video.status}
                   subtitleTracks={subtitleTracks}
+                  timelineRef={usingWave ? playerRef : null}
+                  onTimelineChange={reportPlayback}
+                  onTimelineQuality={usingWave ? setPreviewQuality : undefined}
+                  onMonitorToggle={() => monitorToggleRef.current?.()}
+                  timelineTrack={usingWave ? subtitleTracks[trackIndex] || subtitleTracks[0] : null}
+                  expanded={expanded}
                 />
 
-                <div className="p-4 space-y-3.5 text-xs">
+                <div ref={setInspectorSlot} />
+                <div className="p-4 space-y-3.5 text-xs" hidden={expanded}>
                   {/* Copyable Watch Link */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">

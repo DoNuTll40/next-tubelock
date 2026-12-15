@@ -1,7 +1,9 @@
 'use client';
 
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { useState, useRef, useCallback, useEffect, useEffectEvent, useMemo, useImperativeHandle } from 'react';
 import { Play } from 'lucide-react';
+import { getQualityHeight, getVisibleQualityLevels, isHdrLevel, supportsHdrDisplay } from '@/lib/playerQuality.mjs';
+import { formatQualityLevel } from '@/lib/videoUtils';
 import {
   formatTimePair,
   parseSubtitleCues,
@@ -10,6 +12,19 @@ import {
   computeSubtitleBoxLayout,
 } from './player/playerUtils';
 import MiniPlayerBottomBar from './player/MiniPlayerBottomBar';
+
+function previewLevels(hls) {
+  const levels = hls.levels.map((level, index) => {
+    const qualityHeight = getQualityHeight(level);
+    const isHdr = isHdrLevel(level);
+    const { label } = formatQualityLevel(qualityHeight, level.attrs?.['FRAME-RATE'], isHdr);
+    return {
+      index, width: level.width, height: level.height, bitrate: level.bitrate,
+      qualityHeight, isHdr, label,
+    };
+  }).filter(level => level.qualityHeight > 0);
+  return getVisibleQualityLevels(levels, supportsHdrDisplay());
+}
 
 /**
  * Lightweight TubeLock Studio Mini Player.
@@ -23,7 +38,15 @@ export default function MiniVideoPlayer({
   title = '',
   defaultVolume = 0.8,
   defaultAutoplay = true,
+  durationHint = 0,
   currentVideo = null,
+  playbackRef = null,
+  onReady,
+  onPlaybackError,
+  onTimelineChange,
+  onTimelineQuality,
+  timelineTrack = null,
+  expanded = false,
 }) {
   const videoRef = useRef(null);
   const containerRef = useRef(null);
@@ -34,6 +57,8 @@ export default function MiniVideoPlayer({
   const timeDisplayRef = useRef(null);
 
   const hlsInstanceRef = useRef(null);
+  const qualityRef = useRef(null);
+  const pausedSwitchRef = useRef(null);
   const hlsRetryRef = useRef(0);
   const isUserPausedRef = useRef(false);
   const isEndedRef = useRef(false);
@@ -48,15 +73,16 @@ export default function MiniVideoPlayer({
   const [isBuffering, setIsBuffering] = useState(false);
   const [hlsError, setHlsError] = useState('');
   const [showPoster, setShowPoster] = useState(true);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(() => Math.max(0, Number(durationHint) || 0));
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(defaultVolume);
-  const [isMuted, setIsMuted] = useState(false);
+  const [isMuted, setIsMuted] = useState(defaultVolume === 0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
+  const timelineEnabled = Boolean(onTimelineChange);
 
   // Scrubbing / Hover state
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -72,12 +98,16 @@ export default function MiniVideoPlayer({
 
   // Live Studio Subtitles preview
   const subtitleTracks = useMemo(() => {
+    if (timelineTrack) return [timelineTrack];
     const raw = currentVideo?.subtitle_tracks;
     if (!Array.isArray(raw)) return [];
     return raw.filter((t) => t && (t.srt || t.vtt));
-  }, [currentVideo?.subtitle_tracks]);
+  }, [currentVideo?.subtitle_tracks, timelineTrack]);
 
-  const [isCcActive, setIsCcActive] = useState(true);
+  const [normalCc, setNormalCc] = useState(true);
+  const [timelineCc, setTimelineCc] = useState(true);
+  const isCcActive = timelineTrack ? expanded || timelineCc : normalCc;
+  const setIsCcActive = timelineTrack ? setTimelineCc : setNormalCc;
   const [selectedTrackId, setSelectedTrackId] = useState(() => {
     const hasTh = subtitleTracks.some((t) => t.id === 'th' || t.lang === 'th');
     return hasTh ? 'th' : subtitleTracks[0]?.id || 'th';
@@ -93,9 +123,11 @@ export default function MiniVideoPlayer({
   }, [subtitleTracks, selectedTrackId]);
 
   const subtitleCues = useMemo(() => {
+    // Preview the authored times exactly, including unsaved edits to generated tracks.
+    if (timelineTrack) return parseSubtitleCues(timelineTrack.srt ?? timelineTrack.vtt ?? '');
     if (!activeSubTrack) return [];
     return parseSubtitleCues(activeSubTrack.vtt || activeSubTrack.srt || '', activeSubTrack);
-  }, [activeSubTrack]);
+  }, [activeSubTrack, timelineTrack]);
 
   const hasSubtitles = subtitleTracks.length > 0 && subtitleCues.length > 0;
   const activeCueText = useMemo(() => {
@@ -110,6 +142,7 @@ export default function MiniVideoPlayer({
   }, []);
 
   const resetControlsTimer = useCallback(() => {
+    if (expanded) return;
     setShowControls(true);
     if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
     controlsTimerRef.current = setTimeout(() => {
@@ -117,14 +150,19 @@ export default function MiniVideoPlayer({
         setShowControls(false);
       }
     }, 2600);
-  }, []);
+  }, [expanded]);
 
-  // Cleanup timers on unmount
+  // A deferred inline click must not fire after switching into the editor.
   useEffect(() => {
     return () => {
       if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+    };
+  }, [expanded]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
 
@@ -160,12 +198,8 @@ export default function MiniVideoPlayer({
   // Sync fullscreenchange event
   useEffect(() => {
     const onFsChange = () => {
-      const full = Boolean(
-        document.fullscreenElement ||
-          document.webkitFullscreenElement ||
-          document.mozFullScreenElement
-      );
-      setIsFullscreen(full);
+      const element = document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement;
+      setIsFullscreen(element === containerRef.current);
       setShowSpeedMenu(false);
     };
     document.addEventListener('fullscreenchange', onFsChange);
@@ -188,6 +222,38 @@ export default function MiniVideoPlayer({
     const v = videoRef.current;
     if (v) v.playbackRate = playbackRate;
   }, [playbackRate]);
+
+  // Report the manual selection separately from the rendition on screen. A
+  // playing stream may finish its buffered fragment before switching levels.
+  const updateQuality = useCallback((publish, refreshLevels = false, force = false) => {
+    const v = videoRef.current;
+    if (!v || !publish) return;
+    const hls = hlsInstanceRef.current;
+    const last = qualityRef.current;
+    const levels = !last || refreshLevels ? (hls ? previewLevels(hls) : []) : last.levels;
+    const selected = hls?.manualLevel ?? -1;
+    const current = hls?.currentLevel ?? -1;
+    const { videoWidth: width, videoHeight: height } = v;
+    if (!force && last && last.levels === levels && last.selected === selected &&
+      last.current === current && last.width === width && last.height === height) return;
+    qualityRef.current = { levels, selected, current, width, height };
+    publish(qualityRef.current);
+  }, []);
+
+  const reportQuality = useEffectEvent(refresh => updateQuality(onTimelineQuality, refresh));
+  const qualityEnabled = Boolean(onTimelineQuality);
+  useEffect(() => {
+    if (!qualityEnabled) return;
+    const v = videoRef.current;
+    const resize = () => reportQuality(false);
+    reportQuality(true);
+    v.addEventListener('resize', resize);
+    v.addEventListener('loadedmetadata', resize);
+    return () => {
+      v.removeEventListener('resize', resize);
+      v.removeEventListener('loadedmetadata', resize);
+    };
+  }, [qualityEnabled]);
 
   // Initialize HLS or Native Video playback
   useEffect(() => {
@@ -225,8 +291,19 @@ export default function MiniVideoPlayer({
           hls.loadSource(src);
           hls.attachMedia(videoRef.current);
 
+          hls.on(Hls.Events.LEVELS_UPDATED, () => reportQuality(true));
+          hls.on(Hls.Events.LEVEL_SWITCHED, (_event, { level }) => {
+            if (pausedSwitchRef.current === level) {
+              pausedSwitchRef.current = null;
+              // MSE can keep the old decoded still even after the new buffer
+              // arrives. Seek in place to present the replacement frame.
+              if (v.paused && !v.seeking && !v.ended && v.readyState >= 1) v.currentTime = v.currentTime;
+            }
+            reportQuality(false);
+          });
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (!mounted || !videoRef.current) return;
+            reportQuality(true);
             setIsBuffering(false);
             videoRef.current.playbackRate = playbackRate;
             if (defaultAutoplay) {
@@ -242,7 +319,8 @@ export default function MiniVideoPlayer({
 
           hls.on(Hls.Events.ERROR, (_ev, data) => {
             if (!mounted || !data?.fatal) return;
-            if (hlsRetryRef.current < 2) {
+            if (hlsRetryRef.current < 2 &&
+              (data.type === Hls.ErrorTypes.NETWORK_ERROR || data.type === Hls.ErrorTypes.MEDIA_ERROR)) {
               hlsRetryRef.current += 1;
               if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
               else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
@@ -270,9 +348,15 @@ export default function MiniVideoPlayer({
       }
     }
 
-    initStream();
+    initStream().catch(() => {
+      if (!mounted) return;
+      setHlsError('ไม่สามารถโหลดสตรีมตัวอย่างได้');
+      setIsBuffering(false);
+    });
     return () => {
       mounted = false;
+      qualityRef.current = null;
+      pausedSwitchRef.current = null;
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
@@ -280,6 +364,29 @@ export default function MiniVideoPlayer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
+
+  const reportError = useEffectEvent(() => onPlaybackError?.(hlsError));
+  useEffect(() => {
+    if (hlsError) reportError();
+  }, [hlsError]);
+
+  // Sample the existing player clock instead of starting a second animation loop.
+  const reportTimeline = useEffectEvent(() => {
+    const v = videoRef.current;
+    if (!v || v.readyState < 1) return;
+    onTimelineChange?.({
+      currentMs: Math.round(v.currentTime * 1000),
+      durationMs: Math.round(duration * 1000),
+      isPlaying: !v.paused && !v.ended,
+      isLoading: isBuffering,
+      volume: v.volume,
+      muted: v.muted,
+    });
+  });
+
+  useEffect(() => {
+    if (timelineEnabled && !hlsError) reportTimeline();
+  }, [timelineEnabled, currentTime, duration, isPlaying, isBuffering, hlsError, volume, isMuted]);
 
   // Direct-DOM Smooth Progress Loop
   useEffect(() => {
@@ -289,13 +396,13 @@ export default function MiniVideoPlayer({
       if (v && !isScrubbingRef.current) {
         const dur = v.duration && isFinite(v.duration) ? v.duration : duration;
         const cur = v.currentTime || 0;
-        if (dur > 0) {
+        if (!expanded && dur > 0) {
           const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
           if (progressBarRef.current) progressBarRef.current.style.width = `${pct}%`;
           if (scrubberKnobRef.current) scrubberKnobRef.current.style.left = `${pct}%`;
           if (timeDisplayRef.current) timeDisplayRef.current.textContent = formatTimePair(cur, dur);
         }
-        if (Math.abs(cur - currentTime) >= 0.2) {
+        if (Math.abs(cur - currentTime) >= (timelineEnabled ? v.playbackRate / 15 : 0.2)) {
           setCurrentTime(cur);
         }
       }
@@ -305,7 +412,7 @@ export default function MiniVideoPlayer({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [duration, currentTime]);
+  }, [duration, currentTime, timelineEnabled, expanded]);
 
   const updateBufferProgress = useCallback(() => {
     const v = videoRef.current;
@@ -340,6 +447,48 @@ export default function MiniVideoPlayer({
     [duration, resetControlsTimer]
   );
 
+  const updateVolume = (value) => {
+    setVolume(value);
+    setIsMuted(value === 0);
+  };
+
+  useImperativeHandle(playbackRef, () => ({
+    setVolume: updateVolume,
+    syncQuality() {
+      updateQuality(onTimelineQuality, false, true);
+    },
+    setQuality(index) {
+      const hls = hlsInstanceRef.current;
+      if (!hls || !Number.isInteger(index) || index < -1 || index >= hls.levels.length) return;
+      if (hls.manualLevel === index) return;
+      // A paused editor needs its current frame replaced. While playing, let
+      // hls.js switch at the next segment without resetting the source or clock.
+      const refreshStill = videoRef.current?.paused && index >= 0 && index !== hls.currentLevel;
+      pausedSwitchRef.current = refreshStill ? index : null;
+      if (refreshStill) hls.currentLevel = index;
+      else hls.nextLevel = index;
+      updateQuality(onTimelineQuality);
+    },
+    apply({ position, play }) {
+      const v = videoRef.current;
+      if (!v || v.readyState < 1) return false;
+      if (position != null && !duration && (!Number.isFinite(v.duration) || v.duration <= 0)) return false;
+      if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      isUserPausedRef.current = !play;
+      if (!play) v.pause();
+      if (position != null) commitSeek(position / 1000);
+      if (play) {
+        v.play().catch((error) => {
+          if (error.name !== 'NotAllowedError' || videoRef.current !== v || isUserPausedRef.current) return;
+          v.muted = true;
+          setIsMuted(true);
+          v.play().catch(() => {});
+        });
+      }
+      return true;
+    },
+  }));
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -368,9 +517,7 @@ export default function MiniVideoPlayer({
   }, [volume, resetControlsTimer]);
 
   const handleVolumeChange = (e) => {
-    const val = parseFloat(e.target.value);
-    setVolume(val);
-    setIsMuted(val === 0);
+    updateVolume(parseFloat(e.target.value));
     resetControlsTimer();
   };
 
@@ -436,7 +583,7 @@ export default function MiniVideoPlayer({
       setIsCcActive(false);
       showToast('ปิดคำบรรยาย');
     }
-  }, [hasSubtitles, subtitleTracks, isCcActive, activeSubTrack, showToast]);
+  }, [hasSubtitles, subtitleTracks, isCcActive, setIsCcActive, activeSubTrack, showToast]);
 
   // Scrubber math
   const calcScrubFromClientX = useCallback(
@@ -507,10 +654,11 @@ export default function MiniVideoPlayer({
 
   // Focused keyboard shortcuts (never hijacks Studio inputs/scroll)
   useEffect(() => {
+    if (expanded) return;
     const onKeyDown = (e) => {
-      if (['INPUT', 'TEXTAREA'].includes(e.target?.tagName) || e.target?.isContentEditable) return;
+      if (e.defaultPrevented || e.target?.isContentEditable || e.target?.closest?.('input, textarea, select, button, a, [role="button"], [role="slider"]')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!document.fullscreenElement && !containerRef.current?.contains(document.activeElement)) {
+      if (document.fullscreenElement !== containerRef.current && !containerRef.current?.contains(document.activeElement)) {
         return;
       }
 
@@ -537,7 +685,7 @@ export default function MiniVideoPlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [togglePlay, toggleMute, toggleFullscreen, hasSubtitles, handleCycleOrToggleCc, commitSeek]);
+  }, [expanded, togglePlay, toggleMute, toggleFullscreen, hasSubtitles, handleCycleOrToggleCc, commitSeek]);
 
   const handleVideoSurfaceClick = (e) => {
     e.stopPropagation();
@@ -578,25 +726,26 @@ export default function MiniVideoPlayer({
       showControls,
       isPlaying,
       isMobile: !isFullscreen,
+      controlsVisible: !expanded && (showControls || !isPlaying),
     });
-    if (isFullscreen) return layout;
+    if (isFullscreen || timelineEnabled) return layout;
     return {
       ...layout,
       bottomPx: showControls || !isPlaying ? 38 : 10,
     };
-  }, [containerSize.width, containerSize.height, videoRatio, showControls, isPlaying, isFullscreen]);
+  }, [containerSize.width, containerSize.height, videoRatio, showControls, isPlaying, isFullscreen, timelineEnabled, expanded]);
 
   const displayCue = normalizeDisplayCueText(activeCueText);
 
   return (
     <div
       ref={containerRef}
-      tabIndex={0}
-      onMouseMove={resetControlsTimer}
-      onMouseLeave={() => {
+      tabIndex={expanded ? undefined : 0}
+      onMouseMove={expanded ? undefined : resetControlsTimer}
+      onMouseLeave={expanded ? undefined : () => {
         if (isPlaying && !showSpeedMenu && !isScrubbing) setShowControls(false);
       }}
-      className={`relative bg-black select-none overflow-hidden outline-none group/player ${
+      className={expanded ? 'relative w-full h-full bg-black select-none overflow-hidden' : `relative bg-black select-none overflow-hidden outline-none group/player ${
         isFullscreen
           ? 'fixed inset-0 z-50 h-screen w-screen rounded-none'
           : 'w-full aspect-video rounded-none'
@@ -612,13 +761,26 @@ export default function MiniVideoPlayer({
         preload="metadata"
         controlsList="nodownload nofullscreen noremoteplayback"
         onWaiting={() => setIsBuffering(true)}
+        onCanPlay={() => setIsBuffering(false)}
+        onLoadedData={() => setShowPoster(false)}
+        onPlay={timelineEnabled ? () => setIsPlaying(true) : undefined}
+        onTimeUpdate={timelineEnabled ? (e) => setCurrentTime(e.currentTarget.currentTime) : undefined}
+        onSeeking={timelineEnabled ? (e) => {
+          setIsBuffering(true);
+          setCurrentTime(e.currentTarget.currentTime);
+        } : undefined}
+        onSeeked={(e) => {
+          setIsBuffering(false);
+          setShowPoster(false);
+          setCurrentTime(e.currentTarget.currentTime);
+        }}
         onPlaying={() => {
           setIsBuffering(false);
           setIsPlaying(true);
           setShowPoster(false);
           isEndedRef.current = false;
           setIsEnded(false);
-          isUserPausedRef.current = false;
+          if (!videoRef.current?.paused) isUserPausedRef.current = false;
           if (videoRef.current?.videoWidth && videoRef.current?.videoHeight) {
             setVideoRatio(videoRef.current.videoWidth / videoRef.current.videoHeight);
           }
@@ -634,7 +796,7 @@ export default function MiniVideoPlayer({
             setShowControls(true);
             return;
           }
-          if (!isUserPausedRef.current && v.readyState >= 2) {
+          if (!timelineEnabled && !isUserPausedRef.current && v.readyState >= 2) {
             v.play().catch(() => {});
             return;
           }
@@ -649,7 +811,10 @@ export default function MiniVideoPlayer({
         }}
         onDurationChange={(e) => {
           const d = e.target.duration;
-          if (d && isFinite(d) && d > 0) setDuration(d);
+          if (d && isFinite(d) && d > 0) {
+            setDuration(d);
+            if (e.target.readyState >= 1) onReady?.();
+          }
         }}
         onLoadedMetadata={(e) => {
           const d = e.target.duration;
@@ -658,9 +823,11 @@ export default function MiniVideoPlayer({
             setVideoRatio(e.target.videoWidth / e.target.videoHeight);
           }
           updateBufferProgress();
+          onReady?.();
         }}
         onProgress={updateBufferProgress}
         onError={() => {
+          if (hlsInstanceRef.current) return; // HLS handles recoverable media errors.
           setHlsError('ไม่สามารถเล่นวิดีโอตัวอย่างได้');
           setIsBuffering(false);
         }}
@@ -668,7 +835,7 @@ export default function MiniVideoPlayer({
       />
 
       {/* Poster Backdrop before playback starts */}
-      {poster && (
+      {!expanded && poster && (
         <div
           className={`absolute inset-0 z-[2] pointer-events-none transition-opacity duration-300 ${
             showPoster ? 'opacity-100' : 'opacity-0'
@@ -691,13 +858,15 @@ export default function MiniVideoPlayer({
       )}
 
       {/* Click / Double-click Surface */}
-      <div
-        onClick={handleVideoSurfaceClick}
-        className="absolute inset-0 z-10 touch-manipulation"
-      />
+      {!expanded && (
+        <div
+          onClick={handleVideoSurfaceClick}
+          className="absolute inset-0 z-10 touch-manipulation"
+        />
+      )}
 
       {/* Brief Status Toast */}
-      {toastMessage && (
+      {!expanded && toastMessage && (
         <div
           className={`absolute left-1/2 -translate-x-1/2 z-40 pointer-events-none whitespace-nowrap rounded-full bg-black/75 border border-white/15 text-white font-semibold backdrop-blur-md shadow-lg ${
             isFullscreen ? 'top-6 px-3.5 py-1 text-xs' : 'top-2 px-2.5 py-0.5 text-[10px]'
@@ -731,7 +900,7 @@ export default function MiniVideoPlayer({
             />
           </svg>
         ) : (
-          !isPlaying &&
+          !expanded && !isPlaying &&
           !isEnded && (
             <button
               type="button"
@@ -762,7 +931,7 @@ export default function MiniVideoPlayer({
         >
           <span
             className={`inline-block max-w-full whitespace-pre-line text-center break-words rounded-md bg-black/75 text-white font-medium shadow-md ${
-              isFullscreen ? 'px-3 py-1 text-lg leading-snug' : 'px-2 py-0.5 text-[11px] leading-tight'
+              isFullscreen ? 'px-3 py-1 text-lg leading-snug' : expanded ? 'px-2 py-0.5 text-[clamp(13px,1.2vw,19px)] leading-snug' : 'px-2 py-0.5 text-[11px] leading-tight'
             }`}
           >
             {displayCue}
@@ -771,7 +940,7 @@ export default function MiniVideoPlayer({
       )}
 
       {/* Minimalist Studio Bottom Bar + Speed Menu */}
-      <MiniPlayerBottomBar
+      {!expanded && <MiniPlayerBottomBar
         isFullscreen={isFullscreen}
         showControls={showControls}
         isPlaying={isPlaying}
@@ -809,7 +978,7 @@ export default function MiniVideoPlayer({
         resetControlsTimer={resetControlsTimer}
         showSpeedMenu={showSpeedMenu}
         setShowSpeedMenu={setShowSpeedMenu}
-      />
+      />}
     </div>
   );
 }

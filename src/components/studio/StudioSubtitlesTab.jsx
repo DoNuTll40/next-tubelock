@@ -20,7 +20,11 @@ import {
   Loader2,
   ChevronDown,
   ChevronUp,
+  AudioLines,
+  Maximize2,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import studio from './SubtitleWorkspace.module.css';
 import SubtitleGenerationCard from '@/components/SubtitleGenerationCard';
 import { AnimatedTabs, AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
 import {
@@ -30,6 +34,10 @@ import {
   convertSrtToVtt,
   formatMsToSrtTimestamp,
 } from '@/lib/subtitleUtils';
+
+const SubtitleWorkspace = dynamic(() => import('./SubtitleWorkspace'), {
+  loading: () => <p className="p-3 text-xs" role="status">กำลังเปิดไทม์ไลน์เสียง…</p>,
+});
 
 function parseTimelineTimestampInput(rawValue) {
   const trimmed = String(rawValue || '').trim();
@@ -191,6 +199,9 @@ export default function StudioSubtitlesTab({
   videoTitle = 'video',
   tracks = [],
   onChangeTracks,
+  selectedIdx,
+  setSelectedIdx,
+  workspace,
   subtitleStatus = 'waiting',
   audioStatus = 'waiting',
   subtitleMeta = null,
@@ -200,8 +211,9 @@ export default function StudioSubtitlesTab({
   isDispatchingSubtitles = false,
   onRegenerateSubtitles = null,
 }) {
-  const [selectedIdx, setSelectedIdx] = useState(0);
-  const [viewMode, setViewMode] = useState('editor'); // 'editor' | 'timeline'
+  const { usingWave, setShowWave, expanded, setExpanded } = workspace;
+  const [preferredMode, setViewMode] = useState('editor');
+  const viewMode = usingWave ? 'timeline' : preferredMode;
   const editorTabsId = useId();
   const [timelineSearch, setTimelineSearch] = useState('');
   const deferredSearch = useDeferredValue(timelineSearch);
@@ -297,7 +309,7 @@ export default function StudioSubtitlesTab({
     onChangeTracks(next);
   };
 
-  const commitCueList = (nextCues, undoLabel = '') => {
+  const commitCueList = (nextCues, undoLabel = '', undoGroup = null) => {
     if (!activeTrack) return;
     const normalized = nextCues
       .map((cue, order) => ({
@@ -312,14 +324,17 @@ export default function StudioSubtitlesTab({
 
     const nextSrt = normalized.length > 0 ? cuesToSrt(normalized) : '';
     const nextVtt = nextSrt ? convertSrtToVtt(nextSrt) : '';
+    if (nextSrt === activeSrt) return;
     if (undoLabel) {
+      const continuing = undoGroup && activeUndo?.group === undoGroup;
       setUndoSnapshot({
         trackKey: activeTrackKey,
-        previousSrt: activeSrt,
-        isOriginal: activeTrack.isOriginal,
-        isAutoTranslate: activeTrack.isAutoTranslate,
+        previousSrt: continuing ? activeUndo.previousSrt : activeSrt,
+        isOriginal: continuing ? activeUndo.isOriginal : activeTrack.isOriginal,
+        isAutoTranslate: continuing ? activeUndo.isAutoTranslate : activeTrack.isAutoTranslate,
         afterSrt: nextSrt,
         label: undoLabel,
+        group: undoGroup,
       });
     }
     updateTrackAt(safeIdx, { srt: nextSrt, vtt: nextVtt });
@@ -545,7 +560,7 @@ export default function StudioSubtitlesTab({
   };
 
   return (
-    <div className="space-y-6">
+    <div className={expanded ? studio.focus : 'space-y-6'}>
       <input
         ref={replaceInputRef}
         type="file"
@@ -760,7 +775,7 @@ export default function StudioSubtitlesTab({
 
         {/* Active Track Editor */}
         {activeTrack && (
-          <div className="pt-2 border-t border-[#EFECE6] dark:border-white/10 space-y-4">
+          <div className={expanded ? studio.form : 'pt-2 border-t border-[#EFECE6] dark:border-white/10 space-y-4'}>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 space-y-1">
                 <label className="text-[11px] font-semibold text-[#6C655D] dark:text-[#AAAAAA] block">
@@ -802,6 +817,7 @@ export default function StudioSubtitlesTab({
                 value={viewMode}
                 onChange={(nextView) => {
                   if (nextView === 'editor') {
+                    setShowWave(false);
                     setEditingCue(null);
                     setNewCueComposer(null);
                   }
@@ -811,6 +827,32 @@ export default function StudioSubtitlesTab({
                 variant="pill"
                 className="max-w-full"
               />
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  className={studio.tool}
+                  aria-pressed={usingWave}
+                  disabled={!!(activeEdit || activeNewComposer)}
+                  onClick={() => {
+                    setViewMode('timeline');
+                    setShowWave(!usingWave);
+                  }}
+                >
+                  <AudioLines size={15} /> คลื่นเสียง
+                </button>
+                <button
+                  type="button"
+                  className={studio.tool}
+                  aria-haspopup="dialog"
+                  disabled={!!(activeEdit || activeNewComposer)}
+                  onClick={() => setExpanded(true)}
+                >
+                  <Maximize2 size={15} /> ตัดซับเต็มจอ
+                </button>
+              </div>
+              {(activeEdit || activeNewComposer) && (
+                <span className="text-xs text-amber-600 dark:text-amber-400">ยืนยันหรือยกเลิกประโยคที่กำลังแก้ก่อนเปิดคลื่นเสียง</span>
+              )}
 
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -870,8 +912,28 @@ export default function StudioSubtitlesTab({
               </div>
             </div>
 
-            <AnimatedTabPanel id={editorTabsId} value={viewMode} className={viewMode === 'editor' ? 'space-y-1.5' : 'space-y-2'}>
-              {viewMode === 'editor' ? <>
+            <AnimatedTabPanel id={editorTabsId} value={viewMode} className={expanded ? studio.contents : viewMode === 'editor' ? 'space-y-1.5' : 'space-y-2'}>
+              {usingWave ? (
+                <SubtitleWorkspace
+                  videoId={videoId}
+                  videoTitle={videoTitle}
+                  workspace={workspace}
+                  tracks={tracks}
+                  trackIndex={safeIdx}
+                  onTrackChange={setSelectedIdx}
+                  cues={parsedCues}
+                  filteredCues={filteredCues}
+                  search={timelineSearch}
+                  onSearch={setTimelineSearch}
+                  onUndo={activeUndo ? handleUndoTimeline : null}
+                  onInsert={cue => commitCueList([...parsedCues, cue], 'แทรกซับใหม่')}
+                  onEdit={(index, cue, group) => {
+                    const next = parsedCues.slice();
+                    next[index] = cue;
+                    commitCueList(next, `แก้ไขประโยค #${index + 1}`, group);
+                  }}
+                />
+              ) : viewMode === 'editor' ? <>
                 <textarea
                   rows={15}
                   value={activeTrack.srt || ''}
