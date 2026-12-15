@@ -401,12 +401,6 @@ export default function StudioSubtitlesTab({
   })();
   const pickedAiLangMeta = aiPicker?.lang ? getVideoLanguage(aiPicker.lang) : null;
 
-  const openAiLanguagePicker = (mode = 'resume') => {
-    setAiPicker((prev) =>
-      prev ? null : { lang: currentSpokenCode, mode }
-    );
-  };
-
   const handleDispatchSubtitleRun = async (resumeMode = 'resume', explicitLang = '') => {
     if (!onRegenerateSubtitles || isAiRunning) return;
     const chosenCode = normalizeVideoLanguageCode(explicitLang || currentSpokenCode);
@@ -479,7 +473,13 @@ export default function StudioSubtitlesTab({
               <button
                 type="button"
                 aria-expanded={Boolean(aiPicker)}
-                onClick={() => openAiLanguagePicker('resume')}
+                onClick={() => {
+                  if (aiPicker) {
+                    setAiPicker(null);
+                    return;
+                  }
+                  handleDispatchSubtitleRun('resume');
+                }}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                   aiPicker
                     ? 'bg-[#FF7A00] border-[#FF7A00] text-white'
