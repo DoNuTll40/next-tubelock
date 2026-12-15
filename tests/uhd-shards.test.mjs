@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  computeFhdShardPlan,
+  computeLaneShardPlan,
   computeQhdShardPlan,
   computeUhdShardPlan,
   getShardInitFileName,
@@ -14,6 +16,73 @@ import {
   parseHlsShardManifest,
   parseOnlyLanes,
 } from '../src/lib/uhdShards.mjs';
+
+test('1080p changes runner count only after each duration threshold, including at 48 fps', () => {
+  for (const [isHdr, fps, singleMinutes, doubleMinutes] of [
+    [false, 47.95, 60, 90],
+    [false, 48, 45, 70],
+    [true, 30, 30, 50],
+    [true, 60, 24, 40],
+  ]) {
+    const counts = (durationSec) => computeFhdShardPlan({ durationSec, isHdr, fps }).shardCount;
+    const single = singleMinutes * 60;
+    const double = doubleMinutes * 60;
+    assert.deepEqual(
+      [single, single + 0.5, double, double + 0.5].map(counts),
+      [1, 2, 2, 3],
+      `${isHdr ? 'HDR' : 'SDR'} at ${fps} fps`
+    );
+  }
+});
+
+test('1080p honors smaller runner limits and caps even long HDR encodes at three', () => {
+  const options = { durationSec: 4 * 3600, isHdr: true, fps: 60 };
+  assert.deepEqual(parseOnlyLanes('1080p, fhd, 2k'), ['fhd', 'qhd']);
+  assert.equal(computeFhdShardPlan({ durationSec: 0 }).isSharded, false);
+  assert.equal(computeFhdShardPlan({ ...options, maxShards: 1 }).shardCount, 1);
+  assert.equal(computeFhdShardPlan({ ...options, maxShards: 2 }).shardCount, 2);
+  const plan = computeLaneShardPlan({ ...options, lane: 'fhd', maxShards: 12 });
+  assert.equal(plan.lane, 'fhd');
+  assert.equal(plan.shardCount, 3);
+  assert.deepEqual(plan, computeFhdShardPlan(options));
+});
+
+test('1080p shards cover the whole source contiguously on 4s HLS boundaries', () => {
+  for (const durationSec of [3601, 5541]) {
+    const { shards, shardCount } = computeFhdShardPlan({ durationSec });
+    assert.equal(shards.length, durationSec === 3601 ? 2 : 3);
+    assert.equal(shards[0].startSec, 0);
+    assert.equal(shards.at(-1).endSec, null);
+    for (const [i, shard] of shards.entries()) {
+      assert.equal(shard.index, i);
+      assert.equal(shard.count, shardCount);
+      assert.equal(shard.startSec % 4, 0);
+      if (i) assert.equal(shard.startSec, shards[i - 1].endSec);
+      assert.equal(shard.durationSec, (shard.endSec ?? durationSec) - shard.startSec);
+      assert.ok(Math.abs(shard.durationSec - durationSec / shardCount) <= 4);
+    }
+  }
+});
+
+test('1080p SDR and HDR playlists keep their own segments and init files across both joins', () => {
+  for (const qualityName of ['1080p', '1080p_hdr']) {
+    const shards = [2, 0, 1].map((index) => parseHlsShardManifest([
+      '#EXTM3U',
+      `#EXT-X-MAP:URI="${getShardInitFileName(qualityName, index)}"`,
+      '#EXTINF:4.000000,',
+      `${getShardSegmentPrefix(qualityName, index)}000.m4s`,
+      '#EXT-X-ENDLIST',
+    ].join('\n'), { qualityName, shardIndex: index, shardCount: 3, isFmp4: true }));
+    const merged = mergeHlsShardManifests(shards);
+    assert.equal(merged.totalDurationSec, 12);
+    const parts = merged.playlistText.split('#EXT-X-DISCONTINUITY\n');
+    assert.equal(parts.length, 3);
+    for (const [i, part] of parts.entries()) {
+      assert.ok(part.includes(`#EXT-X-MAP:URI="init_${qualityName}_s${i}.mp4"\n`));
+      assert.ok(part.includes(`stream_${qualityName}_s${i}_000.m4s\n`));
+    }
+  }
+});
 
 test('computeUhdShardPlan keeps short 4K clips single-runner and shards long videos on 4s boundaries', () => {
   // Short 20m SDR -> 1 shard

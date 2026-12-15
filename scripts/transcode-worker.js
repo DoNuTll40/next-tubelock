@@ -5,7 +5,7 @@
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
  * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p/360p/480p for <=720p, 360p+480p for >=1080p) + Hi-Res FLAC
  * - Lane 2 (`hd`):       Pass 4 (720p HD dedicated)
- * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD dedicated)
+ * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, up to 3 parallel shards)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
  * - Lane 5 (`uhd`):      Pass 7 (2160p 4K dedicated — full 4 Cores / 16GB RAM, skips download if < 2160p)
  * - Finalize (`finalize`): Authoritative master.m3u8 sync + /raw/ cleanup (when AI workers idle) + 100% READY
@@ -50,32 +50,19 @@ const RAW_FILE_NAME = process.env.RAW_FILE_NAME || process.argv[3];
 const VIDEO_TITLE = process.env.VIDEO_TITLE || process.argv[4] || 'Untitled Video';
 const VERSION_ID = (process.env.VERSION_ID || '').trim();
 
+const LANE_TIERS = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
+const SHARDED_LANES = {
+    fhd: { number: 3, shortRes: '1080p', title: '1080p FHD' },
+    qhd: { number: 4, shortRes: '2K', title: '1440p 2K' },
+    uhd: { number: 5, shortRes: '4K', title: '2160p 4K' },
+};
 const VALID_LANES = new Set([
-    'all',
-    'fast_sd',
-    'hd',
-    'fhd',
-    'qhd',
-    'uhd',
-    'plan_qhd',
-    'merge_qhd',
-    'plan_uhd',
-    'merge_uhd',
-    'finalize',
+    'all', 'fast_sd', 'hd', 'finalize',
+    ...Object.keys(SHARDED_LANES).flatMap((lane) => [lane, `plan_${lane}`, `merge_${lane}`]),
 ]);
 const RAW_LANE = (process.env.TRANSCODE_LANE || 'all').trim().toLowerCase();
 const TRANSCODE_LANE = VALID_LANES.has(RAW_LANE) ? RAW_LANE : 'all';
-const IS_PARALLEL_LANE = [
-    'fast_sd',
-    'hd',
-    'fhd',
-    'qhd',
-    'uhd',
-    'plan_qhd',
-    'merge_qhd',
-    'plan_uhd',
-    'merge_uhd',
-].includes(TRANSCODE_LANE);
+const IS_PARALLEL_LANE = TRANSCODE_LANE !== 'all' && TRANSCODE_LANE !== 'finalize';
 const TRANSCODE_RUN_ID = (
     process.env.TRANSCODE_RUN_ID ||
     process.env.GITHUB_RUN_ID ||
@@ -86,7 +73,7 @@ const MERGE_EXISTING_QUALITIES =
     String(process.env.MERGE_EXISTING_QUALITIES || '').trim().toLowerCase() === 'true' ||
     Boolean(ONLY_LANE);
 
-// Optional 2K/4K sharding coordinates (populated by GitHub Actions matrix from `plan_qhd` / `plan_uhd`)
+// Optional 1080p/2K/4K coordinates from the GitHub Actions matrix.
 const RAW_SHARD_INDEX = process.env.SHARD_INDEX ?? process.env.UHD_SHARD_INDEX;
 const RAW_SHARD_COUNT = process.env.SHARD_COUNT ?? process.env.UHD_SHARD_COUNT;
 const RAW_SHARD_START = process.env.SHARD_START ?? process.env.UHD_SHARD_START;
@@ -108,7 +95,7 @@ const SHARD_END =
         ? Number(RAW_SHARD_END)
         : null;
 const ACTIVE_SHARD =
-    (TRANSCODE_LANE === 'qhd' || TRANSCODE_LANE === 'uhd') && SHARD_COUNT > 1
+    Object.hasOwn(SHARDED_LANES, TRANSCODE_LANE) && SHARD_COUNT > 1
         ? {
             index: SHARD_INDEX,
             count: SHARD_COUNT,
@@ -118,27 +105,21 @@ const ACTIVE_SHARD =
         }
         : null;
 
-// โหมดขนานหลายเครื่องจำกัดต่อเครื่อง (2 เมื่อแบ่ง 2K/4K shard, 3 สำหรับ lane ปกติ) ป้องกัน Microsoft Graph 429 Throttle
+// จำกัดการอัปโหลดต่อเครื่องเพื่อป้องกัน Microsoft Graph 429
 const UPLOAD_CONCURRENCY = ACTIVE_SHARD ? 2 : IS_PARALLEL_LANE ? 3 : 8;
 
 const LANE_DISPLAY_LABELS = {
     fast_sd: 'HLS Lane 1 (SD + Hi-Res)',
     hd: 'HLS Lane 2 (720p HD)',
-    fhd: 'HLS Lane 3 (1080p FHD)',
-    qhd: ACTIVE_SHARD && TRANSCODE_LANE === 'qhd'
-        ? `HLS Lane 4 (2K Shard ${ACTIVE_SHARD.label})`
-        : 'HLS Lane 4 (1440p 2K)',
-    uhd: ACTIVE_SHARD && TRANSCODE_LANE === 'uhd'
-        ? `HLS Lane 5 (4K Shard ${ACTIVE_SHARD.label})`
-        : 'HLS Lane 5 (2160p 4K)',
-    plan_qhd: 'HLS 2K Planner',
-    merge_qhd: 'HLS 2K Merger',
-    plan_uhd: 'HLS 4K Planner',
-    merge_uhd: 'HLS 4K Merger',
     finalize: 'HLS Finalize',
     all: 'HLS Engine',
 };
-const LANE_TIERS = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
+for (const [lane, { number, shortRes, title }] of Object.entries(SHARDED_LANES)) {
+    const label = ACTIVE_SHARD && TRANSCODE_LANE === lane ? `${shortRes} Shard ${ACTIVE_SHARD.label}` : title;
+    LANE_DISPLAY_LABELS[lane] = `HLS Lane ${number} (${label})`;
+    LANE_DISPLAY_LABELS[`plan_${lane}`] = `HLS ${shortRes} Planner`;
+    LANE_DISPLAY_LABELS[`merge_${lane}`] = `HLS ${shortRes} Merger`;
+}
 
 const DATABASE_URL = process.env.DATABASE_URL || '';
 const AZURE_TENANT_ID = (process.env.AZURE_TENANT_ID || '').replace(/['"]/g, '').trim();
@@ -147,7 +128,7 @@ const AZURE_CLIENT_SECRET = (process.env.AZURE_CLIENT_SECRET || '').replace(/['"
 let ONEDRIVE_USER_ID = (process.env.ONEDRIVE_USER_ID || '').replace(/['"]/g, '').trim();
 ONEDRIVE_USER_ID = ONEDRIVE_USER_ID.replace('@donuttll40.', '@donutll40.');
 
-if (!VIDEO_ID || (!RAW_FILE_NAME && !['finalize', 'merge_qhd', 'merge_uhd'].includes(TRANSCODE_LANE))) {
+if (!VIDEO_ID || (!RAW_FILE_NAME && TRANSCODE_LANE !== 'finalize' && !TRANSCODE_LANE.startsWith('merge_'))) {
     console.error('❌ Missing required parameters: VIDEO_ID and RAW_FILE_NAME must be provided.');
     process.exit(1);
 }
@@ -1971,6 +1952,11 @@ async function runHighQualityPass({
     const inputSeekArgs = isShardedPass && shardStartSec > 0 ? ['-ss', String(shardStartSec)] : [];
     const outputLimitArgs =
         isShardedPass && shardEndSec != null ? ['-t', String(shardEndSec - shardStartSec)] : [];
+    // Avoid adding the B-frame reorder delay again at each 1080p fMP4
+    // discontinuity. Keep both the tone-mapped and HDR tracks on the same clock.
+    const shardTimestampArgs = isShardedPass && lane === 'fhd' && useFmp4
+        ? ['-avoid_negative_ts', 'disabled', '-hls_segment_options', 'movflags=+negative_cts_offsets']
+        : [];
     const shardInfoSuffix = isShardedPass
         ? ` • Shard ${shardIdx + 1}/${shardCount} (${formatTime(shardStartSec)}–${shardEndSec != null ? formatTime(shardEndSec) : formatTime(duration)})`
         : '';
@@ -2003,6 +1989,7 @@ async function runHighQualityPass({
             ...audioArgs,
             '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod',
             '-hls_flags', 'independent_segments', '-hls_segment_type', 'fmp4',
+            ...shardTimestampArgs,
             '-hls_fmp4_init_filename', initFileName,
             '-hls_segment_filename', `${segmentPrefix}%03d.m4s`,
             playlistFileName,
@@ -2025,6 +2012,7 @@ async function runHighQualityPass({
             ...(useFmp4
                 ? [
                     '-hls_segment_type', 'fmp4',
+                    ...shardTimestampArgs,
                     '-hls_fmp4_init_filename', initFileName,
                     '-hls_segment_filename', `${segmentPrefix}%03d.m4s`,
                 ]
@@ -2918,7 +2906,7 @@ async function runDualRangeLanePass(params) {
 }
 
 /**
- * LANE 3 (`fhd`): Dedicated 1080p Full HD Runner (Pass 5 — SDR + HDR10 on HDR sources)
+ * LANE 3 (`fhd`): 1080p Full HD (Pass 5 — SDR + HDR10 on HDR sources)
  */
 async function runLaneFhd({
     driveId,
@@ -2942,6 +2930,7 @@ async function runLaneFhd({
         return;
     }
 
+    const shard = typeof ACTIVE_SHARD !== 'undefined' && TRANSCODE_LANE === 'fhd' ? ACTIVE_SHARD : null;
     await runDualRangeLanePass({
         lane: 'fhd',
         passLabel: 'Pass 5: 1080p Full HD',
@@ -2960,6 +2949,7 @@ async function runLaneFhd({
         masterPlaylistPath,
         meta,
         stagePrefix: '⚡ กำลังหั่น 1080p Full HD (คมชัด)',
+        shard,
     });
 }
 
@@ -3108,16 +3098,13 @@ async function saveProbeMetaToDb(meta) {
 }
 
 /**
- * PLANNER JOB (`plan_qhd` / `plan_uhd`):
- * Lightweight (~5-15s) planner that checks whether the source qualifies for 1440p 2K / 2160p 4K
- * and emits an optimal 4-second-aligned parallel shard matrix without downloading multi-GB raw files.
+ * Plan 1080p, 2K and 4K shards at 4-second boundaries without downloading the full source.
  */
 async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
-    const isQhd = targetLane === 'qhd';
-    const tier = isQhd ? LANE_TIERS.qhd : LANE_TIERS.uhd;
-    const shortRes = isQhd ? '2K' : '4K';
-    const laneTitle = isQhd ? 'Lane 4 (1440p 2K)' : 'Lane 5 (2160p 4K)';
-    const outputFlagKey = isQhd ? 'needs_qhd' : 'needs_uhd';
+    const tier = LANE_TIERS[targetLane];
+    const { number, shortRes, title } = SHARDED_LANES[targetLane];
+    const laneTitle = `Lane ${number} (${title})`;
+    const outputFlagKey = `needs_${targetLane}`;
 
     await ensureDbSchemaOnce();
     const token = await getGraphToken();
@@ -3157,13 +3144,15 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     };
 
     // 2. Multi-part upload (or remote probe missed): inspect DB probe_meta or existing metadata (e.g. re-run)
-    if (!srcWidth || !srcHeight) {
+    const needsFhdDuration = targetLane === 'fhd' && !durationSec && supportsRendition(srcWidth, srcHeight, tier);
+    if (!srcWidth || !srcHeight || needsFhdDuration) {
         const maxWaitMs = ONLY_LANE ? 10_000 : 10 * 60 * 1000;
         const deadline = Date.now() + maxWaitMs;
         while (Date.now() <= deadline) {
             const row = await readDbHints();
             const pm = row?.lane_progress?.probe_meta;
-            if (pm && Number(pm.srcWidth) > 0 && Number(pm.srcHeight) > 0) {
+            if (pm && Number(pm.srcWidth) > 0 && Number(pm.srcHeight) > 0 &&
+                (targetLane !== 'fhd' || pm.run_id === TRANSCODE_RUN_ID || ONLY_LANE)) {
                 srcWidth = Number(pm.srcWidth);
                 srcHeight = Number(pm.srcHeight);
                 durationSec = Number(pm.duration) || Number(row.duration) || 0;
@@ -3174,7 +3163,9 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
             }
             const dbDur = Number(row?.duration) || 0;
             const dbRes = String(row?.resolution || '').toLowerCase();
-            if (dbDur > 0 && dbRes) {
+            // A display label such as 1080p can describe a cropped 1920x800
+            // source. Wait for measured dimensions before splitting Full HD.
+            if (targetLane !== 'fhd' && dbDur > 0 && dbRes) {
                 const looks4k = /4k|2160/.test(dbRes);
                 const looks2k = /2k|1440/.test(dbRes);
                 srcWidth = looks4k ? 3840 : looks2k ? 2560 : 1920;
@@ -3193,15 +3184,17 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     }
 
     // 3. Fallback if dimensions still unavailable (e.g. standalone multi-part run before Lane 1)
-    if (!srcWidth || !srcHeight) {
-        srcWidth = isQhd ? 2560 : 3840;
-        srcHeight = isQhd ? 1440 : 2160;
+    if ((!srcWidth || !srcHeight) && targetLane !== 'fhd') {
+        srcWidth = Math.round(tier * 16 / 9);
+        srcHeight = tier;
         const gb = (rawSource.totalBytes || 0) / (1024 ** 3);
         durationSec = gb >= 8 ? 5400 : gb >= 4 ? 3000 : 1200;
         resolvedVia = 'size-fallback';
     }
 
-    if (!supportsRendition(srcWidth, srcHeight, tier)) {
+    // With no reliable probe, a single FHD runner checks the source locally.
+    // Guessing cut positions from file size can leave shards beyond EOF.
+    if (srcWidth && srcHeight && !supportsRendition(srcWidth, srcHeight, tier)) {
         await logger.log(
             `⏭️ [${shortRes} Planner] ข้าม ${laneTitle} เนื่องจากต้นฉบับ ${srcWidth}x${srcHeight} ต่ำกว่า ${tier}p (${resolvedVia})`
         );
@@ -3231,10 +3224,11 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     const fpsTag = Math.round(fps || 30) > 0 ? ` ${Math.round(fps)}fps` : '';
     const modeDesc = plan.isSharded
         ? `แบ่งหั่น ${shortRes} ขนาน ${plan.shardCount} เครื่อง (${plan.shards.map((s) => `${formatTime(s.startSec)}–${s.endSec != null ? formatTime(s.endSec) : formatTime(durationSec)}`).join(', ')})`
-        : `ใช้ ${shortRes} 1 เครื่องเดียว (คลิปสั้น ${formatTime(durationSec)} นาที)`;
-    await logger.log(
-        `🧩 [${shortRes} Planner] ${modeDesc} • ${srcWidth}x${srcHeight}${fpsTag}${isHdr ? ' HDR' : ' SDR'} (${resolvedVia})`
-    );
+        : `ใช้ ${shortRes} 1 เครื่องเดียว (${durationSec > 0 ? formatTime(durationSec) + ' นาที' : 'ยังไม่ทราบความยาว'})`;
+    const sourceDesc = resolvedVia
+        ? `${srcWidth}x${srcHeight}${fpsTag}${isHdr ? ' HDR' : ' SDR'} (${resolvedVia})`
+        : 'ตรวจสเปกหลังดาวน์โหลด';
+    await logger.log(`🧩 [${shortRes} Planner] ${modeDesc} • ${sourceDesc}`);
 
     writeGithubOutput({
         [outputFlagKey]: 'true',
@@ -3264,17 +3258,14 @@ async function fetchStreamJsonFile(driveId, streamFolderId, fileName) {
 }
 
 /**
- * MERGE JOB (`merge_qhd` / `merge_uhd`):
- * Runs in ~15 seconds after all parallel 2K/4K shards succeed.
+ * Merge a rendition after all its parallel shards succeed.
  * Stitches `shard_{tier}_s0.json ... shard_{tier}_s{N-1}.json` (and `_hdr` if HDR) into
  * seamless VOD `.m3u8`, updates `master.m3u8`, and deletes temp shard JSONs.
  */
 async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane = 'uhd' }) {
-    const isQhd = targetLane === 'qhd';
-    const baseQuality = isQhd ? '1440p' : '2160p';
-    const candidateQualities = isQhd ? ['1440p', '1440p_hdr'] : ['2160p', '2160p_hdr'];
-    const shortRes = isQhd ? '2K' : '4K';
-    const displayRes = isQhd ? '2K QHD' : '4K UHD';
+    const baseQuality = `${LANE_TIERS[targetLane]}p`;
+    const candidateQualities = [baseQuality, `${baseQuality}_hdr`];
+    const { shortRes, title: displayRes } = SHARDED_LANES[targetLane];
 
     await ensureDbSchemaOnce();
     if (SHARD_COUNT <= 1) {
@@ -3294,36 +3285,32 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
     const qualitiesToRegister = [];
     const tempItemIdsToDelete = [];
     let latestVideoMeta = null;
-    let mergedSummaryParts = [];
+    const mergedSummaryParts = [];
 
     for (const qualityName of candidateQualities) {
+        // Dual-range inputs produce an SDR fMP4 rendition AND a matching HDR
+        // rendition. Ordinary SDR inputs use TS and have no HDR shards.
+        if (qualityName !== baseQuality && !qualitiesToRegister[0].is_fmp4) break;
         const fetched = await Promise.all(
             Array.from({ length: SHARD_COUNT }, (_, idx) =>
                 fetchStreamJsonFile(driveId, streamFolderId, getShardManifestFileName(qualityName, idx))
             )
         );
-        const present = fetched.filter(Boolean);
-        if (present.length === 0) {
-            if (qualityName === baseQuality) {
-                throw new Error(`ไม่พบไฟล์ shard manifest สำหรับ ${baseQuality} บน OneDrive (คาดหวัง ${SHARD_COUNT} ส่วน)`);
+        const manifests = fetched.map((entry, index) => {
+            const shard = entry?.data;
+            if (!shard || shard.runId !== TRANSCODE_RUN_ID || shard.shardCount !== SHARD_COUNT ||
+                shard.shardIndex !== index || shard.qualityName !== qualityName || shard.qualityMeta?.name !== qualityName) {
+                throw new Error(`ไม่พบ Shard ${index + 1}/${SHARD_COUNT} ของ ${qualityName} ที่ตรงกับรอบงานนี้`);
             }
-            continue;
-        }
-        if (present.length !== SHARD_COUNT) {
-            throw new Error(`Shard ของ ${qualityName} ไม่ครบ: พบ ${present.length}/${SHARD_COUNT} ส่วน`);
-        }
-
-        const manifests = present.map((p) => p.data);
+            return shard;
+        });
         const mergedPlaylist = mergeHlsShardManifests(manifests);
         const outPlaylistName = `${qualityName}.m3u8`;
         const outPlaylistPath = path.join(hlsOutputDir, outPlaylistName);
         fs.writeFileSync(outPlaylistPath, mergedPlaylist.playlistText, 'utf8');
-        await uploadFileToOneDrive(driveId, streamFolderId, outPlaylistName, outPlaylistPath);
-
-        const qMeta = manifests[0].qualityMeta;
-        if (qMeta) qualitiesToRegister.push(qMeta);
+        qualitiesToRegister.push(manifests[0].qualityMeta);
         if (manifests[0].videoMeta) latestVideoMeta = manifests[0].videoMeta;
-        for (const p of present) {
+        for (const p of fetched) {
             if (p.itemId) tempItemIdsToDelete.push(p.itemId);
         }
         mergedSummaryParts.push(
@@ -3331,8 +3318,10 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
         );
     }
 
-    if (qualitiesToRegister.length === 0) {
-        throw new Error(`ไม่สามารถรวมความละเอียด ${baseQuality} จาก shards ได้`);
+    // Validate every required shard before replacing any published playlist.
+    for (const quality of qualitiesToRegister) {
+        const name = `${quality.name}.m3u8`;
+        await uploadFileToOneDrive(driveId, streamFolderId, name, path.join(hlsOutputDir, name));
     }
 
     const merged = await registerQualitiesAndPublishMaster(
@@ -3385,7 +3374,9 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
     const laneResults = {
         fast_sd: (process.env.LANE_FAST_SD_RESULT || 'success').trim().toLowerCase(),
         hd: (process.env.LANE_HD_RESULT || 'success').trim().toLowerCase(),
+        plan_fhd: (process.env.LANE_PLAN_FHD_RESULT || 'success').trim().toLowerCase(),
         fhd: (process.env.LANE_FHD_RESULT || 'success').trim().toLowerCase(),
+        merge_fhd: (process.env.LANE_MERGE_FHD_RESULT || 'success').trim().toLowerCase(),
         plan_qhd: (process.env.LANE_PLAN_QHD_RESULT || 'success').trim().toLowerCase(),
         qhd: (process.env.LANE_QHD_RESULT || 'success').trim().toLowerCase(),
         merge_qhd: (process.env.LANE_MERGE_QHD_RESULT || 'success').trim().toLowerCase(),
@@ -3535,22 +3526,16 @@ async function main() {
             await runFinalize({ driveId, streamFolderName, masterPlaylistPath, tempDir });
             return;
         }
-        if (TRANSCODE_LANE === 'plan_qhd') {
-            await runPlanShardedLane({ driveId, targetLane: 'qhd' });
+        if (TRANSCODE_LANE.startsWith('plan_')) {
+            await runPlanShardedLane({ driveId, targetLane: TRANSCODE_LANE.slice('plan_'.length) });
             return;
         }
-        if (TRANSCODE_LANE === 'merge_qhd') {
+        if (TRANSCODE_LANE.startsWith('merge_')) {
             fs.mkdirSync(tempDir, { recursive: true });
-            await runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane: 'qhd' });
-            return;
-        }
-        if (TRANSCODE_LANE === 'plan_uhd') {
-            await runPlanShardedLane({ driveId, targetLane: 'uhd' });
-            return;
-        }
-        if (TRANSCODE_LANE === 'merge_uhd') {
-            fs.mkdirSync(tempDir, { recursive: true });
-            await runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane: 'uhd' });
+            await runMergeShardedLane({
+                driveId, streamFolderName, masterPlaylistPath, tempDir,
+                targetLane: TRANSCODE_LANE.slice('merge_'.length),
+            });
             return;
         }
 

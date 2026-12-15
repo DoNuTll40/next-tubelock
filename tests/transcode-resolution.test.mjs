@@ -17,6 +17,9 @@ import {
   supportsRendition,
 } from '../src/lib/transcodeResolution.mjs';
 import { detectResolutionLabel } from '../src/lib/videoUtils.js';
+import {
+  computeLaneShardPlan, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix,
+} from '../src/lib/uhdShards.mjs';
 
 const workerSource = readFileSync(new URL('../scripts/transcode-worker.js', import.meta.url), 'utf8');
 const laneTiers = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
@@ -265,6 +268,105 @@ test('the 2K worker skips portrait Full HD before downloading the source', async
   assert.deepEqual(updateLaneProgress.mock.calls.map(({ arguments: args }) => args), [[
     { lane: 'qhd', lanePct: 100, status: 'PROCESSING', stageDetail: null },
   ]]);
+});
+
+test('the 1080p planner emits GitHub matrix ranges for long sources and skips smaller inputs', async () => {
+  let output;
+  const meta = { hasDimensions: true, srcWidth: 3840, srcHeight: 2160, fps: 59.94, duration: 6625 };
+  const { runPlanShardedLane } = loadWorkerFunctions(['runPlanShardedLane'], {
+    LANE_TIERS: laneTiers,
+    SHARDED_LANES: { fhd: { number: 3, shortRes: '1080p', title: '1080p FHD' } },
+    RAW_FILE_NAME: 'source.mp4',
+    ensureDbSchemaOnce: async () => {},
+    getGraphToken: async () => '',
+    locateRawSourceOnOneDrive: async () => ({ downloadUrl: 'source.mp4' }),
+    probeVideo: async () => meta,
+    parseProbeMeta: (probe) => probe,
+    supportsRendition,
+    computeLaneShardPlan,
+    formatTime: String,
+    logger: { log: async () => {} },
+    updateLaneProgress: async () => {},
+    writeGithubOutput: (data) => { output = data; },
+  });
+  await runPlanShardedLane({ targetLane: 'fhd' });
+  assert.equal(output.needs_fhd, 'true');
+  assert.equal(output.shard_count, '3');
+  assert.deepEqual(JSON.parse(output.shard_matrix).map((s) => [s.startSec, s.endSecStr]), [
+    [0, '2208'], [2208, '4416'], [4416, ''],
+  ]);
+
+  Object.assign(meta, { srcWidth: 720, srcHeight: 1280 });
+  await runPlanShardedLane({ targetLane: 'fhd' });
+  assert.equal(output.needs_fhd, 'false');
+  assert.equal(output.shard_count, '0');
+  assert.equal(JSON.parse(output.shard_matrix)[0].label, 'skip');
+});
+
+test('both 1080p passes use the same shard and keep the single-runner rate control', async () => {
+  const shard = { index: 1, count: 3, startSec: 2208, endSec: 4416 };
+  const passes = [];
+  const manifests = [];
+  const { runLaneFhd } = loadWorkerFunctions(['runLaneFhd', 'runDualRangeLanePass', 'runHighQualityPass'], {
+    LANE_TIERS: laneTiers, TRANSCODE_LANE: 'fhd', ACTIVE_SHARD: shard,
+    TRANSCODE_RUN_ID: 'current',
+    path, supportsRendition, getRenditionDimensions, getShardInitFileName, getShardManifestFileName,
+    getShardSegmentPrefix, formatTime: String,
+    buildAudioEncodeArgs: () => ['-an'],
+    buildHlsKeyframeArgs: () => [],
+    buildX265HdrParams: () => '',
+    buildHdrToSdrToneMapChain: () => 'null',
+    logger: { log: async () => {} },
+    runFFmpeg: async (args) => { passes.push(args); },
+    fs: {
+      readFileSync: () => '',
+      writeFileSync: (_file, data) => { manifests.push(JSON.parse(data)); },
+      unlinkSync() {},
+      readdirSync: () => [],
+    },
+    parseHlsShardManifest: (_, params) => ({ ...params, segments: [{}], totalDurationSec: 2208 }),
+    uploadBatchFilesAndCleanup: async () => {},
+    registerQualitiesAndPublishMaster: () => assert.fail('Shards must wait for the merger'),
+  });
+  await runLaneFhd({
+    rawFilePath: 'source.mp4', hlsOutputDir: 'work',
+    meta: { srcWidth: 3840, srcHeight: 2160, isHdr: true, duration: 6625 },
+  });
+  assert.deepEqual(manifests.map((m) => [m.qualityName, m.shardIndex, m.shardCount, m.qualityMeta.bitrate]),
+    [['1080p', 1, 3, 8500000], ['1080p_hdr', 1, 3, 8500000]]);
+  assert.equal(passes.length, 2);
+  for (const [i, args] of passes.entries()) {
+    const value = (flag) => args[args.indexOf(flag) + 1];
+    assert.deepEqual(['-ss', '-t', '-b:v', '-maxrate', '-bufsize'].map(value),
+      ['2208', '2208', '8500k', '11000k', '16000k']);
+    assert.deepEqual(['-c:v', '-preset', '-pix_fmt'].map(value),
+      i ? ['libx265', 'faster', 'yuv420p10le'] : ['libx264', 'fast', 'yuv420p']);
+    assert.equal(value('-avoid_negative_ts'), 'disabled');
+    assert.equal(value('-hls_segment_options'), 'movflags=+negative_cts_offsets');
+    assert.equal(value('-hls_fmp4_init_filename'), `init_${manifests[i].qualityName}_s1.mp4`);
+    assert.equal(args.at(-1), `${manifests[i].qualityName}_s1.m3u8`);
+  }
+});
+
+test('a stale 1080p shard cannot replace a published playlist', async () => {
+  const { runMergeShardedLane } = loadWorkerFunctions(['runMergeShardedLane'], {
+    LANE_TIERS: laneTiers, SHARDED_LANES: { fhd: { shortRes: '1080p', title: '1080p FHD' } },
+    TRANSCODE_RUN_ID: 'current', SHARD_COUNT: 2,
+    versionNum: null, vidNum: 952,
+    ensureDbSchemaOnce: async () => {},
+    sql: async () => [{ onedrive_folder_id: 'test' }],
+    path, fs: { mkdirSync() {} },
+    getShardManifestFileName,
+    fetchStreamJsonFile: async (_drive, _folder, name) => {
+      const index = name === 'shard_1080p_s0.json' ? 0 : 1;
+      return { data: {
+        runId: index ? 'previous' : 'current', shardIndex: index, shardCount: 2,
+        qualityName: '1080p', qualityMeta: { name: '1080p' },
+      } };
+    },
+    uploadFileToOneDrive: () => assert.fail('Unexpected playlist update'),
+  });
+  await assert.rejects(runMergeShardedLane({ targetLane: 'fhd', tempDir: 'work' }), /Shard 2\/2.*1080p/);
 });
 
 test('the 1080p portrait source skips 2K and 4K and publishes its 1080×1920 rendition', async (t) => {

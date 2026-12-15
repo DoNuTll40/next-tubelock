@@ -1,16 +1,21 @@
 /**
- * Sharded Parallel High-Resolution (1440p 2K QHD & 2160p 4K UHD) HLS Planner & Seamless Playlist Merger
- *
- * Splits long 2K/4K videos (including 60fps sources) across multiple parallel GitHub Actions
- * runners along exact 4-second HLS segment boundaries so full high-sharpness encoding
- * (`-preset fast` SDR and `libx265` True HDR10) always finishes well within the 6-hour runner timeout.
+ * Split long 1080p, 1440p and 2160p encodes across GitHub Actions runners
+ * on 4-second HLS segment boundaries, then merge their playlists.
  */
 
 export const DEFAULT_HLS_SEGMENT_SEC = 4;
+export const DEFAULT_MAX_FHD_SHARDS = 3;
 export const DEFAULT_MAX_QHD_SHARDS = 6;
 export const DEFAULT_MAX_UHD_SHARDS = 8;
 
 const LANE_SHARD_PROFILES = {
+  fhd: {
+    defaultMaxShards: DEFAULT_MAX_FHD_SHARDS,
+    sdr: { singleThresholdSec: 60 * 60, targetPerShardSec: 45 * 60 },
+    sdrHighFps: { singleThresholdSec: 45 * 60, targetPerShardSec: 35 * 60 },
+    hdr: { singleThresholdSec: 30 * 60, targetPerShardSec: 25 * 60 },
+    hdrHighFps: { singleThresholdSec: 24 * 60, targetPerShardSec: 20 * 60 },
+  },
   qhd: {
     defaultMaxShards: DEFAULT_MAX_QHD_SHARDS,
     sdr: { singleThresholdSec: 50 * 60, targetPerShardSec: 35 * 60 },
@@ -61,7 +66,7 @@ export function parseOnlyLanes(rawInput) {
 }
 
 /**
- * Computes optimal 4-second-aligned shards for 1440p 2K (`qhd`) or 2160p 4K (`uhd`) transcoding.
+ * Computes 4-second-aligned shards for `fhd`, `qhd` or `uhd` transcoding.
  * Adjusts shard targets automatically for Dual-Range HDR and high-framerate (>= 48 fps) sources.
  */
 export function computeLaneShardPlan({
@@ -72,11 +77,13 @@ export function computeLaneShardPlan({
   maxShards,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
 } = {}) {
-  const normalizedLane = String(lane || 'uhd').trim().toLowerCase() === 'qhd' ? 'qhd' : 'uhd';
+  const requestedLane = String(lane).trim().toLowerCase();
+  const normalizedLane = Object.hasOwn(LANE_SHARD_PROFILES, requestedLane) ? requestedLane : 'uhd';
   const profile = LANE_SHARD_PROFILES[normalizedLane];
   const duration = Math.max(0, Number(durationSec) || 0);
   const segDur = Math.max(1, Math.round(Number(segmentDurationSec) || DEFAULT_HLS_SEGMENT_SEC));
-  const cap = Math.max(1, Math.min(12, Math.floor(Number(maxShards) || profile.defaultMaxShards)));
+  const limit = normalizedLane === 'fhd' ? DEFAULT_MAX_FHD_SHARDS : 12;
+  const cap = Math.max(1, Math.min(limit, Math.floor(Number(maxShards) || profile.defaultMaxShards)));
   const isHighFps = Number(fps) >= 48;
 
   const timing = isHdr
@@ -152,6 +159,10 @@ export function computeUhdShardPlan(options = {}) {
  */
 export function computeQhdShardPlan(options = {}) {
   return computeLaneShardPlan({ ...options, lane: 'qhd' });
+}
+
+export function computeFhdShardPlan(options = {}) {
+  return computeLaneShardPlan({ ...options, lane: 'fhd' });
 }
 
 export function getShardSegmentPrefix(qualityName, shardIndex) {
