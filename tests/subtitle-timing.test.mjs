@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { transcriptToCues } from '../scripts/gemini-transcribe.js';
+import {
+  transcriptToCues,
+  throttleInterjectionStreaks,
+} from '../scripts/gemini-transcribe.js';
 import { flattenCheckpointCues } from '../src/lib/subtitleCheckpoint.mjs';
-import { cuesToSrt, fitGeneratedCueTiming, parseSrtCues } from '../src/lib/subtitleUtils.js';
+import {
+  cueDisplayUnits,
+  cuesToSrt,
+  fitGeneratedCueTiming,
+  neededReadingMs,
+  parseSrtCues,
+} from '../src/lib/subtitleUtils.js';
 import { normalizeSubtitleTracks } from '../src/lib/videoEditorUtils.js';
 import { findActiveSubtitleCue, parseSubtitleCues } from '../src/components/player/playerUtils.js';
 
@@ -106,4 +115,117 @@ test('legacy automatic SRT and VTT stay readable in playback while manual timing
     }
   }
   assert.equal(findActiveSubtitleCue(parseSubtitleCues(srt, tracks[2]), 2.4), null);
+});
+
+test('clamps stretched final-syllable silence offsets so Japanese replies stay intact and do not linger', () => {
+  const cues = fitGeneratedCueTiming(transcript([
+    ['え。', 0, 5.76],
+    ['は', 5.76, 5.88],
+    ['い。', 5.88, 10.8],
+    ['う', 10.8, 10.92],
+    ['ん。', 10.92, 23.28],
+  ]));
+  assert.deepEqual(cues, [
+    { startMs: 0, endMs: 1500, text: 'え。' },
+    { startMs: 5760, endMs: 7260, text: 'はい。' },
+    { startMs: 10800, endMs: 12300, text: 'うん。' },
+  ]);
+});
+
+test('keeps Japanese inflections intact and breaks cleanly at sentence punctuation instead of mid-word', () => {
+  const cues = transcript([
+    ['本当に、', 0, 0.9], ['おめでとう', 0.9, 1.5], ['ご', 1.5, 1.65], ['ざ', 1.65, 1.8], ['い', 1.8, 1.95], ['ます。', 1.95, 2.3],
+    ['おめでとう', 2.3, 3.0], ['ござい', 3.0, 3.5], ['ます', 3.5, 3.8], ['って', 3.8, 4.0], ['なん', 4.0, 4.3], ['ですか?', 4.3, 4.7],
+    ['今までの', 4.7, 5.2], ['人生', 5.2, 5.6], ['で', 5.6, 5.75], ['なか', 5.75, 6.0], ['っ', 6.0, 6.1], ['た', 6.1, 6.25], ['ので', 6.25, 6.6],
+  ]);
+  assert.deepEqual(cues.map((cue) => cue.text), [
+    '本当に、おめでとうございます。',
+    'おめでとうございますってなんですか?',
+    '今までの人生でなかったので',
+  ]);
+});
+
+test('respects CJK display-unit limits by splitting dense 60-char Japanese speech into readable cues', () => {
+  const cues = transcript([
+    ['はい。', 0, 0.2], ['で、', 0.2, 0.35], ['1回', 0.35, 0.55], ['試して', 0.55, 0.85], ['みない', 0.85, 1.1],
+    ['っていう', 1.1, 1.3], ['提案を', 1.3, 1.55], ['したら', 1.55, 1.75], ['はい。', 1.75, 1.9],
+    ['ね。', 1.9, 2.0], ['うんとは', 2.0, 2.2], ['言わなかったけど、', 2.2, 2.45],
+    ['今日ここに', 2.45, 2.6], ['来てくれてる', 2.6, 2.72], ['ってことは', 2.72, 2.78], ['はい。', 2.78, 2.82],
+  ]);
+  assert.ok(cues.length >= 2);
+  for (const cue of cues) {
+    assert.ok(cueDisplayUnits(cue.text) <= 64, `cue exceeded CJK unit budget: ${cue.text}`);
+  }
+  const joined = cues.map((cue) => cue.text.replace(/\s+/g, '')).join('');
+  assert.equal(joined, 'はい。で、1回試してみないっていう提案をしたらはい。ね。うんとは言わなかったけど、今日ここに来てくれてるってことははい。');
+});
+
+test('collapses stalled hallucination loops while preserving every embedded spoken sentence and lexical emphasis', () => {
+  const stalledTokens = [
+    ...Array.from({ length: 11 }, () => ['あ。', 0.1, 0.2]),
+    ['出してください。', 0.1, 0.2],
+    ...Array.from({ length: 20 }, () => ['あ。', 0.1, 0.2]),
+    ['うん。', 0.1, 0.2], ['うん。', 0.1, 0.2], ['あ。', 0.1, 0.2], ['うん。', 0.1, 0.2],
+    ...Array.from({ length: 24 }, () => ['あ。', 0.1, 0.2]),
+    ['いっちゃった。', 0.1, 0.2],
+    ...Array.from({ length: 3 }, () => ['あ。', 0.1, 0.2]),
+    ['まんこ出して。', 0.1, 0.2], ['冷やしてごらん。', 0.1, 0.2],
+    ['あ。', 0.1, 0.2], ['あ。', 0.1, 0.2],
+    ['あ。', 2.26, 2.5],
+  ];
+  const cues = fitGeneratedCueTiming(transcript(stalledTokens));
+  assert.ok(cues.length >= 2);
+  for (const cue of cues) {
+    assert.ok(cueDisplayUnits(cue.text) <= 64, `stalled cue overflowed: ${cue.text}`);
+    assert.doesNotMatch(cue.text, /(?:あ。\s*){3,}/);
+  }
+  const combined = cues.map((cue) => cue.text).join(' ');
+  assert.match(combined, /出してください。/);
+  assert.match(combined, /いっちゃった。/);
+  assert.match(combined, /まんこ出して。/);
+  assert.match(combined, /冷やしてごらん。/);
+
+  // Real lexical emphasis (#202 and #1419) must never be collapsed.
+  const emphasis = transcript([
+    ['私を追ってるのか。', 0, 1.0],
+    ['そうそうそうそうそう。', 1.0, 2.2],
+    ['なるほどね。', 2.2, 3.2],
+    ['行く、', 5.0, 5.4], ['行く、', 5.4, 5.8], ['行く。', 5.8, 6.3],
+  ]);
+  const emphasisJoined = emphasis.map((cue) => cue.text).join(' ');
+  assert.match(emphasisJoined, /そうそうそうそうそう。/);
+  assert.match(emphasisJoined, /行く、行く、行く。/);
+});
+
+test('paces uninterrupted pure-interjection streaks without dropping conversational replies', () => {
+  const streak20 = Array.from({ length: 20 }, (_, i) => ['ああ。', i, i + 0.25]);
+  const paced = transcript(streak20);
+  assert.equal(paced.length, 5);
+  for (let i = 2; i < paced.length; i++) {
+    assert.ok(paced[i].startMs - paced[i - 1].startMs >= 4500);
+  }
+  // Cross-chunk re-application must be idempotent.
+  assert.deepEqual(throttleInterjectionStreaks(paced), paced);
+
+  const interleaved = transcript([
+    ['大丈夫?', 0, 0.8], ['うん。', 1.6, 1.9],
+    ['痛くない?', 3.0, 3.8], ['うん。', 4.6, 4.9],
+    ['よかった。', 6.0, 6.8], ['ああ。', 7.6, 7.9],
+  ]);
+  assert.equal(interleaved.length, 6);
+  assert.deepEqual(interleaved.map((cue) => cue.text), [
+    '大丈夫?', 'うん。', '痛くない?', 'うん。', 'よかった。', 'ああ。',
+  ]);
+});
+
+test('extends longer cues into available silence based on reading speed while capping hang time', () => {
+  const longText = '分かりやすく言うと何て言うんですか?';
+  assert.ok(neededReadingMs(longText) > 2500);
+  const timed = fitGeneratedCueTiming([
+    { startMs: 1000, endMs: 2500, text: longText },
+    { startMs: 8100, endMs: 9000, text: 'はい。' },
+  ]);
+  assert.equal(timed[0].startMs, 1000);
+  assert.equal(timed[0].endMs, 1000 + neededReadingMs(longText));
+  assert.equal(timed[1].endMs, 9600);
 });

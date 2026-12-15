@@ -217,6 +217,45 @@ export function cuesToSrt(cues) {
 }
 
 export const MIN_GENERATED_CUE_MS = 1500;
+const MAX_READING_HOLD_MS = 4500;
+const MAX_SILENCE_EXTEND_MS = 1800;
+
+const CJK_UNIT_RE = /[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF01-\uFF60]/;
+const HANGUL_UNIT_RE = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
+const THAI_COMBINING_RE = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/;
+const THAI_CHAR_RE = /[\u0E00-\u0E7F]/;
+
+/**
+ * Script-weighted visual width/density units for subtitle readability:
+ * - CJK (Japanese/Chinese): 2.0 units per character (64 units = 32 chars)
+ * - Korean Hangul: 1.7 units per character (~37 chars)
+ * - Thai combining vowels/tone marks: 0 units; Thai base chars: 1.3 units (~49 base chars)
+ * - Latin/ASCII/numbers/spaces: 1.0 unit (64 units = 64 chars)
+ */
+export function cueDisplayUnits(text) {
+  let units = 0;
+  for (const ch of String(text || '')) {
+    if (THAI_COMBINING_RE.test(ch)) continue;
+    if (CJK_UNIT_RE.test(ch)) units += 2;
+    else if (HANGUL_UNIT_RE.test(ch)) units += 1.7;
+    else if (THAI_CHAR_RE.test(ch)) units += 1.3;
+    else units += 1;
+  }
+  return units;
+}
+
+/**
+ * Minimum comfortable on-screen reading time in milliseconds for a cue.
+ * Short cues keep the standard 1500ms floor; longer lines scale up to 4500ms.
+ */
+export function neededReadingMs(text) {
+  const units = cueDisplayUnits(String(text || '').trim());
+  if (units <= 0) return MIN_GENERATED_CUE_MS;
+  return Math.max(
+    MIN_GENERATED_CUE_MS,
+    Math.min(MAX_READING_HOLD_MS, Math.round(units * 72 + 350))
+  );
+}
 
 // Run after joining audio chunks so even the last word of a chunk can use
 // available silence, without delaying the next line or exceeding the audio.
@@ -237,7 +276,10 @@ export function fitGeneratedCueTiming(cues, audioEndMs = Infinity) {
   for (let i = 0; i < timed.length; i++) {
     const cue = timed[i];
     const limit = timed[i + 1]?.startMs ?? audioEndMs;
-    cue.endMs = Math.min(limit, Math.max(cue.endMs, cue.startMs + MIN_GENERATED_CUE_MS));
+    const targetDuration = neededReadingMs(cue.text);
+    const maxExtension = Math.max(cue.startMs + MIN_GENERATED_CUE_MS, cue.endMs + MAX_SILENCE_EXTEND_MS);
+    const desiredEnd = Math.min(maxExtension, Math.max(cue.endMs, cue.startMs + targetDuration));
+    cue.endMs = Math.min(limit, desiredEnd);
   }
   return timed;
 }

@@ -18,7 +18,12 @@ import { pipeline } from 'node:stream/promises';
 import { neon } from '@neondatabase/serverless';
 import { SUBTITLE_THAI_TRANSLATE_PROMPT } from '../src/lib/subtitlePrompts.js';
 import { getVideoLanguage, normalizeVideoLanguageCode } from '../src/lib/videoLanguages.js';
-import { transcribeAudio, transcribeWithAutoSplit, TRANSCRIBE_MODEL } from './gemini-transcribe.js';
+import {
+  transcribeAudio,
+  transcribeWithAutoSplit,
+  throttleInterjectionStreaks,
+  TRANSCRIBE_MODEL,
+} from './gemini-transcribe.js';
 import {
   SUBTITLE_CHECKPOINT_FILE,
   MAX_RETRY_AFTER_WAIT_SEC,
@@ -1314,7 +1319,7 @@ async function generateSubtitlesWithGemini(
   }
 
   const allOriginalCues = fitGeneratedCueTiming(
-    flattenCheckpointCues(checkpoint, totalChunks),
+    throttleInterjectionStreaks(flattenCheckpointCues(checkpoint, totalChunks)),
     Math.round(audioDurationSec * 1000)
   );
   const chunkLangVotes = [];
