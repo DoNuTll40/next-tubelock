@@ -92,10 +92,7 @@ function segmentWords(words) {
   return cues;
 }
 
-export function transcriptToCues(interaction, offsetMs = 0) {
-  if (interaction.status !== 'completed') {
-    throw new Error(`Transcription status: ${interaction.status || 'unknown'}`);
-  }
+function extractCuesFromSteps(interaction, offsetMs = 0) {
   const content = (interaction.steps ?? [])
     .filter((step) => step.type === 'model_output')
     .flatMap((step) => step.content ?? [])
@@ -134,6 +131,88 @@ export function transcriptToCues(interaction, offsetMs = 0) {
     throw new Error('Transcription returned text without word timestamps');
   }
   return segmentWords(words);
+}
+
+export function transcriptToCues(interaction, offsetMs = 0) {
+  if (interaction.status !== 'completed') {
+    const reason = String(interaction.incomplete_details?.reason || interaction.error?.message || '').trim();
+    const err = new Error(`Transcription status: ${interaction.status || 'unknown'}${reason ? ` (${reason})` : ''}`);
+    err.transcriptionStatus = interaction.status || 'unknown';
+    err.model = TRANSCRIBE_MODEL;
+    if (interaction.status === 'incomplete') {
+      try {
+        err.partialCues = extractCuesFromSteps(interaction, offsetMs);
+      } catch (_) {
+        err.partialCues = [];
+      }
+    }
+    throw err;
+  }
+  return extractCuesFromSteps(interaction, offsetMs);
+}
+
+export async function transcribeWithAutoSplit({
+  startSec,
+  endSec,
+  readAudio,
+  sliceSubChunk,
+  transcribe,
+  minSplitSec = 90,
+  onSplit,
+  onPartialFallback,
+}) {
+  try {
+    const audio = await readAudio();
+    return await transcribe(audio, Math.round(startSec * 1000));
+  } catch (err) {
+    if (err?.transcriptionStatus !== 'incomplete') throw err;
+
+    const spanSec = Math.max(0, Number(endSec) - Number(startSec));
+    if (spanSec < minSplitSec * 2) {
+      const recovered = Array.isArray(err.partialCues) ? err.partialCues : [];
+      await onPartialFallback?.({ startSec, endSec, recoveredCount: recovered.length, reason: err.message });
+      return recovered;
+    }
+
+    const midSec = Number((Number(startSec) + spanSec / 2).toFixed(3));
+    await onSplit?.({ startSec, midSec, endSec, reason: err.message });
+
+    const leftSub = await sliceSubChunk(startSec, midSec);
+    let leftCues;
+    try {
+      leftCues = await transcribeWithAutoSplit({
+        startSec,
+        endSec: midSec,
+        readAudio: leftSub.readAudio,
+        sliceSubChunk,
+        transcribe,
+        minSplitSec,
+        onSplit,
+        onPartialFallback,
+      });
+    } finally {
+      await leftSub.cleanup?.();
+    }
+
+    const rightSub = await sliceSubChunk(midSec, endSec);
+    let rightCues;
+    try {
+      rightCues = await transcribeWithAutoSplit({
+        startSec: midSec,
+        endSec,
+        readAudio: rightSub.readAudio,
+        sliceSubChunk,
+        transcribe,
+        minSplitSec,
+        onSplit,
+        onPartialFallback,
+      });
+    } finally {
+      await rightSub.cleanup?.();
+    }
+
+    return [...leftCues, ...rightCues];
+  }
 }
 
 export async function transcribeAudio(audio, offsetMs, apiKey, request, { languageCode = '' } = {}) {

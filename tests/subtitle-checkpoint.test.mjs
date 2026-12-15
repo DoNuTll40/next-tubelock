@@ -13,7 +13,7 @@ import {
   parseRetryAfterSeconds,
   summarizeCheckpoint,
 } from '../src/lib/subtitleCheckpoint.mjs';
-import { TRANSCRIBE_MODEL, transcribeAudio } from '../scripts/gemini-transcribe.js';
+import { TRANSCRIBE_MODEL, transcribeAudio, transcribeWithAutoSplit, transcriptToCues } from '../scripts/gemini-transcribe.js';
 
 test('parseRetryAfterSeconds handles numeric headers, HTTP dates, and Gemini JSON retryDelay', () => {
   const nowMs = Date.parse('2026-12-04T09:32:44.000Z');
@@ -197,4 +197,89 @@ test('transcribeAudio propagates structured daily-quota 429 metadata and cleans 
     }
   );
   assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/v1beta/files/f1')));
+});
+
+test('incomplete transcriptions carry partial cues and auto-split dense chunks cleanly without swallowing quota errors', async () => {
+  assert.throws(
+    () =>
+      transcriptToCues(
+        {
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          steps: [
+            {
+              type: 'model_output',
+              content: [
+                {
+                  type: 'text',
+                  text: 'はい',
+                  annotations: [{ type: 'word_info', text: 'はい', start_offset: '1.0s', end_offset: '1.4s' }],
+                },
+              ],
+            },
+          ],
+        },
+        7200000
+      ),
+    (err) => {
+      assert.equal(err.transcriptionStatus, 'incomplete');
+      assert.match(err.message, /incomplete.*max_output_tokens/);
+      assert.deepEqual(err.partialCues, [{ startMs: 7201000, endMs: 7201400, text: 'はい' }]);
+      return true;
+    }
+  );
+
+  const splits = [];
+  const fallbacks = [];
+  const cleaned = [];
+  const cues = await transcribeWithAutoSplit({
+    startSec: 7200,
+    endSec: 8100,
+    minSplitSec: 200,
+    readAudio: async () => Buffer.from('chunk-900s'),
+    sliceSubChunk: async (s, e) => ({
+      readAudio: async () => Buffer.from(`${s}-${e}`),
+      cleanup: async () => { cleaned.push(`${s}-${e}`); },
+    }),
+    transcribe: async (audio, offsetMs) => {
+      const label = audio.toString();
+      if (label === 'chunk-900s' || label === '7650-8100') {
+        const err = new Error('Transcription status: incomplete');
+        err.transcriptionStatus = 'incomplete';
+        err.partialCues = [];
+        throw err;
+      }
+      if (label === '7875-8100') {
+        const err = new Error('Transcription status: incomplete');
+        err.transcriptionStatus = 'incomplete';
+        err.partialCues = [{ startMs: offsetMs + 500, endMs: offsetMs + 1500, text: 'partial-ok' }];
+        throw err;
+      }
+      return [{ startMs: offsetMs + 1000, endMs: offsetMs + 2000, text: `ok-${label}` }];
+    },
+    onSplit: (info) => splits.push(info),
+    onPartialFallback: (info) => fallbacks.push(info),
+  });
+
+  assert.equal(splits.length, 2);
+  assert.equal(fallbacks.length, 1);
+  assert.deepEqual(cues.map((c) => c.text), ['ok-7200-7650', 'ok-7650-7875', 'partial-ok']);
+  assert.equal(cleaned.length, 4);
+
+  // Quota errors must still propagate immediately without splitting.
+  await assert.rejects(
+    () =>
+      transcribeWithAutoSplit({
+        startSec: 0,
+        endSec: 900,
+        readAudio: async () => Buffer.from('x'),
+        sliceSubChunk: async () => { throw new Error('should not split on 429'); },
+        transcribe: async () => {
+          const err = new Error('HTTP 429');
+          err.httpStatus = 429;
+          throw err;
+        },
+      }),
+    /HTTP 429/
+  );
 });

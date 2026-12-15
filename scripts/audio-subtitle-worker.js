@@ -18,7 +18,7 @@ import { pipeline } from 'node:stream/promises';
 import { neon } from '@neondatabase/serverless';
 import { SUBTITLE_THAI_TRANSLATE_PROMPT } from '../src/lib/subtitlePrompts.js';
 import { getVideoLanguage, normalizeVideoLanguageCode } from '../src/lib/videoLanguages.js';
-import { transcribeAudio, TRANSCRIBE_MODEL } from './gemini-transcribe.js';
+import { transcribeAudio, transcribeWithAutoSplit, TRANSCRIBE_MODEL } from './gemini-transcribe.js';
 import {
   SUBTITLE_CHECKPOINT_FILE,
   MAX_RETRY_AFTER_WAIT_SEC,
@@ -1230,15 +1230,46 @@ async function generateSubtitlesWithGemini(
     );
 
     let cues;
+    let subChunkSeq = 0;
     try {
-      const audio = await fs.promises.readFile(chunk.path);
-      cues = await transcribeAudio(
-        audio,
-        Math.round(chunk.startSec * 1000),
-        GEMINI_API_KEY,
-        pacedTranscribeRequest,
-        { languageCode: sourceLangMeta?.bcp47 || '' }
-      );
+      cues = await transcribeWithAutoSplit({
+        startSec: chunk.startSec,
+        endSec: chunk.endSec,
+        readAudio: () => fs.promises.readFile(chunk.path),
+        sliceSubChunk: async (subStart, subEnd) => {
+          subChunkSeq += 1;
+          const subPath = path.join(
+            tempDir,
+            `chunk_${String(chunk.index).padStart(3, '0')}_sub_${subChunkSeq}.mp3`
+          );
+          const subLen = Math.max(0.5, Number((subEnd - subStart).toFixed(3)));
+          await sliceAudioToMp3Chunk(seekAudioPath, subStart, subLen, subPath, {
+            stepLabel: `ตัดช่วงย่อย ${formatDurationShort(subStart)}–${formatDurationShort(subEnd)}`,
+            logger,
+            logIntervalMs: 8000,
+          });
+          return {
+            readAudio: () => fs.promises.readFile(subPath),
+            cleanup: () => fs.promises.unlink(subPath).catch(() => {}),
+          };
+        },
+        transcribe: (audio, offsetMs) =>
+          transcribeAudio(audio, offsetMs, GEMINI_API_KEY, pacedTranscribeRequest, {
+            languageCode: sourceLangMeta?.bcp47 || '',
+          }),
+        onSplit: async ({ startSec: s, midSec: m, endSec: e, reason }) => {
+          await logger.log(
+            `⚠️ ช่วง ${range} ถอดเสียงไม่ครบ (${reason}) — แบ่งย่อย ${formatDurationShort(s)}–${formatDurationShort(e)} ที่ ${formatDurationShort(m)} เพื่อถอดใหม่โดยอัตโนมัติ`,
+            { level: 'warn', toDb: true }
+          );
+        },
+        onPartialFallback: async ({ startSec: s, endSec: e, recoveredCount, reason }) => {
+          await logger.log(
+            `⚠️ ช่วงย่อย ${formatDurationShort(s)}–${formatDurationShort(e)} ยังไม่สมบูรณ์ (${reason}) — เก็บคำบรรยายที่ถอดได้ ${recoveredCount} ประโยคแล้วดำเนินการต่อ`,
+            { level: 'warn', toDb: true }
+          );
+        },
+      });
     } catch (chunkErr) {
       const savedCp = await persistCheckpointSafe();
       const summary = summarizeCheckpoint(checkpoint, totalChunks, audioDurationSec);
