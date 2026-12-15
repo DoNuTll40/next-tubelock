@@ -21,8 +21,14 @@
   border-color: #ff7a0066;
 }
 .trigger:hover { background: #ff7a0030; }
+.trigger[data-error="true"] {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.45);
+}
 .trigger b { font-weight: inherit; }
 :global(.dark) .trigger { color: #ff922e; }
+:global(.dark) .trigger[data-error="true"] { color: #f87171; }
 .dialog {
   margin: auto;
   width: min(420px, 94vw);

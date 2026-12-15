@@ -65,7 +65,7 @@ export default function SubtitleOverview({
   const canvas = useRef(null);
   const thumb = useRef(null);
   const drag = useRef(null);
-  const { peaks, progress } = overview;
+  const { peaks, rms, progress } = overview;
   const markers = progress < 1 ? cues : null;
 
   useEffect(() => {
@@ -74,6 +74,7 @@ export default function SubtitleOverview({
     function paint() {
       const width = el.clientWidth;
       const height = el.clientHeight;
+      if (!width || !height) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       el.width = Math.round(width * dpr);
       el.height = Math.round(height * dpr);
@@ -88,20 +89,47 @@ export default function SubtitleOverview({
         }
       }
       if (!peaks.length) return;
-      ctx.fillStyle = '#858c97';
-      for (let x = 0; x < width; x += 2) {
-        const until = Math.min(peaks.length, Math.ceil((x + 2) * peaks.length / width));
+      const maxH = Math.max(2, height - 4);
+      const midY = height / 2;
+      const count = Math.max(1, Math.round(width));
+      const peakCols = new Float32Array(count);
+      const rmsCols = rms?.length ? new Float32Array(count) : null;
+      for (let x = 0; x < count; x++) {
+        const from = Math.floor(x * peaks.length / count);
+        const until = Math.min(peaks.length, Math.max(from + 1, Math.floor((x + 1) * peaks.length / count)));
         let peak = 0;
-        for (let i = Math.floor(x * peaks.length / width); i < until; i++) peak = Math.max(peak, peaks[i]);
-        const size = peak * (height - 6);
-        if (size) ctx.fillRect(x, (height - size) / 2, 1.4, size);
+        let rmsSum = 0;
+        let n = 0;
+        for (let i = from; i < until; i++) {
+          if (peaks[i] > peak) peak = peaks[i];
+          if (rmsCols) {
+            rmsSum += rms[i] * rms[i];
+            n++;
+          }
+        }
+        peakCols[x] = peak;
+        if (rmsCols && n) rmsCols[x] = Math.sqrt(rmsSum / n);
       }
+      const drawLayer = (values, color) => {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(0, midY - values[0] * maxH * 0.5);
+        for (let x = 0; x < count; x++) ctx.lineTo(x + 0.5, midY - values[x] * maxH * 0.5);
+        ctx.lineTo(width, midY - values[count - 1] * maxH * 0.5);
+        ctx.lineTo(width, midY + values[count - 1] * maxH * 0.5);
+        for (let x = count - 1; x >= 0; x--) ctx.lineTo(x + 0.5, midY + values[x] * maxH * 0.5);
+        ctx.lineTo(0, midY + values[0] * maxH * 0.5);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawLayer(peakCols, rmsCols ? 'rgba(133, 140, 151, 0.45)' : '#858c97');
+      if (rmsCols) drawLayer(rmsCols, '#858c97');
     }
     paint();
     const resize = new ResizeObserver(paint);
     resize.observe(el);
     return () => resize.disconnect();
-  }, [durationMs, peaks, markers]);
+  }, [durationMs, peaks, rms, markers]);
 
   if (!(durationMs > 0)) return null;
   const span = endMs - startMs;
@@ -119,7 +147,7 @@ export default function SubtitleOverview({
 
   return (
     <div
-      className={styles.overview} tabIndex={0} role="group" aria-label="ไทม์ไลน์ทั้งคลิป"
+      className={styles.overview} role="group" aria-label="ไทม์ไลน์ทั้งคลิป"
       title="คลิกเพื่อไปยังเวลา · ลากเพื่อเลื่อนไทม์ไลน์"
       onPointerDown={event => {
         if (event.button !== 0 || drag.current) return;

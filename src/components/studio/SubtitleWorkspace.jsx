@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Captions, ChevronLeft, ChevronRight, Minimize2, Save, Search, Undo2 } from 'lucide-react';
+import { Captions, ChevronLeft, ChevronRight, Minimize2, Save, Search, Trash2, Undo2 } from 'lucide-react';
 import { formatMsToSrtTimestamp as timestamp, parseSrtCues, parseSrtTimestampToMs } from '@/lib/subtitleUtils';
 import { trimBounds } from '@/lib/subtitleTimeline.mjs';
 import SubtitleWaveform from './SubtitleWaveform';
@@ -109,12 +109,19 @@ function CueList({ items, selected, search, onSearch, onSelect, onUndo, expanded
   );
 }
 
-const Inspector = memo(function Inspector({ cues, index, durationMs, track, other, translation, onEdit, onFocusChange }) {
+const Inspector = memo(function Inspector({ cues, index, durationMs, track, other, translation, autoSelectText, onAutoSelectDone, onEdit, onDelete, onFocusChange }) {
   const cue = cues[index];
+  const textRef = useRef(null);
   const [draft, setDraft] = useState(null);
   const [notice, setNotice] = useState('');
   const [group, setGroup] = useState(null);
   useLayoutEffect(() => () => onFocusChange(false), [onFocusChange]);
+  useEffect(() => {
+    if (!autoSelectText || !textRef.current) return;
+    textRef.current.focus({ preventScroll: true });
+    textRef.current.select();
+    onAutoSelectDone?.();
+  }, [autoSelectText, onAutoSelectDone]);
 
   function change(field, value) {
     setDraft({ field, value });
@@ -161,7 +168,21 @@ const Inspector = memo(function Inspector({ cues, index, durationMs, track, othe
     <div className={styles.inspector}>
       <div className={styles.caption}>
         <strong>ประโยค #{index + 1}</strong>
-        <span>{((cue.endMs - cue.startMs) / 1000).toFixed(2)} วินาที</span>
+        <div className={styles.captionActions}>
+          <span>{((cue.endMs - cue.startMs) / 1000).toFixed(2)} วินาที</span>
+          {onDelete && (
+            <button
+              type="button"
+              className={styles.deleteBtn}
+              onClick={() => onDelete(index)}
+              title="ลบประโยคนี้ (Delete)"
+              aria-label={`ลบประโยค #${index + 1}`}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>ลบ</span>
+            </button>
+          )}
+        </div>
       </div>
       <div className={styles.times}>
         <label>เริ่ม<input {...fieldProps('startMs')} aria-label="เวลาเริ่ม" /></label>
@@ -169,7 +190,7 @@ const Inspector = memo(function Inspector({ cues, index, durationMs, track, othe
       </div>
       {notice && <p role="alert">{notice}</p>}
       <div className={styles.words}>
-        <label>{track.label || track.lang}<textarea rows={2} {...fieldProps('text')} aria-label="ข้อความคำบรรยาย" /></label>
+        <label>{track.label || track.lang}<textarea ref={textRef} rows={2} {...fieldProps('text')} aria-label="ข้อความคำบรรยาย" /></label>
         {other && <div><span>{other.label || other.lang}</span><p>{translation || 'ไม่มีซับตรงช่วงนี้'}</p></div>}
       </div>
     </div>
@@ -182,14 +203,17 @@ function cueAt(cues, ms) {
 
 export default function SubtitleWorkspace({
   videoId, videoTitle, workspace, tracks, trackIndex, onTrackChange, cues,
-  filteredCues, search, onSearch, onUndo, onEdit, onInsert,
+  filteredCues, search, onSearch, onUndo, onEdit, onInsert, onDelete,
 }) {
-  const { expanded, setExpanded, playerRef, monitorToggleRef, timelineListener: listenerRef, inspectorSlot, onSave, isDirty, isSaving, saveFeedback } = workspace;
+  const { expanded, setExpanded, playerRef, timelineListener: listenerRef, inspectorSlot, onSave, isDirty, isSaving, saveFeedback } = workspace;
   const closeRef = useRef(null);
   const editing = useRef(false);
   const setEditing = useCallback(value => { editing.current = value; }, []);
   const [loop, setLoop] = useState(false);
+  const [syncTracks, setSyncTracks] = useState(true);
   const [seekId, setSeekId] = useState(0);
+  const [insertFocus, setInsertFocus] = useState({ token: 0, key: '' });
+  const clearInsertFocus = useCallback(() => setInsertFocus(prev => (prev.key ? { ...prev, key: '' } : prev)), []);
   const [volume, setVolume] = useState(0.8);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [selectedTrack, setSelectedTrack] = useState(trackIndex);
@@ -253,25 +277,33 @@ export default function SubtitleWorkspace({
 
   function insert(cue) {
     // commitCueList sorts by time, including imported tracks with unsorted rows.
-    const index = cues.filter(item => item.startMs < cue.startMs).length;
+    const index = cues.filter(
+      item => item.startMs < cue.startMs || (item.startMs === cue.startMs && item.endMs < cue.endMs)
+    ).length;
     onInsert(cue);
     onSearch('');
     setSelectedIndex(index);
     setLoop(false);
+    setInsertFocus(prev => ({ token: prev.token + 1, key: trackIndex + '-' + index }));
     seek(cue.startMs, false);
   }
+
+  const remove = useCallback(index => {
+    if (!onDelete || index < 0 || index >= cues.length) return;
+    onDelete(index);
+    setLoop(false);
+    setSelectedIndex(Math.max(0, Math.min(index, cues.length - 2)));
+  }, [cues.length, onDelete]);
+
+  const handleEdit = useCallback((index, nextCue, group) => {
+    onEdit(index, nextCue, group, syncTracks);
+  }, [onEdit, syncTracks]);
 
   const togglePlay = useCallback(() => {
     if (isPlaying) playerRef.current?.pause();
     else if (loop && cue && (currentMs < cue.startMs || currentMs >= cue.endMs)) seek(cue.startMs, true);
     else seek(durationMs && currentMs >= durationMs ? 0 : currentMs, true);
   }, [isPlaying, playerRef, loop, cue, currentMs, durationMs, seek]);
-
-  useLayoutEffect(() => {
-    if (!expanded) return;
-    monitorToggleRef.current = togglePlay;
-    return () => { monitorToggleRef.current = null; };
-  }, [expanded, monitorToggleRef, togglePlay]);
 
   const inspector = cue && (
     <Inspector
@@ -282,8 +314,11 @@ export default function SubtitleWorkspace({
       track={track}
       other={other}
       translation={translation}
+      autoSelectText={insertFocus.key === trackIndex + '-' + selected ? insertFocus.token : 0}
+      onAutoSelectDone={clearInsertFocus}
       onFocusChange={setEditing}
-      onEdit={onEdit}
+      onEdit={handleEdit}
+      onDelete={onDelete ? remove : undefined}
     />
   );
 
@@ -321,6 +356,7 @@ export default function SubtitleWorkspace({
             playerRef.current?.setVolume(level);
           }}
           expanded={expanded} loop={loop} onTogglePlay={togglePlay}
+          syncTracks={syncTracks} onToggleSyncTracks={() => setSyncTracks(prev => !prev)}
           onToggleLoop={() => {
             if (!loop && cue && (currentMs < cue.startMs || currentMs >= cue.endMs)) seek(cue.startMs);
             setLoop(!loop);
@@ -332,8 +368,13 @@ export default function SubtitleWorkspace({
             seek(ms, play);
           }}
           onSelect={select}
+          onDelete={onDelete ? () => remove(selected) : undefined}
           onTrim={(index, startMs, endMs) => {
-            onEdit(index, { ...cues[index], startMs, endMs });
+            const nextIndex = cues.filter(
+              (item, i) => i !== index && (item.startMs < startMs || (item.startMs === startMs && item.endMs < endMs))
+            ).length;
+            setSelectedIndex(nextIndex);
+            onEdit(index, { ...cues[index], startMs, endMs }, null, syncTracks);
             seek(startMs, false);
           }}
         />
@@ -353,7 +394,7 @@ export default function SubtitleWorkspace({
           items={filteredCues} selected={selected} search={search} onSearch={onSearch}
           expanded={expanded} onSelect={select} onUndo={onUndo}
         >
-          <SubtitleInsert cues={cues} currentMs={currentMs} durationMs={durationMs}
+          <SubtitleInsert cues={cues} currentMs={currentMs} selectedCue={cue} durationMs={durationMs}
             onInsert={insert} onPause={() => playerRef.current?.pause()} />
         </CueList>
         {expanded && inspector && <SubtitleSplitter kind="inspector" className={styles.inspectorDivider} />}

@@ -19,7 +19,7 @@ test('one-shot actions work with a Thai keyboard layout or missing physical code
   for (const [code, key, action] of [
     ['KeyK', 'า', 'play'], ['KeyL', 'ส', 'loop'], ['KeyF', 'ด', 'fit'],
     ['KeyM', 'ท', 'mute'], ['Space', ' ', 'play'], ['Home', 'Home', 'start'],
-    ['End', 'End', 'end'], ['Slash', 'ฦ', 'help'],
+    ['End', 'End', 'end'], ['Delete', 'Delete', 'delete'], ['Backspace', 'Backspace', 'delete'], ['Slash', 'ฦ', 'help'],
   ]) {
     const event = { code, key, shiftKey: code === 'Slash' };
     assert.equal(subtitleShortcut(event), action);
@@ -33,7 +33,7 @@ test('one-shot actions work with a Thai keyboard layout or missing physical code
 });
 
 test('native input, trim handles, composition and system shortcuts take precedence', () => {
-  for (const field of ['input', 'textarea', 'select', '[role="textbox"]', '[role="slider"]']) {
+  for (const field of ['input', 'textarea', 'select', '[role="textbox"]', '[role="slider"]', '[role="listbox"]', '[role="option"]']) {
     const target = { closest: selector => selector.split(', ').includes(field) };
     assert.equal(subtitleShortcut({ code: 'ArrowLeft', target }, false), null);
     assert.equal(subtitleShortcut({ code: 'Space', target }), null);

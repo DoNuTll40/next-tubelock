@@ -12,6 +12,11 @@ export default function Select({
   disabled = false,
   inlineLabel,
   highlighted = false,
+  size = 'default',
+  icon = null,
+  displayValue = null,
+  ariaLabel,
+  title,
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const listId = useId();
@@ -21,22 +26,33 @@ export default function Select({
 
   const selectedOption = options.find((opt) => opt.value === value);
   const isFullWidth = className.includes('w-full');
+  const isCompact = size === 'compact' && !inlineLabel;
+  const usesFixedPopover = Boolean(inlineLabel || isCompact);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
     const list = listRef.current;
     const container = containerRef.current;
 
-    function positionList() {
+    function positionList(event) {
+      if (event?.target === list) return;
       const rect = container.getBoundingClientRect();
       const below = window.innerHeight - rect.bottom;
-      const upward = below < Math.min(list.scrollHeight, 256) + 14 && rect.top > below;
-      list.style.maxHeight = `${Math.min(256, (upward ? rect.top : below) - 14)}px`;
-      // Keep inline menus inside their modal's top layer, outside the scrolling row clip.
+      const maxCap = isCompact ? 320 : 256;
+      const upward = below < Math.min(list.scrollHeight, maxCap) + 14 && rect.top > below;
+      list.style.maxHeight = `${Math.min(maxCap, (upward ? rect.top : below) - 14)}px`;
+      // Keep inline and compact menus outside scrolling or overflow-hidden parents.
       if (inlineLabel) {
         list.style.right = `${window.innerWidth - rect.right}px`;
         list.style.top = upward ? 'auto' : `${rect.bottom + 4}px`;
         list.style.bottom = upward ? `${window.innerHeight - rect.top + 4}px` : 'auto';
+      } else if (isCompact) {
+        const listWidth = Math.max(list.offsetWidth, rect.width);
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - listWidth - 8));
+        list.style.left = `${left}px`;
+        list.style.right = 'auto';
+        list.style.top = upward ? 'auto' : `${rect.bottom + 6}px`;
+        list.style.bottom = upward ? `${window.innerHeight - rect.top + 6}px` : 'auto';
       } else {
         list.style.top = upward ? 'auto' : 'calc(100% + 6px)';
         list.style.bottom = upward ? 'calc(100% + 6px)' : 'auto';
@@ -56,14 +72,14 @@ export default function Select({
     document.addEventListener('pointerdown', closeOutside, true);
     document.addEventListener('focusin', closeOutside);
     window.addEventListener('resize', positionList);
-    if (inlineLabel) window.addEventListener('scroll', positionList, true);
+    if (usesFixedPopover) window.addEventListener('scroll', positionList, true);
     return () => {
       document.removeEventListener('pointerdown', closeOutside, true);
       document.removeEventListener('focusin', closeOutside);
       window.removeEventListener('resize', positionList);
       window.removeEventListener('scroll', positionList, true);
     };
-  }, [isOpen, inlineLabel]);
+  }, [isOpen, inlineLabel, isCompact, usesFixedPopover]);
 
   function closeList() {
     setIsOpen(false);
@@ -98,12 +114,22 @@ export default function Select({
         id={`${listId}-trigger`}
         type="button"
         disabled={disabled}
+        title={title}
+        aria-label={ariaLabel}
         onClick={() => !disabled && setIsOpen((prev) => !prev)}
         aria-haspopup="listbox"
         aria-controls={isOpen ? listId : undefined}
         aria-expanded={isOpen}
         className={inlineLabel
           ? 'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-xl text-xs font-semibold focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50'
+          : isCompact
+          ? `flex h-[31px] items-center justify-between gap-1.5 rounded-[9px] px-2.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-brand ${
+            disabled
+              ? 'cursor-default bg-[#efeee9] dark:bg-[#242424] text-[#6a625b] dark:text-[#adadad]'
+              : isOpen
+              ? 'cursor-pointer bg-[#efeee9] dark:bg-[#242424] text-[#994000] dark:text-[#ff9a3d] ring-1 ring-[#ff7a00]'
+              : 'cursor-pointer bg-[#efeee9] dark:bg-[#242424] hover:text-[#994000] dark:hover:text-[#ff9a3d] text-[#211e1a] dark:text-[#f6f6f6]'
+          }`
           : `w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer border ${
           disabled
             ? 'opacity-50 cursor-not-allowed bg-[#EFECE6] dark:bg-white/5 border-transparent text-[#8C857B]'
@@ -119,10 +145,13 @@ export default function Select({
             : 'bg-black/5 text-[#4A4540] dark:bg-white/7 dark:text-[#D0D0D0]'}`
           : 'contents'}
         >
-          <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>
-          <ChevronDown
-            className={`shrink-0 transition-transform duration-200 ${inlineLabel ? 'size-3.5' : 'size-4 text-[#8C857B] dark:text-[#AAAAAA]'} ${isOpen ? 'rotate-180' : ''}`}
-          />
+          {icon}
+          {displayValue ?? <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>}
+          {(!isCompact || !disabled) && (
+            <ChevronDown
+              className={`shrink-0 transition-transform duration-200 ${inlineLabel || isCompact ? 'size-3.5' : 'size-4 text-[#8C857B] dark:text-[#AAAAAA]'} ${isOpen ? 'rotate-180' : ''}`}
+            />
+          )}
         </span>
       </button>
 
@@ -135,6 +164,8 @@ export default function Select({
           role="listbox"
           className={`z-50 space-y-0.5 overflow-y-auto overscroll-contain border border-[#E5DFD5] bg-white px-1 shadow-xl motion-safe:animate-[fadeIn_150ms_ease-out] dark:border-white/10 dark:bg-[#242424] ${inlineLabel
             ? 'fixed w-[196px] max-w-[calc(100vw_-_4rem)] rounded-xl py-1'
+            : isCompact
+            ? 'fixed min-w-[164px] max-w-[calc(100vw_-_1rem)] rounded-xl py-1'
             : `absolute rounded-2xl py-2 ${isFullWidth ? 'inset-x-0 w-full' : 'right-0 min-w-[230px] max-w-[340px] w-max'}`}`}
         >
           {options.map((opt) => {
@@ -149,10 +180,10 @@ export default function Select({
                 aria-selected={isSelected}
                 tabIndex={-1}
                 onClick={() => {
-                  onChange?.(opt.value);
                   closeList();
+                  onChange?.(opt.value);
                 }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand ${inlineLabel ? 'min-h-9' : ''} ${
+                className={`w-full flex items-center justify-between gap-2 px-2.5 ${isCompact ? 'py-1.5' : 'py-2'} rounded-lg text-xs text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand ${inlineLabel ? 'min-h-9' : ''} ${
                   isSelected
                     ? 'bg-[#FFF0DE] dark:bg-[#513015] text-brand-ink dark:text-brand-light font-bold'
                     : 'text-[#212529] dark:text-[#E1E1E1] hover:bg-[#F7F4EE] dark:hover:bg-white/5'

@@ -2,7 +2,7 @@
 
 import { useState, useRef, useCallback, useEffect, useEffectEvent, useMemo, useImperativeHandle } from 'react';
 import { Play } from 'lucide-react';
-import { getQualityHeight, getVisibleQualityLevels, isHdrLevel, supportsHdrDisplay } from '@/lib/playerQuality.mjs';
+import { getQualityHeight, getSavedQualityLevel, getVisibleQualityLevels, isHdrLevel, supportsHdrDisplay } from '@/lib/playerQuality.mjs';
 import { formatQualityLevel } from '@/lib/videoUtils';
 import {
   formatTimePair,
@@ -12,6 +12,27 @@ import {
   computeSubtitleBoxLayout,
 } from './player/playerUtils';
 import MiniPlayerBottomBar from './player/MiniPlayerBottomBar';
+
+const SUBTITLE_QUALITY_KEY = 'tubelock:subtitle-quality:v1';
+
+function readSavedSubtitleQuality() {
+  try {
+    const value = Number(window.localStorage.getItem(SUBTITLE_QUALITY_KEY));
+    return Number.isInteger(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSavedSubtitleQuality(height) {
+  try {
+    if (Number.isInteger(height) && height > 0) {
+      window.localStorage.setItem(SUBTITLE_QUALITY_KEY, String(height));
+    } else {
+      window.localStorage.removeItem(SUBTITLE_QUALITY_KEY);
+    }
+  } catch { /* Quality selection still works when storage is unavailable. */ }
+}
 
 function previewLevels(hls) {
   const levels = hls.levels.map((level, index) => {
@@ -303,6 +324,18 @@ export default function MiniVideoPlayer({
           });
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (!mounted || !videoRef.current) return;
+            const savedHeight = readSavedSubtitleQuality();
+            if (savedHeight > 0) {
+              const levels = previewLevels(hls);
+              const match = getSavedQualityLevel(levels, savedHeight, supportsHdrDisplay())
+                || levels.find(level => level.qualityHeight <= savedHeight)
+                || levels.at(-1);
+              if (match) {
+                hls.startLevel = match.index;
+                hls.currentLevel = match.index;
+                hls.nextLevel = match.index;
+              }
+            }
             reportQuality(true);
             setIsBuffering(false);
             videoRef.current.playbackRate = playbackRate;
@@ -460,6 +493,8 @@ export default function MiniVideoPlayer({
     setQuality(index) {
       const hls = hlsInstanceRef.current;
       if (!hls || !Number.isInteger(index) || index < -1 || index >= hls.levels.length) return;
+      if (index === -1) writeSavedSubtitleQuality(null);
+      else writeSavedSubtitleQuality(getQualityHeight(hls.levels[index]));
       if (hls.manualLevel === index) return;
       // A paused editor needs its current frame replaced. While playing, let
       // hls.js switch at the next segment without resetting the source or clock.
@@ -741,6 +776,7 @@ export default function MiniVideoPlayer({
     <div
       ref={containerRef}
       tabIndex={expanded ? undefined : 0}
+      onContextMenu={(e) => e.preventDefault()}
       onMouseMove={expanded ? undefined : resetControlsTimer}
       onMouseLeave={expanded ? undefined : () => {
         if (isPlaying && !showSpeedMenu && !isScrubbing) setShowControls(false);

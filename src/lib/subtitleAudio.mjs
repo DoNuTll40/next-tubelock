@@ -1,12 +1,12 @@
 // audio-subtitle-worker.js produces 16 kHz mono, constant bitrate MPEG-2 Layer III.
-// Each frame contains 576 samples (36 ms). A 30 s cache entry holds only 3,000 floats.
+// Each frame contains 576 samples (36 ms). A 30 s cache entry holds 15,000 peak + RMS bytes (30 KB).
 const FRAME_MS = 36;
 const FRAME_SAMPLES = 576;
 const CHUNK_MS = 30_000;
-const PEAK_MS = 10;
+const PEAK_MS = 2;
 const SAMPLES_PER_PEAK = PEAK_MS * 16;
 const CHUNK_PEAKS = CHUNK_MS / PEAK_MS;
-// The full 110 minute edit fits in 2.65 MB. Cap high-resolution peaks at 6 h.
+// A full 110 minute edit fits in 6.6 MB. Cap high-resolution chunks at 6 h.
 const MAX_CHUNKS = 720;
 const MAX_DECODE_CHUNKS = 4;
 const IDLE_MS = 300_000;
@@ -77,14 +77,23 @@ async function decodeChunks(track, first, last, bytes, byteOffset, signal) {
   // samples) and Layer III decoder delay (529 samples) as part of the signal.
   let sample = first * CHUNK_MS * 16 - frame * FRAME_SAMPLES + 1105;
   for (let i = first; i <= last; i++) {
-    const peaks = new Float32Array(CHUNK_PEAKS);
-    for (let j = 0; j < peaks.length; j++) {
-      const until = sample + SAMPLES_PER_PEAK;
+    const peaks = new Uint8Array(CHUNK_PEAKS);
+    const rms = new Uint8Array(CHUNK_PEAKS);
+    for (let j = 0; j < CHUNK_PEAKS; j++) {
+      const until = Math.min(sample + SAMPLES_PER_PEAK, pcm.length);
       let max = 0;
-      while (sample < until && sample < pcm.length) max = Math.max(max, Math.abs(pcm[sample++]));
-      peaks[j] = Math.sqrt(Math.min(1, max));
+      let sumSq = 0;
+      const count = until - sample;
+      while (sample < until) {
+        const v = pcm[sample++];
+        const a = Math.abs(v);
+        if (a > max) max = a;
+        sumSq += v * v;
+      }
+      peaks[j] = Math.round(Math.min(1, max) * 255);
+      rms[j] = count > 0 ? Math.round(Math.min(1, Math.sqrt(sumSq / count)) * 255) : 0;
     }
-    track.chunks.set(i, peaks);
+    track.chunks.set(i, { peaks, rms });
     if (track.chunks.size > MAX_CHUNKS) track.chunks.delete(track.chunks.keys().next().value);
   }
 }
@@ -165,9 +174,18 @@ function detailWindow({ videoId, startMs, endMs, durationMs }) {
 }
 
 function joinChunks(track, first, last) {
-  const peaks = new Float32Array((last - first + 1) * CHUNK_PEAKS);
-  for (let i = first; i <= last; i++) peaks.set(track.chunks.get(i), (i - first) * CHUNK_PEAKS);
-  return { startMs: first * CHUNK_MS, endMs: (last + 1) * CHUNK_MS, peaks };
+  const total = (last - first + 1) * CHUNK_PEAKS;
+  const peaks = new Float32Array(total);
+  const rms = new Float32Array(total);
+  for (let i = first; i <= last; i++) {
+    const chunk = track.chunks.get(i);
+    const base = (i - first) * CHUNK_PEAKS;
+    for (let j = 0; j < CHUNK_PEAKS; j++) {
+      peaks[base + j] = chunk.peaks[j] / 255;
+      rms[base + j] = chunk.rms[j] / 255;
+    }
+  }
+  return { startMs: first * CHUNK_MS, endMs: (last + 1) * CHUNK_MS, peaks, rms };
 }
 
 export function getCachedSubtitlePeaks(options) {
@@ -205,21 +223,32 @@ export async function loadSubtitleOverview({ videoId, durationMs, onProgress, si
   if (!videoId || !Number.isFinite(durationMs) || durationMs <= 0) throw new Error(READ_ERROR);
   const track = await openTrack(videoId, 0, signal);
   const chunks = Math.ceil(durationMs / CHUNK_MS);
-  const peaks = new Float32Array(Math.min(100_000, Math.ceil(durationMs / 100)));
+  const bins = Math.min(100_000, Math.ceil(durationMs / 100));
+  const peaks = new Float32Array(bins);
+  const rmsSqSum = new Float32Array(bins);
+  const rmsCount = new Uint16Array(bins);
   const done = new Set();
   function include(index, detail) {
     const offset = index * CHUNK_MS;
-    for (let i = 0; i < detail.length; i++) {
-      const bin = Math.floor((offset + i * PEAK_MS) * peaks.length / durationMs);
-      if (bin >= peaks.length) break;
-      peaks[bin] = Math.max(peaks[bin], detail[i]);
+    for (let i = 0; i < detail.peaks.length; i++) {
+      const bin = Math.floor((offset + i * PEAK_MS) * bins / durationMs);
+      if (bin >= bins) break;
+      const p = detail.peaks[i] / 255;
+      const r = detail.rms[i] / 255;
+      if (p > peaks[bin]) peaks[bin] = p;
+      rmsSqSum[bin] += r * r;
+      rmsCount[bin]++;
     }
     done.add(index);
   }
   function publish() {
     signal?.throwIfAborted();
     track.expires = Date.now() + IDLE_MS;
-    onProgress({ startMs: 0, endMs: durationMs, peaks: peaks.slice(), progress: done.size / chunks, error: '' });
+    const rms = new Float32Array(bins);
+    for (let i = 0; i < bins; i++) {
+      if (rmsCount[i]) rms[i] = Math.sqrt(rmsSqSum[i] / rmsCount[i]);
+    }
+    onProgress({ startMs: 0, endMs: durationMs, peaks: peaks.slice(), rms, progress: done.size / chunks, error: '' });
   }
   for (const [index, detail] of track.chunks) if (index < chunks) include(index, detail);
   if (done.size) publish();

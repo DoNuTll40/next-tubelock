@@ -1,4 +1,4 @@
-const controls = 'input, textarea, select, [role="textbox"], [role="slider"], [contenteditable="true"], [contenteditable=""]';
+const controls = 'input, textarea, select, [role="textbox"], [role="slider"], [role="listbox"], [role="option"], [contenteditable="true"], [contenteditable=""]';
 
 // Physical key codes keep shortcuts in the same places with a Thai keyboard.
 // KeyboardEvent.key is the fallback for keyboards without a physical key code.
@@ -33,6 +33,7 @@ export function subtitleShortcut(event, keyboardFocus = true) {
     case 'KeyL': case 'l': case 'L': return 'loop';
     case 'Home': return 'start';
     case 'End': return 'end';
+    case 'Delete': case 'Backspace': return 'delete';
     default: return null;
   }
 }

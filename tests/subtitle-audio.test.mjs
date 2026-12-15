@@ -103,14 +103,16 @@ test('30 s windows align MP3 frames across seeks, cache peaks and honor cancella
     const result = await loadSubtitlePeaks(view);
     assert.equal(result.startMs, 30000);
     assert.equal(result.endMs, 60000);
-    assert.equal(result.peaks.length, 3000);
-    assert.equal(result.peaks.findIndex(x => x > 0.7), 50);
+    assert.equal(result.peaks.length, 15000);
+    assert.equal(result.rms.length, 15000);
+    assert.equal(result.peaks.findIndex(x => x > 0.6), 250);
+    assert.ok(result.rms[250] > 0.1 && result.rms[250] < result.peaks[250]);
     await loadSubtitlePeaks({ ...view, startMs: 30400 });
     assert.equal(fetch.mock.callCount(), 2);
     await assert.rejects(loadSubtitlePeaks({ ...view, signal: AbortSignal.abort() }), { name: 'AbortError' });
     const opening = await loadSubtitlePeaks({ ...view, videoId: 'new' + frameBytes, startMs: 0, endMs: 16000 });
     assert.equal(opening.endMs, frameBytes === 144 ? 60000 : 30000);
-    if (frameBytes === 144) assert.equal(opening.peaks.findIndex(x => x > 0.7), 3050);
+    if (frameBytes === 144) assert.equal(opening.peaks.findIndex(x => x > 0.6), 15250);
     assert.equal(fetch.mock.callCount(), 3);
     fetch.mock.restore();
   }
@@ -174,7 +176,7 @@ test('full 1:50:25 overview shares the visible range and supports cache-only pan
 
   const pan = { ...options, startMs: 479_000, endMs: 490_000 };
   const cached = getCachedSubtitlePeaks(pan);
-  assert.equal(cached.peaks[(480_020 - cached.startMs) / 10], 1);
+  assert.equal(cached.peaks[(480_020 - cached.startMs) / 2], 1);
   assert.equal(getCachedSubtitlePeaks({ ...pan, startMs: 480_010 }), cached);
   const count = requests.length;
   await loadSubtitlePeaks(pan);

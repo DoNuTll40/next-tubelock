@@ -34,7 +34,6 @@ export default function StudioMiniPlayer({
   timelineRef = null,
   onTimelineChange,
   onTimelineQuality,
-  onMonitorToggle,
   timelineTrack = null,
   expanded = false,
 }) {
@@ -187,8 +186,8 @@ export default function StudioMiniPlayer({
 
   return (
     <div
-      className={`group/miniwrap relative isolate w-full overflow-hidden bg-[#121212] ${expanded ? 'h-full min-h-0 touch-manipulation' : 'aspect-video rounded-t-2xl border-b border-[#EFECE6] dark:border-white/10'} ${expanded && canPlay ? 'cursor-pointer' : ''}`}
-      onClick={expanded && canPlay ? onMonitorToggle : undefined}
+      className={`group/miniwrap relative isolate w-full overflow-hidden ${expanded ? 'h-full min-h-0 bg-black' : 'aspect-video rounded-t-2xl border-b border-[#EFECE6] dark:border-white/10 bg-[#121212]'}`}
+      onContextMenu={(e) => e.preventDefault()}
     >
       {isPreviewing ? (
         <>

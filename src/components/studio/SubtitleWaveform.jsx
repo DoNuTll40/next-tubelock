@@ -2,14 +2,18 @@
 
 import { memo, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
-  AudioLines, ChevronDown, ChevronLeft, ChevronRight, Keyboard, LocateFixed, Monitor, ScanLine, X, Layers, Loader2, Pause, Play,
+  AudioLines, ChevronLeft, ChevronRight, Keyboard, Link2, LocateFixed, Magnet, Monitor, ScanLine, Trash2, X, Layers, Loader2, Pause, Play,
   Repeat1, RotateCw, SkipBack, SkipForward, ZoomIn, ZoomOut,
 } from 'lucide-react';
+import Select from '@/components/ui/Select';
 import SubtitleOverview, { useSubtitleOverview } from './SubtitleOverview';
 import SubtitleVolume from './SubtitleVolume';
 import { subtitleShortcut } from '@/lib/subtitleShortcuts.mjs';
 import { getCachedSubtitlePeaks, loadSubtitlePeaks } from '@/lib/subtitleAudio.mjs';
-import { followPlayhead, rulerInterval, timelineViewport, timelineWindow, zoomViewport, trimBounds, trimPosition, visiblePeaks } from '@/lib/subtitleTimeline.mjs';
+import {
+  followPlayhead, hasCueOverlap, resolveFreeMove, rulerInterval, snapEdge, snapMoveRange,
+  syncPartnerCueTiming, timelineViewport, timelineWindow, zoomViewport, trimBounds, trimPosition, visibleWaveform,
+} from '@/lib/subtitleTimeline.mjs';
 import { formatMsToSrtTimestamp } from '@/lib/subtitleUtils';
 import styles from './SubtitleWaveform.module.css';
 
@@ -24,9 +28,42 @@ function position(cue, view) {
   };
 }
 
-function Tool({ icon: Icon, label, keys, ...props }) {
+function clipLayout(cue, view) {
+  const rawLeft = percent(cue.startMs, view);
+  const rawRight = percent(cue.endMs, view);
+  const rawWidth = rawRight - rawLeft;
+  if (rawWidth > 100) {
+    return {
+      style: {
+        left: Math.max(0, rawLeft) + '%',
+        right: Math.max(0, 100 - rawRight) + '%',
+      },
+      clipLeft: rawLeft < 0 || undefined,
+      clipRight: rawRight > 100 || undefined,
+    };
+  }
+  return {
+    style: {
+      left: rawLeft + '%',
+      width: `max(2px, calc(${rawWidth}% - 2px))`,
+    },
+    clipLeft: undefined,
+    clipRight: undefined,
+  };
+}
+
+function Tool({ icon: Icon, label, keys, onClick, ...props }) {
   return (
-    <button type="button" aria-label={label} title={keys ? label + ' (' + keys + ')' : label} {...props}>
+    <button
+      type="button"
+      aria-label={label}
+      title={keys ? label + ' (' + keys + ')' : label}
+      onClick={event => {
+        onClick?.(event);
+        if (event.detail > 0) event.currentTarget.blur();
+      }}
+      {...props}
+    >
       <Icon size={16} aria-hidden="true" />
     </button>
   );
@@ -101,17 +138,60 @@ function WaveCanvas({ videoId, durationMs, view, width, expanded, selection, ove
     if (!audio || !width || !height || !canvas.current) return;
     const element = canvas.current;
     const scale = Math.min(2, window.devicePixelRatio || 1);
-    element.width = Math.round(width * scale);
+    const pixelWidth = Math.round(width * scale);
+    element.width = pixelWidth;
     element.height = Math.round(height * scale);
     const ctx = element.getContext('2d');
     ctx.scale(scale, scale);
-    const bars = visiblePeaks(audio, startMs, endMs, Math.ceil(width / 2.5));
-    const step = width / bars.length;
-    for (let i = 0; i < bars.length; i++) {
-      const time = startMs + (i + 0.5) * (endMs - startMs) / bars.length;
-      const size = Math.min(1, bars[i]) * (height - 4);
-      ctx.fillStyle = time >= from && time < to ? '#ff8208' : '#8f9299';
-      ctx.fillRect(i * step, (height - size) / 2, step - 0.75, size);
+    const count = Math.max(1, Math.min(pixelWidth, 3200));
+    const { peaks: peakBins, rms: rmsBins } = visibleWaveform(audio, startMs, endMs, count);
+    const step = width / count;
+    const maxH = Math.max(2, height - 4);
+    const midY = height / 2;
+    const span = endMs - startMs;
+    const hasSelection = Number.isFinite(from) && Number.isFinite(to) && to > from && span > 0;
+    const selStart = hasSelection ? Math.max(0, Math.floor(((from - startMs) / span) * count)) : -1;
+    const selEnd = hasSelection ? Math.min(count, Math.ceil(((to - startMs) / span) * count)) : -1;
+
+    const drawBand = (values, start, end, color) => {
+      if (!values || end <= start) return;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      const firstHalf = Math.min(1, values[start]) * maxH * 0.5;
+      const lastHalf = Math.min(1, values[end - 1]) * maxH * 0.5;
+      ctx.moveTo(start * step, midY - firstHalf);
+      for (let i = start; i < end; i++) {
+        const half = Math.min(1, values[i]) * maxH * 0.5;
+        ctx.lineTo((i + 0.5) * step, midY - half);
+      }
+      ctx.lineTo(end * step, midY - lastHalf);
+      ctx.lineTo(end * step, midY + lastHalf);
+      for (let i = end - 1; i >= start; i--) {
+        const half = Math.min(1, values[i]) * maxH * 0.5;
+        ctx.lineTo((i + 0.5) * step, midY + half);
+      }
+      ctx.lineTo(start * step, midY + firstHalf);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const drawRange = (start, end, peakColor, rmsColor) => {
+      if (end <= start) return;
+      drawBand(peakBins, start, end, peakColor);
+      if (rmsBins) drawBand(rmsBins, start, end, rmsColor);
+    };
+
+    const peakBase = rmsBins ? 'rgba(138, 143, 153, 0.44)' : '#8a8f99';
+    const rmsBase = '#8a8f99';
+    const peakHot = rmsBins ? 'rgba(255, 130, 8, 0.42)' : '#ff8208';
+    const rmsHot = '#ff8208';
+
+    if (hasSelection && selEnd > 0 && selStart < count) {
+      drawRange(0, selStart, peakBase, rmsBase);
+      drawRange(selStart, selEnd, peakHot, rmsHot);
+      drawRange(selEnd, count, peakBase, rmsBase);
+    } else {
+      drawRange(0, count, peakBase, rmsBase);
     }
   }, [audio, startMs, endMs, from, to, width, height, expanded]);
 
@@ -137,11 +217,22 @@ function WaveCanvas({ videoId, durationMs, view, width, expanded, selection, ove
 function ComparisonTrack({ cues, view, label }) {
   return (
     <div className={styles.comparison} role="group" aria-label={label}>
-      {cues.map((cue, index) => overlaps(cue, view) && (
-        <div key={index} className={styles.clip} style={position(cue, view)} title={label + ' · ' + cue.text}>
-          <span>{cue.text}</span>
-        </div>
-      ))}
+      {cues.map((cue, index) => {
+        if (!overlaps(cue, view)) return null;
+        const { style, clipLeft, clipRight } = clipLayout(cue, view);
+        return (
+          <div
+            key={index}
+            className={styles.clip}
+            style={style}
+            data-clip-left={clipLeft}
+            data-clip-right={clipRight}
+            title={label + ' · ' + cue.text}
+          >
+            <span>{cue.text}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -187,7 +278,8 @@ const shortcuts = [
   ['Space / K', 'เล่นหรือหยุด'], ['← →', 'ขยับ 0.1 วินาที'],
   ['Shift + ← →', 'ขยับ 1 วินาที'], ['↑ ↓', 'ประโยคก่อนหน้า / ถัดไป'],
   ['Home / End', 'ต้นคลิป / ท้ายคลิป'], ['L', 'วนประโยคที่เลือก'],
-  ['M', 'เปิดหรือปิดเสียง'], ['ล้อเมาส์', 'เลื่อนไทม์ไลน์'],
+  ['Delete / Backspace', 'ลบประโยคที่เลือก'], ['M', 'เปิดหรือปิดเสียง'],
+  ['ล้อเมาส์', 'เลื่อนไทม์ไลน์'], ['ลากซับ / ขอบซับ', 'ย้ายข้ามช่วงเวลา / ปรับความยาว (กด Alt ปิดแม่เหล็กชั่วคราว)'],
   ['Ctrl / ⌘ + ล้อเมาส์', 'ซูมตรงตำแหน่งเมาส์'], ['+ / −', 'ซูมเข้า / ออก'],
   ['PgUp / PgDn', 'เลื่อนครึ่งหน้าจอ'], ['F', 'ดูทั้งคลิป / กลับไปแก้ไข'],
   ['?', 'ดูคีย์ลัด'], ['Esc', 'ปิดคีย์ลัดหรือออกจากเต็มจอ'],
@@ -216,24 +308,35 @@ function PreviewQuality({ quality, onChange }) {
   const chosen = levels.find(level => level.index === selected);
   const auto = resolution ? 'อัตโนมัติ · ' + resolution : 'อัตโนมัติ';
   const title = levels.length ? chosen?.label || auto : resolution || 'รอข้อมูลวิดีโอ';
+  const options = useMemo(() => (
+    levels.length
+      ? [{ value: -1, label: auto }, ...levels.map(level => ({ value: level.index, label: level.label }))]
+      : [{ value: -1, label: title }]
+  ), [levels, auto, title]);
   return (
-    <label className={styles.quality} title={'ความชัดวิดีโอ · ' + title}>
-      <Monitor size={14} aria-hidden="true" />
-      <span>{chosen?.label || (levels.length ? 'Auto' : resolution || '—')}</span>
-      {!chosen && !!levels.length && resolution && <span className={styles.autoQuality}>{resolution}</span>}
-      {!!levels.length && <ChevronDown size={12} aria-hidden="true" />}
-      <select aria-label="ความชัดวิดีโอ" disabled={!levels.length} value={chosen?.index ?? -1}
-        onChange={event => onChange(Number(event.target.value))}>
-        <option value={-1}>{levels.length ? auto : title}</option>
-        {levels.map(level => <option key={level.index} value={level.index}>{level.label}</option>)}
-      </select>
-    </label>
+    <Select
+      size="compact"
+      className={styles.quality}
+      ariaLabel="ความชัดวิดีโอ"
+      title={'ความชัดวิดีโอ · ' + title}
+      icon={<Monitor size={14} aria-hidden="true" className={styles.qualityIcon} />}
+      value={chosen?.index ?? -1}
+      disabled={!levels.length}
+      options={options}
+      displayValue={
+        <>
+          <span>{chosen?.label || (levels.length ? 'Auto' : resolution || '—')}</span>
+          {!chosen && !!levels.length && resolution && <span className={styles.autoQuality}>{resolution}</span>}
+        </>
+      }
+      onChange={value => onChange(Number(value))}
+    />
   );
 }
 
 export default function SubtitleWaveform({
   videoId, durationMs, cues, comparisonCues, selectedIndex, currentMs, isPlaying, isLoading,
-  expanded, loop, onToggleLoop, onTogglePlay, onSeek, onSelect, onTrim,
+  expanded, loop, syncTracks = true, onToggleSyncTracks, onToggleLoop, onTogglePlay, onSeek, onSelect, onDelete, onTrim,
   seekId, volume, onVolumeChange, quality, onQualityChange,
   trackLabel = 'แทร็กที่เลือก', comparisonLabel = 'อีกภาษา',
 }) {
@@ -242,8 +345,10 @@ export default function SubtitleWaveform({
   const help = useRef(null);
   const lastVolume = useRef(0.8);
   const previousSpan = useRef(16000);
+  const movedClipRef = useRef(false);
   const [width, setWidth] = useState(0);
   const [compare, setCompare] = useState(false);
+  const [snap, setSnap] = useState(true);
   const [drag, setDrag] = useState(null);
   const [scrub, setScrub] = useState(null);
   const duration = durationMs || Math.max(16000, currentMs + 2000, (cues.at(-1)?.endMs || 0) + 2000);
@@ -260,12 +365,23 @@ export default function SubtitleWaveform({
   if (startMs !== nav.view.startMs || spanMs !== nav.view.spanMs || nav.seekId !== seekId) {
     setNav({ view, following, seekId });
   }
-  if (drag && drag.index !== selectedIndex) setDrag(null);
+  if (drag && (!cues[drag.index] || (drag.mode !== 'move' && drag.index !== selectedIndex))) setDrag(null);
 
+  const applyDrag = (cue, state) => (
+    state.mode === 'move'
+      ? { ...cue, startMs: state.value, endMs: state.value + state.length }
+      : { ...cue, [state.edge]: state.value }
+  );
   const selected = cues[selectedIndex];
-  const preview = drag && drag.index === selectedIndex ? { ...selected, [drag.edge]: drag.value } : selected;
+  const activeDrag = drag && (drag.mode !== 'move' || drag.moved) ? drag : null;
+  const preview = activeDrag ? applyDrag(cues[activeDrag.index], activeDrag) : selected;
+  const activeIndex = activeDrag ? activeDrag.index : selectedIndex;
   const time = scrub?.ms ?? currentMs;
   const canCompare = expanded && comparisonCues?.length > 0;
+  const liveComparisonCues = useMemo(() => {
+    if (!canCompare || !syncTracks || !activeDrag || !preview) return comparisonCues;
+    return syncPartnerCueTiming(comparisonCues, cues[activeDrag.index], preview, duration) || comparisonCues;
+  }, [canCompare, syncTracks, activeDrag, preview, comparisonCues, cues, duration]);
   const compact = expanded && width > 0 && spanMs / width > 125;
   const visible = time >= startMs && time <= endMs;
   const zoom = Math.min(16000, duration) / spanMs;
@@ -328,7 +444,7 @@ export default function SubtitleWaveform({
   }
 
   const wheel = useEffectEvent(event => {
-    if (help.current?.open || drag || scrub || !width || event.defaultPrevented || event.target.closest?.('dialog')) return;
+    if (help.current?.open || drag || scrub || !width || event.defaultPrevented || event.target.closest?.('dialog, [role="listbox"]')) return;
     const zooming = event.ctrlKey || event.metaKey;
     if (!expanded && !zooming && !event.shiftKey && Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1;
@@ -351,12 +467,16 @@ export default function SubtitleWaveform({
     const action = subtitleShortcut(event, keyboardFocus);
     if (!action) return;
     event.preventDefault();
+    if (!keyboardFocus && document.activeElement !== timeline.current && document.activeElement?.closest?.('button, [role="button"]')) {
+      timeline.current?.focus({ preventScroll: true });
+    }
     switch (action) {
       case 'play': onTogglePlay(); break;
       case 'mute': mute(); break;
       case 'previous': if (selectedIndex > 0) onSelect(selectedIndex - 1); break;
       case 'next': if (selectedIndex < cues.length - 1) onSelect(selectedIndex + 1); break;
       case 'loop': if (selected) onToggleLoop(); break;
+      case 'delete': if (selected && onDelete) onDelete(); break;
       case 'start': onSeek(0); break;
       case 'end': onSeek(duration, false); break;
       case 'back': case 'forward': case 'backSecond': case 'forwardSecond': {
@@ -394,18 +514,39 @@ export default function SubtitleWaveform({
     };
   }, [expanded]);
 
+  function collectSnapTargets(excludeIndex) {
+    const points = [0, duration, Math.round(time)];
+    for (let i = 0; i < cues.length; i++) {
+      if (i === excludeIndex) continue;
+      points.push(cues[i].startMs, cues[i].endMs);
+    }
+    if (comparisonCues?.length) {
+      for (const other of comparisonCues) points.push(other.startMs, other.endMs);
+    }
+    return points;
+  }
+
   function grip(edge) {
     const value = preview[edge];
     if (value < startMs || value > endMs) return null;
     const bounds = trimBounds(cues, selectedIndex, edge, duration);
     if (!bounds) return null;
     const title = (edge === 'startMs' ? 'เวลาเริ่ม' : 'เวลาจบ') + 'ประโยค #' + (selectedIndex + 1);
-    function pointerTime(event) {
+    function pointerTrim(event) {
       const delta = (event.clientX - drag.x) / width * spanMs;
       // Keep the captured grip mounted if a long cue extends beyond the view.
       const min = Math.max(bounds.min, startMs + (edge === 'endMs' ? 1 : 0));
       const max = Math.min(bounds.max, endMs - (edge === 'startMs' ? 1 : 0));
-      return min <= max ? trimPosition(drag.original + delta, { min, max }) : drag.original;
+      if (min > max) return { value: drag.original, snapMs: null };
+      const raw = drag.original + delta;
+      if (snap && !event.altKey) {
+        const thresholdMs = Math.max(25, (9 / width) * spanMs);
+        const hit = snapEdge(raw, collectSnapTargets(selectedIndex), thresholdMs);
+        if (hit.snapped !== null && hit.value >= min && hit.value <= max) {
+          return { value: hit.value, snapMs: hit.snapped };
+        }
+      }
+      return { value: trimPosition(raw, { min, max }), snapMs: null };
     }
     function commit(ms) {
       if (ms === selected[edge]) return;
@@ -423,14 +564,16 @@ export default function SubtitleWaveform({
           if (event.button !== 0 || drag || !width) return;
           if (isPlaying) onTogglePlay();
           event.currentTarget.setPointerCapture(event.pointerId);
-          setDrag({ edge, value, original: value, index: selectedIndex, x: event.clientX, id: event.pointerId });
+          setDrag({ edge, value, original: value, index: selectedIndex, x: event.clientX, id: event.pointerId, snapMs: null });
         }}
         onPointerMove={event => {
-          if (event.pointerId === drag?.id) setDrag({ ...drag, value: pointerTime(event) });
+          if (event.pointerId !== drag?.id) return;
+          const next = pointerTrim(event);
+          setDrag({ ...drag, value: next.value, snapMs: next.snapMs });
         }}
         onPointerUp={event => {
           if (event.pointerId !== drag?.id) return;
-          if (event.clientX !== drag.x && selectedIndex === drag.index) commit(pointerTime(event));
+          if (event.clientX !== drag.x && selectedIndex === drag.index) commit(pointerTrim(event).value);
           setDrag(null);
           timeline.current.focus({ preventScroll: true });
         }}
@@ -451,7 +594,16 @@ export default function SubtitleWaveform({
   const zoomLabel = spanMs === duration ? 'ทั้งคลิป' : (zoom < 0.1 ? '<0.1' : Number(zoom.toFixed(2))) + '×';
   const hasSelection = Boolean(preview);
   return (
-    <section ref={board} className={styles.board} data-expanded={!!expanded} aria-label="คลื่นเสียงและไทม์ไลน์คำบรรยาย">
+    <section
+      ref={board}
+      className={styles.board}
+      data-expanded={!!expanded}
+      aria-label="คลื่นเสียงและไทม์ไลน์คำบรรยาย"
+      onContextMenu={event => {
+        if (event.target.closest?.('input:not([type="range"]), textarea')) return;
+        event.preventDefault();
+      }}
+    >
       <div className={styles.toolbar}>
         <div className={styles.transport}>
           <Tool icon={SkipBack} label="ประโยคก่อนหน้า" keys={expanded && '↑'} disabled={selectedIndex <= 0} onClick={() => onSelect(selectedIndex - 1)} />
@@ -471,11 +623,26 @@ export default function SubtitleWaveform({
           </>}
         </div>
         {expanded && hasSelection && <span className={styles.readout}>
-          <AudioLines size={15}/> #{selectedIndex + 1} · {clock(preview.startMs)} – {clock(preview.endMs)}
+          <AudioLines size={15}/> #{activeIndex + 1} · {clock(preview.startMs)} – {clock(preview.endMs)}
         </span>}
         <div className={styles.tools}>
           {expanded && <Tool icon={Keyboard} label="คีย์ลัดไทม์ไลน์" keys="?" aria-haspopup="dialog" onClick={() => help.current.showModal()} />}
           {canCompare && <Tool icon={Layers} label={'เทียบกับ ' + comparisonLabel} aria-pressed={compare} onClick={() => setCompare(!compare)} />}
+          {canCompare && onToggleSyncTracks && (
+            <Tool
+              icon={Link2}
+              label={syncTracks ? 'ซิงก์เวลากับแทร็กอื่น (เปิดอยู่)' : 'ซิงก์เวลากับแทร็กอื่น (ปิดอยู่)'}
+              aria-pressed={syncTracks}
+              onClick={onToggleSyncTracks}
+            />
+          )}
+          <Tool
+            icon={Magnet}
+            label={snap ? 'แม่เหล็กดูดขอบ (เปิดอยู่ · กด Alt ค้างเพื่อปิดชั่วคราว)' : 'แม่เหล็กดูดขอบ (ปิดอยู่)'}
+            aria-pressed={snap}
+            onClick={() => setSnap(prev => !prev)}
+          />
+          {onDelete && <Tool icon={Trash2} className={styles.danger} label="ลบประโยคที่เลือก" keys={expanded && 'Delete'} disabled={!selected} onClick={onDelete} />}
           <Tool icon={Repeat1} label="วนประโยคที่เลือก" keys={expanded && 'L'} disabled={!selected} aria-pressed={loop} onClick={onToggleLoop} />
           {expanded && <>
             <Tool icon={LocateFixed} label="กลับไปที่หัวอ่านและเลื่อนตาม" aria-pressed={following} onClick={() => locate()} />
@@ -518,21 +685,119 @@ export default function SubtitleWaveform({
           />
         </div>
         {canCompare && compare && (compact
-          ? <CompactTrack cues={comparisonCues} view={view} label={comparisonLabel} width={width} onInspect={inspect} />
-          : <ComparisonTrack cues={comparisonCues} view={view} label={comparisonLabel} />)}
+          ? <CompactTrack cues={liveComparisonCues} view={view} label={comparisonLabel} width={width} onInspect={inspect} />
+          : <ComparisonTrack cues={liveComparisonCues} view={view} label={comparisonLabel} />)}
         {compact ? <CompactTrack cues={cues} view={view} width={width} label={trackLabel} onInspect={inspect} selectedIndex={selectedIndex} />
           : <div className={styles.track} role="group" aria-label={trackLabel}>
           {cues.map((cue, index) => {
             const active = selectedIndex === index;
-            const clip = active ? preview : cue;
+            const draggingClip = drag?.mode === 'move' && drag.index === index;
+            const clip = drag && drag.index === index ? applyDrag(cue, drag) : cue;
             if (!overlaps(clip, view)) return null;
-            const visible = Math.min(clip.endMs, endMs) - Math.max(clip.startMs, startMs);
+            const { style, clipLeft, clipRight } = clipLayout(clip, view);
+            const fullPx = (clip.endMs - clip.startMs) / spanMs * width;
+            const textPx = fullPx - (active ? 22 : 0);
             const label = '#' + (index + 1) + ' · ' + clip.text;
+            function movePointerState(event, state) {
+              const delta = (event.clientX - state.x) / width * spanMs;
+              const maxStart = Math.max(0, duration - state.length);
+              const min = Math.max(0, startMs - state.length + 10);
+              const max = Math.min(maxStart, endMs - 10);
+              if (min > max) return { value: state.original, snapMs: null, overlapping: false };
+              const raw = state.original + delta;
+              let nextStart = trimPosition(raw, { min, max });
+              let snapMs = null;
+              if (snap && !event.altKey) {
+                const thresholdMs = Math.max(25, (9 / width) * spanMs);
+                const hit = snapMoveRange(raw, state.length, collectSnapTargets(index), thresholdMs);
+                if (hit.snapped !== null && hit.startMs >= min && hit.startMs <= max) {
+                  nextStart = hit.startMs;
+                  snapMs = hit.snapped;
+                }
+              }
+              return {
+                value: nextStart,
+                snapMs,
+                overlapping: hasCueOverlap(cues, index, nextStart, nextStart + state.length),
+              };
+            }
             return (
-              <div className={styles.clip} key={index} style={position(clip, view)} data-selected={active}>
+              <div
+                className={styles.clip}
+                key={index}
+                style={style}
+                data-selected={active}
+                data-clip-left={clipLeft}
+                data-clip-right={clipRight}
+                data-dragging={draggingClip && drag.moved ? 'true' : undefined}
+                data-overlap={draggingClip && drag.moved && drag.overlapping ? 'true' : undefined}
+              >
                 {active && grip('startMs')}
-                <button type="button" title={label} aria-label={label} aria-current={active} onClick={() => onSelect(index)}>
-                  {visible / spanMs * width < (active ? 110 : 75) ? '#' + (index + 1) : clip.text}
+                <button
+                  type="button"
+                  title={label + ' · ลากเพื่อย้ายเวลา (ข้ามซับอื่นได้)'}
+                  aria-label={label}
+                  aria-current={active}
+                  onPointerDown={event => {
+                    if (event.button !== 0 || drag || !width) return;
+                    const length = cue.endMs - cue.startMs;
+                    if (length <= 0) return;
+                    movedClipRef.current = false;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    setDrag({
+                      mode: 'move',
+                      index,
+                      value: cue.startMs,
+                      original: cue.startMs,
+                      length,
+                      x: event.clientX,
+                      id: event.pointerId,
+                      moved: false,
+                      snapMs: null,
+                      overlapping: false,
+                    });
+                  }}
+                  onPointerMove={event => {
+                    if (!draggingClip || event.pointerId !== drag.id) return;
+                    const moved = drag.moved || Math.abs(event.clientX - drag.x) >= 4;
+                    if (!moved) return;
+                    if (!drag.moved && isPlaying) onTogglePlay();
+                    const next = movePointerState(event, drag);
+                    setDrag({ ...drag, moved: true, value: next.value, snapMs: next.snapMs, overlapping: next.overlapping });
+                  }}
+                  onPointerUp={event => {
+                    if (!draggingClip || event.pointerId !== drag.id) return;
+                    if (drag.moved) {
+                      movedClipRef.current = true;
+                      setTimeout(() => { movedClipRef.current = false; }, 0);
+                      const next = movePointerState(event, drag);
+                      const resolved = resolveFreeMove(cues, index, next.value, drag.length, duration);
+                      setDrag(null);
+                      if (resolved && resolved.startMs !== drag.original) {
+                        onTrim(index, resolved.startMs, resolved.endMs);
+                      } else if (!active) {
+                        onSelect(index);
+                      }
+                      timeline.current.focus({ preventScroll: true });
+                    } else {
+                      setDrag(null);
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    if (draggingClip) setDrag(null);
+                  }}
+                  onLostPointerCapture={() => {
+                    if (draggingClip) setDrag(null);
+                  }}
+                  onClick={() => {
+                    if (movedClipRef.current) {
+                      movedClipRef.current = false;
+                      return;
+                    }
+                    onSelect(index);
+                  }}
+                >
+                  {textPx < 42 ? '#' + (index + 1) : clip.text}
                 </button>
                 {active && grip('endMs')}
               </div>
@@ -540,6 +805,9 @@ export default function SubtitleWaveform({
           })}
         </div>}
         {visible && <div className={styles.cursor} style={{ left: percent(time, view) + '%' }} />}
+        {drag?.snapMs != null && drag.snapMs >= startMs && drag.snapMs <= endMs && (
+          <div className={styles.snapLine} style={{ left: percent(drag.snapMs, view) + '%' }} aria-hidden="true" />
+        )}
       </div>
       {expanded ? (
         <div className={styles.navigator}>

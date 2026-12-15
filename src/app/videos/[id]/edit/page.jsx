@@ -155,7 +155,6 @@ function StudioEditorInner() {
   const [inspectorSlot, setInspectorSlot] = useState(null);
   const playerRef = useRef(null);
   const [previewQuality, setPreviewQuality] = useState(null);
-  const monitorToggleRef = useRef(null);
   // Playback ticks belong to the timeline, not the entire video details form.
   const timelineListener = useRef(null);
   const reportPlayback = useCallback((sample) => timelineListener.current?.(sample), []);
@@ -318,6 +317,25 @@ function StudioEditorInner() {
     playlistDraft?.savedIds && !arePlaylistIdsEqual(playlistDraft.selectedIds, playlistDraft.savedIds)
   );
   const isDirty = isMetadataDirty || isPlaylistDirty;
+
+  // Sync browser tab title with current video, tab, and fullscreen editor state
+  useEffect(() => {
+    const videoName = (title || video?.title || video?.rawFileName || (video?.id ? `วิดีโอ #${video.id}` : '')).trim();
+    if (!videoName) {
+      document.title = 'แก้ไขวิดีโอ - TubeLock';
+      return;
+    }
+    const section = expanded
+      ? 'ตัดซับเต็มจอ'
+      : activeTab === 'subtitles'
+        ? 'คำบรรยาย'
+        : activeTab === 'versions'
+          ? 'เวอร์ชัน'
+          : activeTab === 'tech'
+            ? 'ข้อมูลเทคนิค'
+            : 'แก้ไข';
+    document.title = `${videoName} · ${section} - TubeLock`;
+  }, [title, video?.title, video?.rawFileName, video?.id, activeTab, expanded]);
 
   // Warn browser before closing tab with unsaved changes
   useEffect(() => {
@@ -1015,6 +1033,15 @@ function StudioEditorInner() {
             tabIndex={expanded ? -1 : undefined}
             aria-modal={expanded || undefined}
             aria-label={expanded ? 'ตัดซับเต็มจอ' : undefined}
+            onContextMenu={
+              expanded
+                ? (e) => {
+                    if (e.target.closest?.('input:not([type="range"]), textarea, [contenteditable="true"], [contenteditable=""]')) return;
+                    if (window.getSelection?.()?.toString()) return;
+                    e.preventDefault();
+                  }
+                : undefined
+            }
           >
             {/* Active Tab Form */}
             <AnimatedTabPanel id={tabsId} value={activeTab} className={expanded ? studio.contents : 'min-w-0'}>
@@ -1068,7 +1095,7 @@ function StudioEditorInner() {
                   setSelectedIdx={setTrackIndex}
                   workspace={{
                     durationMs: Math.round(Number(video.duration) * 1000) || 0,
-                    playerRef, monitorToggleRef, timelineListener, inspectorSlot, previewQuality,
+                    playerRef, timelineListener, inspectorSlot, previewQuality,
                     usingWave, setShowWave, expanded, setExpanded: setExpandWave,
                     onSave: handleSave, isSaving, isDirty, saveFeedback,
                   }}
@@ -1108,7 +1135,13 @@ function StudioEditorInner() {
 
             {/* Right YouTube Studio Summary Sidebar */}
             <aside className={expanded ? studio.preview : 'xl:sticky xl:top-36 space-y-4'}>
-              <div className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl overflow-hidden shadow-xs">
+              <div
+                className={
+                  expanded
+                    ? 'h-full overflow-hidden bg-black'
+                    : 'bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl overflow-hidden shadow-xs'
+                }
+              >
                 <StudioMiniPlayer
                   videoId={video.id}
                   posterUrl={thumbnailUrl}
@@ -1119,7 +1152,6 @@ function StudioEditorInner() {
                   timelineRef={usingWave ? playerRef : null}
                   onTimelineChange={reportPlayback}
                   onTimelineQuality={usingWave ? setPreviewQuality : undefined}
-                  onMonitorToggle={() => monitorToggleRef.current?.()}
                   timelineTrack={usingWave ? subtitleTracks[trackIndex] || subtitleTracks[0] : null}
                   expanded={expanded}
                 />

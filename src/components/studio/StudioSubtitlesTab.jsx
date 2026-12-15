@@ -34,6 +34,7 @@ import {
   convertSrtToVtt,
   formatMsToSrtTimestamp,
 } from '@/lib/subtitleUtils';
+import { syncPartnerCueTiming } from '@/lib/subtitleTimeline.mjs';
 
 const SubtitleWorkspace = dynamic(() => import('./SubtitleWorkspace'), {
   loading: () => <p className="p-3 text-xs" role="status">กำลังเปิดไทม์ไลน์เสียง…</p>,
@@ -297,7 +298,10 @@ export default function StudioSubtitlesTab({
   const activeUndo =
     undoSnapshot &&
     undoSnapshot.trackKey === activeTrackKey &&
-    undoSnapshot.afterSrt === activeSrt
+    (undoSnapshot.afterTracks
+      ? undoSnapshot.afterTracks.length === tracks.length &&
+        undoSnapshot.afterTracks.every((t, i) => t.srt === tracks[i]?.srt)
+      : undoSnapshot.afterSrt === activeSrt)
       ? undoSnapshot
       : null;
 
@@ -309,8 +313,7 @@ export default function StudioSubtitlesTab({
     onChangeTracks(next);
   };
 
-  const commitCueList = (nextCues, undoLabel = '', undoGroup = null) => {
-    if (!activeTrack) return;
+  const formatCueList = (nextCues) => {
     const normalized = nextCues
       .map((cue, order) => ({
         startMs: Math.max(0, Math.round(Number(cue.startMs) || 0)),
@@ -324,11 +327,42 @@ export default function StudioSubtitlesTab({
 
     const nextSrt = normalized.length > 0 ? cuesToSrt(normalized) : '';
     const nextVtt = nextSrt ? convertSrtToVtt(nextSrt) : '';
+    return { nextSrt, nextVtt };
+  };
+
+  const commitCueList = (nextCues, undoLabel = '', undoGroup = null, partnerSync = null) => {
+    if (!activeTrack) return;
+    const { nextSrt, nextVtt } = formatCueList(nextCues);
     if (nextSrt === activeSrt) return;
+
+    const nextTracks = tracks.map((t, i) => {
+      if (i === safeIdx) {
+        return { ...t, isOriginal: false, isAutoTranslate: false, srt: nextSrt, vtt: nextVtt };
+      }
+      if (partnerSync && t.srt) {
+        const partnerCues = parseSrtCues(t.srt);
+        const synced = syncPartnerCueTiming(
+          partnerCues,
+          partnerSync.prevCue,
+          partnerSync.nextCue,
+          partnerSync.durationMs
+        );
+        if (synced) {
+          const formatted = formatCueList(synced);
+          if (formatted.nextSrt !== t.srt) {
+            return { ...t, isOriginal: false, isAutoTranslate: false, srt: formatted.nextSrt, vtt: formatted.nextVtt };
+          }
+        }
+      }
+      return t;
+    });
+
     if (undoLabel) {
       const continuing = undoGroup && activeUndo?.group === undoGroup;
       setUndoSnapshot({
         trackKey: activeTrackKey,
+        previousTracks: continuing ? activeUndo.previousTracks : tracks,
+        afterTracks: nextTracks,
         previousSrt: continuing ? activeUndo.previousSrt : activeSrt,
         isOriginal: continuing ? activeUndo.isOriginal : activeTrack.isOriginal,
         isAutoTranslate: continuing ? activeUndo.isAutoTranslate : activeTrack.isAutoTranslate,
@@ -337,7 +371,7 @@ export default function StudioSubtitlesTab({
         group: undoGroup,
       });
     }
-    updateTrackAt(safeIdx, { srt: nextSrt, vtt: nextVtt });
+    onChangeTracks(nextTracks);
   };
 
   const openCueEditor = (idx) => {
@@ -424,11 +458,15 @@ export default function StudioSubtitlesTab({
 
   const handleUndoTimeline = () => {
     if (!activeUndo || !activeTrack) return;
-    const restoredSrt = activeUndo.previousSrt || '';
-    const restoredVtt = restoredSrt ? convertSrtToVtt(restoredSrt) : '';
     setEditingCue(null);
     setNewCueComposer(null);
     setUndoSnapshot(null);
+    if (activeUndo.previousTracks) {
+      onChangeTracks(activeUndo.previousTracks);
+      return;
+    }
+    const restoredSrt = activeUndo.previousSrt || '';
+    const restoredVtt = restoredSrt ? convertSrtToVtt(restoredSrt) : '';
     updateTrackAt(safeIdx, {
       srt: restoredSrt, vtt: restoredVtt,
       isOriginal: activeUndo.isOriginal, isAutoTranslate: activeUndo.isAutoTranslate,
@@ -927,10 +965,18 @@ export default function StudioSubtitlesTab({
                   onSearch={setTimelineSearch}
                   onUndo={activeUndo ? handleUndoTimeline : null}
                   onInsert={cue => commitCueList([...parsedCues, cue], 'แทรกซับใหม่')}
-                  onEdit={(index, cue, group) => {
+                  onDelete={deleteCueAt}
+                  onEdit={(index, cue, group, syncTiming = false) => {
+                    const prevCue = parsedCues[index];
                     const next = parsedCues.slice();
                     next[index] = cue;
-                    commitCueList(next, `แก้ไขประโยค #${index + 1}`, group);
+                    const timingChanged = prevCue && (prevCue.startMs !== cue.startMs || prevCue.endMs !== cue.endMs);
+                    commitCueList(
+                      next,
+                      `แก้ไขประโยค #${index + 1}`,
+                      group,
+                      syncTiming && timingChanged ? { prevCue, nextCue: cue, durationMs: workspace.durationMs || Infinity } : null
+                    );
                   }}
                 />
               ) : viewMode === 'editor' ? <>

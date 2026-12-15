@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { suggestInsertRange, validateInsert } from '../src/lib/subtitleInsert.mjs';
+import { findQuickInsertRange, suggestInsertRange, validateInsert } from '../src/lib/subtitleInsert.mjs';
 import { cuesToSrt, parseSrtCues } from '../src/lib/subtitleUtils.js';
 
 const cue = (startMs, endMs) => ({ startMs, endMs });
@@ -47,4 +47,14 @@ test('rejects overlap, invalid timestamps, reversed or short cues, out-of-range 
   ]) {
     assert.ok(validateInsert({ ...draft, ...override }, track, 2000).error);
   }
+});
+
+test('quick insert places at playhead when free, or right after selected cue when playhead is occupied', () => {
+  const cues = [cue(1000, 3000), cue(6000, 8000)];
+  // Playhead in empty space -> inserts right at playhead.
+  assert.deepEqual(findQuickInsertRange(cues, 3500, cues[0], 10000), cue(3500, 5500));
+  // Playhead inside cue #1 -> inserts immediately after selected cue #1.
+  assert.deepEqual(findQuickInsertRange(cues, 1500, cues[0], 10000), cue(3000, 5000));
+  // Playhead inside cue #2 -> inserts immediately after selected cue #2, clipped to video end.
+  assert.deepEqual(findQuickInsertRange(cues, 7000, cues[1], 9000), cue(8000, 9000));
 });

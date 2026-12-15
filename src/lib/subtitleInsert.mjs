@@ -30,6 +30,36 @@ export function suggestInsertRange(cues, currentMs, durationMs) {
   return closest;
 }
 
+// Insert right at the playhead when the playhead sits in a free gap; otherwise
+// try immediately after the currently selected cue before falling back to the nearest gap.
+export function findQuickInsertRange(cues, currentMs, selectedCue, durationMs) {
+  const limit = durationMs > 0 ? Math.floor(durationMs) : Infinity;
+  const at = Math.max(0, Math.min(limit, Math.round(currentMs || 0)));
+  const sorted = [...cues].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+
+  function freeAt(point) {
+    if (point < 0 || point + MIN_MS > limit) return null;
+    let nextStart = limit;
+    for (const cue of sorted) {
+      if (cue.startMs <= point && cue.endMs > point) return null;
+      if (cue.startMs > point) {
+        nextStart = Math.min(nextStart, cue.startMs);
+        break;
+      }
+    }
+    if (nextStart - point < MIN_MS) return null;
+    return { startMs: point, endMs: Math.min(nextStart, point + DEFAULT_MS) };
+  }
+
+  const atPlayhead = freeAt(at);
+  if (atPlayhead) return atPlayhead;
+  if (selectedCue) {
+    const afterSelected = freeAt(Math.round(selectedCue.endMs));
+    if (afterSelected) return afterSelected;
+  }
+  return suggestInsertRange(cues, selectedCue ? selectedCue.endMs : at, durationMs);
+}
+
 function readTimestamp(value) {
   const raw = value.trim();
   return /^\d{1,3}:[0-5]\d:[0-5]\d[,.]\d{3}$/.test(raw) ? parseSrtTimestampToMs(raw) : null;
