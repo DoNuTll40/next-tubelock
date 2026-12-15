@@ -17,7 +17,11 @@ import {
   isHdrLevel,
   supportsHdrDisplay,
 } from '@/lib/playerQuality.mjs';
-import { preloadHlsModule } from '@/lib/playbackResolver';
+import {
+  preloadHlsModule,
+  getStoryboardSdPreloadUrls,
+  resolveStoryboardFrame,
+} from '@/lib/playbackResolver';
 import { connectHiResAudio } from '@/lib/hiResAudio.mjs';
 import { createHlsNetworkActivity } from '@/lib/hlsNetworkActivity.mjs';
 import { registerHlsVideoBitrate } from '@/lib/hlsVideoBitrate.mjs';
@@ -749,7 +753,27 @@ export default function VideoPlayer({
   const scrubThumbSdRef = useRef(null);
   const scrubThumbHdRef = useRef(null);
   const scrubSheetImagesRef = useRef(new Map());
-  const pendingScrubFrameRef = useRef(null);
+  const pendingScrubSdRef = useRef(null);
+  const pendingScrubHdRef = useRef(null);
+  const scrubSurfaceKey = `${videoId ?? ''}:${isMobileView ? 'm' : 'd'}:${isMiniplayer ? 'mini' : 'full'}`;
+  const scrubSurfaceRef = useRef({ key: '', storyboard: null });
+  const [readyScrubSurface, setReadyScrubSurface] = useState({ key: '', storyboard: null });
+  const hasReadyScrubFrame =
+    Boolean(storyboard) &&
+    readyScrubSurface.key === scrubSurfaceKey &&
+    readyScrubSurface.storyboard === storyboard;
+  useLayoutEffect(() => {
+    scrubSurfaceRef.current = { key: scrubSurfaceKey, storyboard };
+  }, [scrubSurfaceKey, storyboard]);
+  const markScrubFrameReady = useCallback(() => {
+    const active = scrubSurfaceRef.current;
+    if (!active.storyboard) return;
+    setReadyScrubSurface((prev) =>
+      prev.key === active.key && prev.storyboard === active.storyboard
+        ? prev
+        : { key: active.key, storyboard: active.storyboard }
+    );
+  }, []);
   const hdDwellTimerRef = useRef(null);
 
   // Playback clicks, mobile seek taps, and the context menu
@@ -1911,175 +1935,171 @@ export default function VideoPlayer({
     const sheets = scrubSheetImagesRef.current;
     const existing = sheets.get(url);
     if (existing) {
-      if (priority === 'high') existing.image.fetchPriority = priority;
-      return existing;
+      if (priority === 'high' && existing.image) {
+        existing.image.fetchPriority = 'high';
+      }
+      if (existing.failed && priority === 'high' && retry) {
+        sheets.delete(url);
+      } else {
+        return existing;
+      }
     }
 
     const image = new Image();
-    const sheet = { image, ready: false };
+    const sheet = { image, ready: false, failed: false };
     sheets.set(url, sheet);
     image.fetchPriority = priority;
+    image.decoding = 'async';
     image.src = url;
     image.decode().then(() => {
       if (sheets !== scrubSheetImagesRef.current) return;
       sheet.ready = true;
-      const pending = pendingScrubFrameRef.current;
-      if (pending?.url === url && scrubThumbSdRef.current) {
-        Object.assign(scrubThumbSdRef.current.style, pending.style);
+      sheet.failed = false;
+
+      const pendingSd = pendingScrubSdRef.current;
+      if (pendingSd?.url === url && scrubThumbSdRef.current) {
+        Object.assign(scrubThumbSdRef.current.style, pendingSd.style);
+        markScrubFrameReady();
+      }
+
+      const pendingHd = pendingScrubHdRef.current;
+      if (pendingHd?.url === url && scrubThumbHdRef.current) {
+        Object.assign(scrubThumbHdRef.current.style, pendingHd.style);
       }
     }).catch(() => {
       if (sheets !== scrubSheetImagesRef.current) return;
-      if (retry && pendingScrubFrameRef.current?.url === url) {
+      const isPending =
+        pendingScrubSdRef.current?.url === url || pendingScrubHdRef.current?.url === url;
+      if (retry && isPending) {
         setTimeout(() => {
-          if (sheets !== scrubSheetImagesRef.current || pendingScrubFrameRef.current?.url !== url) return;
+          if (sheets !== scrubSheetImagesRef.current) return;
+          const stillPending =
+            pendingScrubSdRef.current?.url === url || pendingScrubHdRef.current?.url === url;
+          if (!stillPending) return;
           sheets.delete(url);
           loadSheet(url, 'high', false);
         }, 300);
-      } else if (priority === 'low') {
-        sheets.delete(url);
+      } else {
+        sheet.failed = true;
+        if (priority === 'low') sheets.delete(url);
       }
     });
     return sheet;
-  }, []);
+  }, [markScrubFrameReady]);
 
+  // Preload lightweight Tier-1 SD storyboard sheets for every video so fast scrubbing
+  // swaps smoothly without blank frames or falling back to the video poster.
   useEffect(() => {
-    if (!keepScrubPreviewOnLoad) return;
-
-    const sdCues = storyboard?.cuesSD || storyboard?.cues || [];
-    const sdSheets = sdCues.length
-      ? sdCues.map(({ url }) => url)
-      : Object.entries(storyboard?.spriteMap || {})
-        .filter(([name]) => /^sprite_(?:sd_)?\d+\./i.test(name))
-        .map(([, url]) => url);
-    for (const url of [...new Set(sdSheets.filter((url) => /^https?:\/\//i.test(url)))].slice(0, 8)) {
+    for (const url of getStoryboardSdPreloadUrls(storyboard, 8)) {
       loadScrubSheet(url, 'low');
     }
 
-    const thumbnail = scrubThumbSdRef.current;
+    const sdEl = scrubThumbSdRef.current;
+    const hdEl = scrubThumbHdRef.current;
     return () => {
       scrubSheetImagesRef.current = new Map();
-      pendingScrubFrameRef.current = null;
-      if (thumbnail) {
-        thumbnail.style.backgroundImage = '';
-        thumbnail.style.opacity = '0';
+      pendingScrubSdRef.current = null;
+      pendingScrubHdRef.current = null;
+      if (hdDwellTimerRef.current) {
+        clearTimeout(hdDwellTimerRef.current);
+        hdDwellTimerRef.current = null;
+      }
+      if (sdEl) {
+        sdEl.style.backgroundImage = '';
+        sdEl.style.opacity = '0';
+      }
+      if (hdEl) {
+        hdEl.style.backgroundImage = '';
+        hdEl.style.opacity = '0';
       }
     };
-  }, [keepScrubPreviewOnLoad, loadScrubSheet, storyboard, videoId]);
+  }, [loadScrubSheet, storyboard, videoId]);
 
-  // Two-Tier YouTube-Style Sprite Sheet Thumbnail Lookup (Direct DOM)
+  // Two-Tier YouTube-Style Sprite Sheet Thumbnail Lookup (Direct DOM, double-buffered)
   const updateStoryboardThumbnail = useCallback((targetSec) => {
     const elSd = scrubThumbSdRef.current;
     const elHd = scrubThumbHdRef.current;
     if (!elSd) return;
-    if (keepScrubPreviewOnLoad) pendingScrubFrameRef.current = null;
 
-    const safeSec = Math.max(0, targetSec || 0);
-    const cuesSD = storyboard?.cuesSD || storyboard?.cues || [];
-    const spriteMap = storyboard?.spriteMap || {};
-
-    let resolvedUrl = null;
-    let col = 0;
-    let row = 0;
-    let cols = 10;
-    let rows = 10;
-
-    // 1. WebVTT Cue Matching (Exact second matching: start <= targetSec < end)
-    if (cuesSD.length > 0) {
-      let cue = cuesSD.find((c) => safeSec >= c.start && safeSec < c.end);
-      if (!cue) {
-        const interval = storyboard?.interval || 5;
-        const estIdx = Math.min(cuesSD.length - 1, Math.max(0, Math.floor(safeSec / interval)));
-        cue = cuesSD[estIdx] || cuesSD[0];
-      }
-
-      if (cue) {
-        resolvedUrl = cue.url;
-        col = cue.col ?? 0;
-        row = cue.row ?? 0;
-        cols = cue.cols || 10;
-      }
-    }
-
-    // 2. Direct Math Fallback (if no cue or cue URL is unresolved)
-    if (!resolvedUrl || !resolvedUrl.startsWith('http')) {
-      const INTERVAL = storyboard?.interval || 5;
-      const frameIndex = Math.floor(safeSec / INTERVAL);
-      const sheetIndex = Math.floor(frameIndex / 100) + 1; // 100 tiles per sheet (10x10)
-      const indexInSheet = frameIndex % 100;
-      col = indexInSheet % 10;
-      row = Math.floor(indexInSheet / 10);
-      cols = 10;
-      rows = 10;
-
-      const sheetPadded = String(sheetIndex).padStart(3, '0');
-      const sheetKeyStd = `sprite_${sheetPadded}.jpg`;
-      const sheetKeySD = `sprite_sd_${sheetPadded}.jpg`;
-      const sheetKeyHD = `sprite_hd_${sheetPadded}.jpg`;
-
-      resolvedUrl = spriteMap[sheetKeySD] || spriteMap[sheetKeyStd] || spriteMap[sheetKeyHD]
-        || spriteMap[sheetPadded] || spriteMap[String(sheetIndex)]
-        || (keepScrubPreviewOnLoad ? null : `/streams/${videoId}/thumbnails/sprite_${sheetPadded}.jpg`);
-    }
-
-    if (resolvedUrl) {
-      const posX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
-      const posY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-
-      const style = {
-        backgroundImage: `url("${resolvedUrl}")`,
-        backgroundPosition: `${posX}% ${posY}%`,
-        backgroundSize: `${cols * 100}% ${rows * 100}%`,
-        opacity: '1',
-      };
-      if (!keepScrubPreviewOnLoad) {
-        Object.assign(elSd.style, style);
-      } else if (/^https?:\/\//i.test(resolvedUrl)) {
-        pendingScrubFrameRef.current = { url: resolvedUrl, style };
-        if (loadScrubSheet(resolvedUrl).ready) Object.assign(elSd.style, style);
-      }
-    }
-
-    // Tier 2: Sharp HD Preview (Crossfades when hovering > 300ms)
     if (hdDwellTimerRef.current) {
       clearTimeout(hdDwellTimerRef.current);
       hdDwellTimerRef.current = null;
     }
-
-    const cuesHD = storyboard?.cuesHD || [];
-    if (cuesHD.length > 0 && elHd) {
+    pendingScrubHdRef.current = null;
+    if (elHd) {
       elHd.style.opacity = '0';
+    }
 
+    const { sd, hd } = resolveStoryboardFrame(storyboard, targetSec);
+    if (sd) {
+      pendingScrubSdRef.current = sd;
+      if (loadScrubSheet(sd.url, 'high').ready) {
+        Object.assign(elSd.style, sd.style);
+        markScrubFrameReady();
+      }
+    } else {
+      pendingScrubSdRef.current = null;
+    }
+
+    // Tier 2: Sharp HD Preview (Crossfades after 300ms dwell AND image.decode())
+    if (hd && elHd) {
       hdDwellTimerRef.current = setTimeout(() => {
-        let hdCue = cuesHD.find((c) => safeSec >= c.start && safeSec < c.end);
-        if (!hdCue) {
-          const interval = storyboard?.interval || 5;
-          const estIdx = Math.min(cuesHD.length - 1, Math.max(0, Math.floor(safeSec / interval)));
-          hdCue = cuesHD[estIdx];
-        }
-
-        if (hdCue && scrubThumbHdRef.current) {
-          const hdCol = hdCue.col ?? 0;
-          const hdRow = hdCue.row ?? 0;
-          const hdCols = hdCue.cols || 5;
-          const posX = hdCols > 1 ? (hdCol / (hdCols - 1)) * 100 : 0;
-          const posY = hdCols > 1 ? (hdRow / (hdCols - 1)) * 100 : 0;
-
-          scrubThumbHdRef.current.style.backgroundImage = `url("${hdCue.url}")`;
-          scrubThumbHdRef.current.style.backgroundPosition = `${posX}% ${posY}%`;
-          scrubThumbHdRef.current.style.backgroundSize = `${hdCols * 100}% ${hdCols * 100}%`;
-          scrubThumbHdRef.current.style.opacity = '1';
+        if (!scrubThumbHdRef.current) return;
+        pendingScrubHdRef.current = hd;
+        if (loadScrubSheet(hd.url, 'high').ready) {
+          Object.assign(scrubThumbHdRef.current.style, hd.style);
         }
       }, 300);
     }
-  }, [storyboard, videoId, keepScrubPreviewOnLoad, loadScrubSheet]);
+  }, [storyboard, loadScrubSheet, markScrubFrameReady]);
 
   useEffect(() => {
-    if (!keepScrubPreviewOnLoad || !storyboard || (!isHoveringSeek && !isScrubbing)) return;
+    if (!storyboard || (!isHoveringSeek && !isScrubbing)) return;
     const previewPosition = isScrubbing
       ? latestScrubTimeRef.current ?? lastHoverTimeRef.current
       : lastHoverTimeRef.current;
     updateStoryboardThumbnail(previewPosition);
-  }, [keepScrubPreviewOnLoad, storyboard, isHoveringSeek, isScrubbing, updateStoryboardThumbnail]);
+  }, [storyboard, scrubSurfaceKey, isHoveringSeek, isScrubbing, updateStoryboardThumbnail]);
+
+  // Scrubbing calculation
+  // Clamps preview thumbnail position so it never overflows left/right of video player boundary
+  const getClampedPreviewPercent = useCallback((offsetX, trackRect) => {
+    if (!trackRect || trackRect.width <= 0) return 50;
+    const previewEl = scrubPreviewRef.current;
+    const playerEl = containerRef.current;
+
+    // Measure preview half-width (default ~140px if not yet rendered)
+    const halfWidth = previewEl && previewEl.offsetWidth > 0 ? previewEl.offsetWidth / 2 : 140;
+
+    const playerRect = playerEl ? playerEl.getBoundingClientRect() : null;
+    const leftMargin = playerRect ? Math.max(0, trackRect.left - playerRect.left) : 24;
+    const rightMargin = playerRect ? Math.max(0, playerRect.right - trackRect.right) : 24;
+    const edgePadding = 8; // 8px safety margin inside player bounds
+
+    const minX = Math.max(0, halfWidth - leftMargin + edgePadding);
+    const maxX = Math.min(trackRect.width, trackRect.width + rightMargin - halfWidth - edgePadding);
+
+    if (minX >= maxX) {
+      return (offsetX / trackRect.width) * 100;
+    }
+
+    const clampedX = Math.max(minX, Math.min(offsetX, maxX));
+    return (clampedX / trackRect.width) * 100;
+  }, []);
+
+  // Re-clamp horizontal preview position once the desktop/miniplayer thumbnail card reveals
+  useLayoutEffect(() => {
+    if (!hasReadyScrubFrame || isMobileView || (!isHoveringSeek && !isScrubbing)) return;
+    const realDur = video.current?.duration || duration;
+    if (!seekTrackRef.current || !scrubPreviewRef.current || realDur <= 0) return;
+    const rect = seekTrackRef.current.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const activeSec = isScrubbing
+      ? latestScrubTimeRef.current ?? lastHoverTimeRef.current
+      : lastHoverTimeRef.current;
+    const offsetX = Math.max(0, Math.min((activeSec / realDur) * rect.width, rect.width));
+    scrubPreviewRef.current.style.left = `${getClampedPreviewPercent(offsetX, rect)}%`;
+  }, [hasReadyScrubFrame, isMobileView, isHoveringSeek, isScrubbing, duration, video, getClampedPreviewPercent]);
 
   // 2. แล้วค่อยตามด้วย commitSeek (อยู่ข้างล่าง)
   // Fast Seek Commit (Direct currentTime assignment with instant DOM sync)
@@ -2128,33 +2148,7 @@ export default function VideoPlayer({
     }
     updateStoryboardThumbnail(clamped); // เรียกใช้ได้แล้ว เพราะประกาศไว้ด้านบนแล้ว
     pendingTargetTimeRef.current = null;
-  }, [duration, video, updateStoryboardThumbnail]);
-
-  // Scrubbing calculation
-  // Clamps preview thumbnail position so it never overflows left/right of video player boundary
-  const getClampedPreviewPercent = (offsetX, trackRect) => {
-    if (!trackRect || trackRect.width <= 0) return 50;
-    const previewEl = scrubPreviewRef.current;
-    const playerEl = containerRef.current;
-
-    // Measure preview half-width (default ~140px if not yet rendered)
-    const halfWidth = previewEl && previewEl.offsetWidth > 0 ? previewEl.offsetWidth / 2 : 140;
-
-    const playerRect = playerEl ? playerEl.getBoundingClientRect() : null;
-    const leftMargin = playerRect ? Math.max(0, trackRect.left - playerRect.left) : 24;
-    const rightMargin = playerRect ? Math.max(0, playerRect.right - trackRect.right) : 24;
-    const edgePadding = 8; // 8px safety margin inside player bounds
-
-    const minX = Math.max(0, halfWidth - leftMargin + edgePadding);
-    const maxX = Math.min(trackRect.width, trackRect.width + rightMargin - halfWidth - edgePadding);
-
-    if (minX >= maxX) {
-      return (offsetX / trackRect.width) * 100;
-    }
-
-    const clampedX = Math.max(minX, Math.min(offsetX, maxX));
-    return (clampedX / trackRect.width) * 100;
-  };
+  }, [duration, video, updateStoryboardThumbnail, getClampedPreviewPercent]);
 
   // Scrubbing calculation
   const calculateScrubPosition = (clientX) => {
@@ -2230,6 +2224,7 @@ export default function VideoPlayer({
       clearTimeout(hdDwellTimerRef.current);
       hdDwellTimerRef.current = null;
     }
+    pendingScrubHdRef.current = null;
     if (scrubThumbHdRef.current) {
       scrubThumbHdRef.current.style.opacity = '0';
     }
@@ -3407,12 +3402,12 @@ export default function VideoPlayer({
         className="absolute inset-0 bg-black pointer-events-none z-[4] transition-opacity duration-500 ease-out opacity-0"
       />
 
-      {/* Full-Frame Mobile Scrub Storyboard Preview (YouTube Mobile style: replaces video live while dragging scrubber!) */}
+      {/* Full-Frame Mobile Scrub Storyboard Preview (only revealed once a real SD frame is decoded — never covers video with black or poster!) */}
       {!isMiniplayer && isMobileView && (
         <div
           aria-hidden="true"
           className={`absolute inset-0 z-[24] bg-black overflow-hidden pointer-events-none transition-opacity duration-100 ${
-            isScrubbing ? 'opacity-100' : 'opacity-0'
+            isScrubbing && hasReadyScrubFrame ? 'opacity-100' : 'opacity-0'
           }`}
         >
           <div
@@ -3423,13 +3418,6 @@ export default function VideoPlayer({
               transform: cropFrameTransform,
             }}
           >
-            {poster && !keepScrubPreviewOnLoad && (
-              <BrowserMediaImage
-                src={poster}
-                alt=""
-                className="absolute inset-0 w-full h-full object-contain opacity-65"
-              />
-            )}
             <div
               ref={scrubThumbSdRef}
               className="absolute inset-0 w-full h-full bg-no-repeat z-10 opacity-0"
@@ -3626,18 +3614,11 @@ export default function VideoPlayer({
                 style={{ left: '50%' }}
               >
                 <div
-                  className={`relative ${
+                  className={`${hasReadyScrubFrame ? 'relative' : 'hidden'} ${
                     videoRatio && videoRatio < 1.3 ? 'h-[96px] w-auto' : 'w-[144px] h-auto'
                   } rounded-lg overflow-hidden bg-black border border-white/20 shadow-[0_6px_20px_rgba(0,0,0,0.85)] shrink-0`}
                   style={{ aspectRatio: videoRatio || 16 / 9 }}
                 >
-                  {poster && !keepScrubPreviewOnLoad && (
-                    <BrowserMediaImage
-                      src={poster}
-                      alt=""
-                      className="absolute inset-0 w-full h-full object-cover opacity-70"
-                    />
-                  )}
                   <div
                     ref={scrubThumbSdRef}
                     className="absolute inset-0 w-full h-full bg-no-repeat z-10 opacity-0"
@@ -3951,7 +3932,7 @@ export default function VideoPlayer({
         isHoveringSeek={isHoveringSeek}
         setIsHoveringSeek={setIsHoveringSeek}
         videoRatio={videoRatio}
-        poster={keepScrubPreviewOnLoad ? null : poster}
+        hasReadyScrubFrame={hasReadyScrubFrame}
         handlePointerDown={handlePointerDown}
         handleSeekMouseMove={handleSeekMouseMove}
         handlePointerUp={handlePointerUp}

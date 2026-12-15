@@ -1,7 +1,5 @@
 'use client';
 
-import BrowserMediaImage from '@/components/BrowserMediaImage';
-
 export default function PlayerScrubber({
   seekTrackRef,
   scrubPreviewRef,
@@ -16,7 +14,7 @@ export default function PlayerScrubber({
   isHoveringSeek,
   setIsHoveringSeek,
   videoRatio = 16 / 9,
-  poster,
+  hasReadyScrubFrame = false,
   handlePointerDown,
   handleSeekMouseMove,
   handlePointerUp,
@@ -55,22 +53,13 @@ export default function PlayerScrubber({
           : (isMobileView ? 'opacity-0 scale-95 translate-y-1 pointer-events-none' : 'opacity-0 scale-90 translate-y-10 sm:translate-y-5 pointer-events-none')
           }`}
       >
-        {/* Preview Frame Thumbnail Card (Desktop only — Mobile uses full-frame storyboard overlay!) */}
+        {/* Preview Frame Thumbnail Card (Desktop only — revealed once a real SD frame is decoded; never falls back to poster) */}
         {!isMobileView && (
           <div
-            className={`${isVertical ? 'h-48 sm:h-56 w-auto max-w-[120px]' : 'w-48 sm:w-64 md:w-84 h-auto'
-              } rounded-lg overflow-hidden bg-zinc-950 shadow-[0_8px_24px_rgba(0,0,0,0.85)] relative mb-1.5 ring-1 ring-white/75 shrink-0`}
+            className={`${hasReadyScrubFrame ? 'relative mb-1.5' : 'hidden'} ${isVertical ? 'h-48 sm:h-56 w-auto max-w-[120px]' : 'w-48 sm:w-64 md:w-84 h-auto'
+              } rounded-lg overflow-hidden bg-zinc-950 shadow-[0_8px_24px_rgba(0,0,0,0.85)] ring-1 ring-white/75 shrink-0`}
             style={{ aspectRatio: videoRatio || 16 / 9 }}
           >
-            {poster && (
-              <BrowserMediaImage
-                src={poster}
-                alt="Thumbnail Preview"
-                loading="lazy"
-                decoding="async"
-                className="absolute inset-0 w-full h-full object-cover opacity-75"
-              />
-            )}
             {/* Tier 1: Fast SD Sprite Sheet */}
             <div ref={scrubThumbSdRef} className="absolute inset-0 w-full h-full bg-no-repeat z-10 opacity-0" />
             {/* Tier 2: Sharp HD Sprite Sheet */}

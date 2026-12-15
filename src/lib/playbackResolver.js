@@ -139,6 +139,121 @@ async function parseSingleVtt(vttUrl, spriteMap, defaultW, defaultH, colsCount) 
   }
 }
 
+export function isFetchableStoryboardUrl(url) {
+  return typeof url === 'string' && /^(?:https?:\/\/|\/)/i.test(url.trim());
+}
+
+/**
+ * Collect deduplicated fetchable Tier-1 SD sprite sheet URLs for background preloading.
+ * Supports both direct OneDrive/CDN URLs (https://...) and restricted proxy URLs (/api/...).
+ */
+export function getStoryboardSdPreloadUrls(storyboard, maxSheets = 8) {
+  if (!storyboard) return [];
+  const sdCues = storyboard.cuesSD || storyboard.cues || [];
+  const rawUrls = sdCues.length > 0
+    ? sdCues.map((cue) => cue?.url)
+    : Object.entries(storyboard.spriteMap || {})
+      .filter(([name]) => /^sprite_(?:sd_)?\d+\./i.test(name))
+      .map(([, url]) => url);
+
+  return [...new Set(rawUrls.filter(isFetchableStoryboardUrl))].slice(0, maxSheets);
+}
+
+/**
+ * Resolve Tier-1 (SD) and Tier-2 (HD) sprite sheet frame descriptors for a given second.
+ * Never invents unverified /streams/.../thumbnails/ 404 fallback paths.
+ */
+export function resolveStoryboardFrame(storyboard, targetSec) {
+  if (!storyboard) return { sd: null, hd: null };
+
+  const safeSec = Math.max(0, Number(targetSec) || 0);
+  const cuesSD = storyboard.cuesSD || storyboard.cues || [];
+  const spriteMap = storyboard.spriteMap || {};
+  const interval = storyboard.interval || 5;
+
+  let resolvedUrl = null;
+  let col = 0;
+  let row = 0;
+  let cols = 10;
+  const rows = 10;
+
+  if (cuesSD.length > 0) {
+    let cue = cuesSD.find((c) => safeSec >= c.start && safeSec < c.end);
+    if (!cue) {
+      const estIdx = Math.min(cuesSD.length - 1, Math.max(0, Math.floor(safeSec / interval)));
+      cue = cuesSD[estIdx] || cuesSD[0];
+    }
+    if (cue && isFetchableStoryboardUrl(cue.url)) {
+      resolvedUrl = cue.url;
+      col = cue.col ?? 0;
+      row = cue.row ?? 0;
+      cols = cue.cols || 10;
+    }
+  }
+
+  if (!isFetchableStoryboardUrl(resolvedUrl)) {
+    const frameIndex = Math.floor(safeSec / interval);
+    const sheetIndex = Math.floor(frameIndex / 100) + 1;
+    const indexInSheet = frameIndex % 100;
+    col = indexInSheet % 10;
+    row = Math.floor(indexInSheet / 10);
+    cols = 10;
+
+    const sheetPadded = String(sheetIndex).padStart(3, '0');
+    const candidate =
+      spriteMap[`sprite_sd_${sheetPadded}.jpg`] ||
+      spriteMap[`sprite_${sheetPadded}.jpg`] ||
+      spriteMap[`sprite_hd_${sheetPadded}.jpg`] ||
+      spriteMap[sheetPadded] ||
+      spriteMap[String(sheetIndex)] ||
+      null;
+    resolvedUrl = isFetchableStoryboardUrl(candidate) ? candidate : null;
+  }
+
+  let sd = null;
+  if (resolvedUrl) {
+    const posX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+    const posY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+    sd = {
+      url: resolvedUrl,
+      style: {
+        backgroundImage: `url("${resolvedUrl}")`,
+        backgroundPosition: `${posX}% ${posY}%`,
+        backgroundSize: `${cols * 100}% ${rows * 100}%`,
+        opacity: '1',
+      },
+    };
+  }
+
+  let hd = null;
+  const cuesHD = storyboard.cuesHD || [];
+  if (cuesHD.length > 0) {
+    let hdCue = cuesHD.find((c) => safeSec >= c.start && safeSec < c.end);
+    if (!hdCue) {
+      const estIdx = Math.min(cuesHD.length - 1, Math.max(0, Math.floor(safeSec / interval)));
+      hdCue = cuesHD[estIdx];
+    }
+    if (hdCue && isFetchableStoryboardUrl(hdCue.url)) {
+      const hdCol = hdCue.col ?? 0;
+      const hdRow = hdCue.row ?? 0;
+      const hdCols = hdCue.cols || 5;
+      const posX = hdCols > 1 ? (hdCol / (hdCols - 1)) * 100 : 0;
+      const posY = hdCols > 1 ? (hdRow / (hdCols - 1)) * 100 : 0;
+      hd = {
+        url: hdCue.url,
+        style: {
+          backgroundImage: `url("${hdCue.url}")`,
+          backgroundPosition: `${posX}% ${posY}%`,
+          backgroundSize: `${hdCols * 100}% ${hdCols * 100}%`,
+          opacity: '1',
+        },
+      };
+    }
+  }
+
+  return { sd, hd };
+}
+
 export async function resolveStoryboard(items) {
   if (!Array.isArray(items)) return null;
 
@@ -154,7 +269,7 @@ export async function resolveStoryboard(items) {
       vttHD = item;
     } else if (lower === 'thumbnails_sd.vtt') {
       vttSD = item;
-    } else if (lower === 'thumbnails.vtt' || lower.endsWith('.vtt')) {
+    } else if (/^thumbnails.*\.vtt$/i.test(lower)) {
       vttDefault = item;
     } else if (lower.startsWith('sprite_') && (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp') || lower.endsWith('.png'))) {
       spriteMap[item.name] = item.downloadUrl;

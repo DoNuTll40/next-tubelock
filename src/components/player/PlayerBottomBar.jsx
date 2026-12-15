@@ -64,7 +64,7 @@ export default function PlayerBottomBar({
   isHoveringSeek,
   setIsHoveringSeek,
   videoRatio,
-  poster,
+  hasReadyScrubFrame = false,
   handlePointerDown,
   handleSeekMouseMove,
   handlePointerUp,
@@ -107,7 +107,7 @@ export default function PlayerBottomBar({
         isHoveringSeek={isHoveringSeek}
         setIsHoveringSeek={setIsHoveringSeek}
         videoRatio={videoRatio}
-        poster={poster}
+        hasReadyScrubFrame={hasReadyScrubFrame}
         handlePointerDown={handlePointerDown}
         handleSeekMouseMove={handleSeekMouseMove}
         handlePointerUp={handlePointerUp}
