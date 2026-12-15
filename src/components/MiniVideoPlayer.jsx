@@ -94,13 +94,13 @@ export default function MiniVideoPlayer({
 
   const subtitleCues = useMemo(() => {
     if (!activeSubTrack) return [];
-    return parseSubtitleCues(activeSubTrack.vtt || activeSubTrack.srt || '');
+    return parseSubtitleCues(activeSubTrack.vtt || activeSubTrack.srt || '', activeSubTrack);
   }, [activeSubTrack]);
 
   const hasSubtitles = subtitleTracks.length > 0 && subtitleCues.length > 0;
   const activeCueText = useMemo(() => {
     if (!isCcActive || !hasSubtitles) return '';
-    return findActiveSubtitleCue(subtitleCues, currentTime) || '';
+    return findActiveSubtitleCue(subtitleCues, currentTime)?.text || '';
   }, [isCcActive, hasSubtitles, subtitleCues, currentTime]);
 
   const showToast = useCallback((msg) => {

@@ -1,4 +1,4 @@
-import { parseSrtCues, cuesToSrt, convertSrtToVtt } from '@/lib/subtitleUtils';
+import { parseSrtCues, cuesToSrt, convertSrtToVtt } from './subtitleUtils.js';
 
 export const UPLOAD_CATEGORIES = [
   { value: 'general', label: 'ทั่วไป (General)' },
@@ -203,6 +203,8 @@ export function normalizeSubtitleTracks(rawTracks, fallbackSrt = '', fallbackVtt
       id: trackId,
       label,
       lang,
+      ...(item.isOriginal === true && { isOriginal: true }),
+      ...(item.isAutoTranslate === true && { isAutoTranslate: true }),
       srt: rawSrt,
       vtt: rawVtt,
     });

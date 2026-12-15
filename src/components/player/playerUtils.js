@@ -2,7 +2,7 @@
  * Helper utilities for TubeLock Video Player
  */
 
-import { parseSrtTimestampToMs, parseSrtCues, normalizeSubtitleTimeline } from '../../lib/subtitleUtils.js';
+import { parseSrtTimestampToMs, parseSrtCues, normalizeSubtitleTimeline, fitGeneratedCueTiming } from '../../lib/subtitleUtils.js';
 
 export const formatTime = (time, isDuration = false) => {
   if (isNaN(time) || !time || time < 0) return '0:00';
@@ -57,8 +57,11 @@ export function parseSubTimestamp(ts) {
  * (supports HH:MM:SS,mmm, MM:SS,mmm, inline cues, 1-digit fields, single-\n cues,
  * and normalizes overlapping / runaway durations onto a clean monotonic timeline)
  */
-export function parseSubtitleCues(rawText) {
-  return normalizeSubtitleTimeline(parseSrtCues(rawText)).map((cue) => ({
+export function parseSubtitleCues(rawText, track) {
+  const cues = normalizeSubtitleTimeline(parseSrtCues(rawText));
+  // Older worker tracks kept raw word durations. Leave authored timings alone.
+  const timed = track?.isOriginal || track?.isAutoTranslate ? fitGeneratedCueTiming(cues) : cues;
+  return timed.map((cue) => ({
     start: cue.startMs / 1000,
     end: cue.endMs / 1000,
     text: cue.text,

@@ -290,7 +290,10 @@ export default function StudioSubtitlesTab({
       : null;
 
   const updateTrackAt = (index, updater) => {
-    const next = tracks.map((t, i) => (i === index ? { ...t, ...updater } : t));
+    // Once the user edits or replaces an SRT, honor its authored timings.
+    const manual = updater.srt !== undefined && updater.srt !== tracks[index]?.srt;
+    const flags = manual ? { isOriginal: false, isAutoTranslate: false } : {};
+    const next = tracks.map((t, i) => (i === index ? { ...t, ...flags, ...updater } : t));
     onChangeTracks(next);
   };
 
@@ -313,6 +316,8 @@ export default function StudioSubtitlesTab({
       setUndoSnapshot({
         trackKey: activeTrackKey,
         previousSrt: activeSrt,
+        isOriginal: activeTrack.isOriginal,
+        isAutoTranslate: activeTrack.isAutoTranslate,
         afterSrt: nextSrt,
         label: undoLabel,
       });
@@ -409,7 +414,10 @@ export default function StudioSubtitlesTab({
     setEditingCue(null);
     setNewCueComposer(null);
     setUndoSnapshot(null);
-    updateTrackAt(safeIdx, { srt: restoredSrt, vtt: restoredVtt });
+    updateTrackAt(safeIdx, {
+      srt: restoredSrt, vtt: restoredVtt,
+      isOriginal: activeUndo.isOriginal, isAutoTranslate: activeUndo.isAutoTranslate,
+    });
   };
 
   const handleAddBlankTrack = () => {

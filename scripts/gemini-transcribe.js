@@ -1,4 +1,5 @@
 import { isDailyQuotaExceeded, parseRetryAfterSeconds } from '../src/lib/subtitleCheckpoint.mjs';
+import { MIN_GENERATED_CUE_MS } from '../src/lib/subtitleUtils.js';
 
 const API = 'https://generativelanguage.googleapis.com';
 export const TRANSCRIBE_MODEL = 'gemini-transcribe-1';
@@ -6,14 +7,89 @@ export const TRANSCRIBE_MODEL = 'gemini-transcribe-1';
 const NO_SPACE_SCRIPT_END = /[\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\u3400-\u4DBF]$/;
 const NO_SPACE_SCRIPT_START = /^[\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\u3400-\u4DBF]/;
 
-function joinTranscriptWord(prev, next) {
-  if (!prev) return next;
-  if (/^[\p{P}]/u.test(next) && !/^\p{Ps}/u.test(next)) return prev + next;
-  if (/\p{Ps}$/u.test(prev)) return prev + next;
-  if (NO_SPACE_SCRIPT_END.test(prev) && NO_SPACE_SCRIPT_START.test(next)) {
-    return prev + next;
+function wordSeparator(prev, next) {
+  if (!prev || (/^\p{P}/u.test(next) && !/^[\p{Ps}\p{Pi}]/u.test(next))) return '';
+  if (/[\p{Ps}\p{Pi}'’\-]$/u.test(prev)) return '';
+  if (/(?:ครับ|ค่ะ|คะ)$/.test(prev) && /^[ก-๙]/.test(next)) return ' ';
+  if (NO_SPACE_SCRIPT_END.test(prev) && NO_SPACE_SCRIPT_START.test(next)) return '';
+  return ' ';
+}
+
+// Use the transcript's actual spaces (including Thai phrase boundaries) only
+// when it matches the annotations. Never replace or invent timed words.
+function annotatedWords(item) {
+  const words = (item.annotations ?? [])
+    .filter((word) => word.type === 'word_info' && word.text?.trim())
+    .map((word) => ({ ...word, text: word.text.trim() }));
+  const source = item.text?.trim().replace(/\s+/g, ' ');
+  if (!source) return words;
+
+  let cursor = 0;
+  const aligned = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const space = source[cursor] === ' ';
+    if (space) cursor++;
+    if (!source.startsWith(word.text, cursor)) return words;
+    cursor += word.text.length;
+    // Some responses include sentence punctuation only in the full text.
+    let text = word.text;
+    const next = words[i + 1];
+    while (/[.,!?;:…。，！？、]/.test(source[cursor]) && !(next && source.startsWith(next.text, cursor))) {
+      text += source[cursor++];
+    }
+    aligned.push({ ...word, text, separator: i === 0 ? undefined : space ? ' ' : '' });
   }
-  return `${prev} ${next}`;
+  return cursor === source.length ? aligned : words;
+}
+
+const PAUSE_MS = 700;
+const MAX_CUE_MS = 5000;
+const MAX_CUE_CHARS = 64;
+
+function breakCost(word, next) {
+  if (!next || next.startMs - word.endMs >= PAUSE_MS) return 0;
+  if (/[.!?。！？…]["'”’」』)]?$/.test(word.text)) return -2;
+  if (/^(?:a|an|the|of|in|on|at|to|for|with|and|or|but|then|is|are|was|were|we|they|you|i)$/i.test(word.text)
+    || /^(?:of|ค่ะ|ครับ|คะ)$/i.test(next.text)) return 12;
+  if (next.startMs - word.endMs >= 300 || /(?:[,;:，、]|ครับ|ค่ะ|คะ|นะ)$/.test(word.text)
+    || (next.separator && NO_SPACE_SCRIPT_END.test(word.text) && NO_SPACE_SCRIPT_START.test(next.text))
+    || /^(?:and|but|or|we|they|you|i)$/i.test(next.text)) return 1;
+  return 5;
+}
+
+// Pick boundaries for the entire utterance, so the last few words also get
+// a readable slot. Only look ahead one cue (at most 5 seconds / 64 characters).
+function segmentWords(words) {
+  const breaks = words.map((word, i) => breakCost(word, words[i + 1]));
+  const costs = new Array(words.length + 1).fill(0);
+  const choices = [];
+  for (let i = words.length - 1; i >= 0; i--) {
+    const startMs = words[i].startMs;
+    let text = '';
+    let endMs = startMs;
+    costs[i] = Infinity;
+    for (let j = i; j < words.length; j++) {
+      const word = words[j];
+      if (j > i && word.startMs - endMs >= PAUSE_MS) break;
+      text += (j === i ? '' : word.separator) + word.text;
+      endMs = Math.max(endMs, word.endMs);
+      const duration = endMs - startMs;
+      if (j > i && (duration > MAX_CUE_MS || text.length > MAX_CUE_CHARS)) break;
+
+      // Prefer roughly three seconds and penalize very short fragments.
+      const shortfall = Math.max(0, MIN_GENERATED_CUE_MS - duration);
+      const lengthCost = ((duration - 3000) / 1000) ** 2 + (shortfall / 500) ** 2;
+      const cost = lengthCost + breaks[j] + costs[j + 1];
+      if (cost < costs[i]) {
+        costs[i] = cost;
+        choices[i] = { cue: { startMs, endMs, text }, next: j + 1 };
+      }
+    }
+  }
+  const cues = [];
+  for (let i = 0; i < words.length; i = choices[i].next) cues.push(choices[i].cue);
+  return cues;
 }
 
 export function transcriptToCues(interaction, offsetMs = 0) {
@@ -26,36 +102,38 @@ export function transcriptToCues(interaction, offsetMs = 0) {
     .filter((item) => item.type === 'text');
   if (!content.length) return [];
 
-  const cues = [];
-  let cue;
+  const words = [];
   let leadingText = '';
-  for (const word of content.flatMap((item) => item.annotations ?? [])) {
-    if (word.type !== 'word_info' || !word.text?.trim()) continue;
-    const wordText = word.text.trim();
+  for (const word of content.flatMap(annotatedWords)) {
+    const prev = words.at(-1);
+    const separator = word.separator ?? wordSeparator(prev?.text || leadingText, word.text);
     const start = Math.round(Number.parseFloat(word.start_offset) * 1000);
     const end = Math.round(Number.parseFloat(word.end_offset) * 1000);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) {
-      // Gemini can omit word offsets. Keep the text on a neighboring timed cue.
-      if (cue) cue.text = joinTranscriptWord(cue.text, wordText);
-      else leadingText = joinTranscriptWord(leadingText, wordText);
+      if (prev) prev.text += separator + word.text;
+      else leadingText += separator + word.text;
       continue;
     }
     const startMs = start + offsetMs;
     const endMs = Math.max(startMs + 1, end + offsetMs);
-    if (!cue || startMs - cue.endMs >= 700 || endMs - cue.startMs > 5000 ||
-        cue.text.length + wordText.length > 64) {
-      cue = { startMs, endMs, text: joinTranscriptWord(leadingText, wordText) };
-      leadingText = '';
-      cues.push(cue);
+    // Keep punctuation and fragments of the same word together, but never
+    // pull a new utterance across a pause because of a trailing quote or dash.
+    const attached = prev && !separator && startMs - prev.endMs < PAUSE_MS && (
+      /^\p{P}/u.test(word.text) || /['’\-]$/.test(prev.text)
+      || (/[a-z0-9]$/i.test(prev.text) && /^[a-z0-9]/i.test(word.text))
+    );
+    if (prev && (startMs <= prev.startMs || attached)) {
+      prev.text += separator + word.text;
+      prev.endMs = Math.max(prev.endMs, endMs);
     } else {
-      cue.text = joinTranscriptWord(cue.text, wordText);
-      cue.endMs = Math.max(cue.endMs, endMs);
+      words.push({ startMs, endMs, separator, text: leadingText ? leadingText + separator + word.text : word.text });
+      leadingText = '';
     }
   }
-  if (!cues.length && (leadingText || content.some((item) => item.text?.trim()))) {
+  if (!words.length && (leadingText || content.some((item) => item.text?.trim()))) {
     throw new Error('Transcription returned text without word timestamps');
   }
-  return cues;
+  return segmentWords(words);
 }
 
 export async function transcribeAudio(audio, offsetMs, apiKey, request, { languageCode = '' } = {}) {

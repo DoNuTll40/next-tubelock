@@ -35,6 +35,7 @@ import {
 import {
   cuesToSrt,
   convertSrtToVtt,
+  fitGeneratedCueTiming,
   sanitizeCueText,
 } from '../src/lib/subtitleUtils.js';
 import {
@@ -1281,7 +1282,10 @@ async function generateSubtitlesWithGemini(
     );
   }
 
-  const allOriginalCues = flattenCheckpointCues(checkpoint, totalChunks);
+  const allOriginalCues = fitGeneratedCueTiming(
+    flattenCheckpointCues(checkpoint, totalChunks),
+    Math.round(audioDurationSec * 1000)
+  );
   const chunkLangVotes = [];
   const usedTranscribeModel = TRANSCRIBE_MODEL;
 

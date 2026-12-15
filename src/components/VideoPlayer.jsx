@@ -653,7 +653,7 @@ export default function VideoPlayer({
   const subtitleCues = useMemo(() => {
     if (!activeSubTrack) return [];
     const rawSub = activeSubTrack.srt || activeSubTrack.vtt || '';
-    return parseSubtitleCues(rawSub);
+    return parseSubtitleCues(rawSub, activeSubTrack);
   }, [activeSubTrack]);
 
   const hasSubtitles = subtitleTracks.length > 0 && subtitleCues.length > 0;

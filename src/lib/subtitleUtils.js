@@ -216,6 +216,32 @@ export function cuesToSrt(cues) {
   );
 }
 
+export const MIN_GENERATED_CUE_MS = 1500;
+
+// Run after joining audio chunks so even the last word of a chunk can use
+// available silence, without delaying the next line or exceeding the audio.
+export function fitGeneratedCueTiming(cues, audioEndMs = Infinity) {
+  const timed = [];
+  for (const cue of cues) {
+    if (cue.startMs >= audioEndMs) continue;
+    const current = { ...cue };
+    // Timestamps can repeat or go backwards at a chunk boundary. Keep both
+    // utterances in transcript order instead of trimming one to zero.
+    while (timed.length && timed.at(-1).startMs >= current.startMs) {
+      const prev = timed.pop();
+      current.text = prev.text + ' ' + current.text;
+      current.endMs = Math.max(current.endMs, prev.endMs);
+    }
+    timed.push(current);
+  }
+  for (let i = 0; i < timed.length; i++) {
+    const cue = timed[i];
+    const limit = timed[i + 1]?.startMs ?? audioEndMs;
+    cue.endMs = Math.min(limit, Math.max(cue.endMs, cue.startMs + MIN_GENERATED_CUE_MS));
+  }
+  return timed;
+}
+
 export function convertSrtToVtt(srtText) {
   if (!srtText) return 'WEBVTT\n\n';
   const cleaned = String(srtText)
