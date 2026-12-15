@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { getMediaBufferAhead } from '@/lib/hiResAudio.mjs';
+import { samplePlaybackFrames } from '@/lib/playbackFrames.mjs';
 import { getHlsTrackColorInfo, isHdrLevel } from '@/lib/playerQuality.mjs';
 import { encodeVideoSlug } from '@/lib/videoUtils';
 import styles from './PlayerStatsModal.module.css';
@@ -78,7 +79,6 @@ export default function PlayerStatsModal({
 }) {
   const titleId = useId();
   const [copied, setCopied] = useState(false);
-  const [realtimeFps, setRealtimeFps] = useState('0.0');
   const [stats, setStats] = useState({
     viewport: '0x0',
     dpr: '1.0',
@@ -86,9 +86,10 @@ export default function PlayerStatsModal({
     currentRes: '0x0',
     bufferHealth: 0,
     hiResBufferHealth: 0,
-    droppedFrames: 0,
-    totalFrames: 0,
-    dropRate: '0.0%',
+    realtimeFps: null,
+    droppedFrames: null,
+    totalFrames: null,
+    dropRate: '—',
     protocol: '—',
     activeCodec: '—',
     colorInfo: '—',
@@ -105,56 +106,29 @@ export default function PlayerStatsModal({
   });
 
   const scpnRef = useRef('');
-  const rvfcIdRef = useRef(null);
-  const frameCountRef = useRef(0);
-  const lastFpsTimeRef = useRef(0);
   const copyTimeoutRef = useRef(null);
 
   useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
 
-  // 1. ISOLATED FPS TELEMETRY (Only re-renders PlayerStatsModal, ZERO VideoPlayer re-renders!)
+  // Sample live FPS on the existing stats timer. Keep Dropped cumulative,
+  // even across scrolls, pauses and seeks that interrupt an FPS sample.
   useEffect(() => {
     const v = video?.current;
-    if (!showStats || !v || !isPlaying) {
-      if (rvfcIdRef.current && v?.cancelVideoFrameCallback) {
-        v.cancelVideoFrameCallback(rvfcIdRef.current);
-      }
-      return;
-    }
+    if (!showStats || !v) return;
 
-    frameCountRef.current = 0;
-    lastFpsTimeRef.current = performance.now();
-
-    const handleVideoFrame = (now) => {
-      frameCountRef.current += 1;
-      const elapsed = now - lastFpsTimeRef.current;
-
-      if (elapsed >= 500) {
-        const measuredFps = frameCountRef.current / (elapsed / 1000);
-        setRealtimeFps(measuredFps.toFixed(1));
-        frameCountRef.current = 0;
-        lastFpsTimeRef.current = now;
-      }
-
-      if (video?.current && 'requestVideoFrameCallback' in video.current) {
-        rvfcIdRef.current = video.current.requestVideoFrameCallback(handleVideoFrame);
-      }
-    };
-
-    if ('requestVideoFrameCallback' in v) {
-      rvfcIdRef.current = v.requestVideoFrameCallback(handleVideoFrame);
-    }
-
-    return () => {
-      if (rvfcIdRef.current && v?.cancelVideoFrameCallback) {
-        v.cancelVideoFrameCallback(rvfcIdRef.current);
-      }
-    };
-  }, [showStats, isPlaying, video]);
-
-  // 2. ISOLATED TELEMETRY POLLING INTERVAL (1s)
-  useEffect(() => {
-    if (!showStats) return;
+    let inView = true;
+    let previousFrames = samplePlaybackFrames(v);
+    const resetFps = () => { previousFrames = null; };
+    v.addEventListener('pause', resetFps);
+    v.addEventListener('seeking', resetFps);
+    document.addEventListener('visibilitychange', resetFps);
+    const observer = typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((entries) => {
+          inView = entries.at(-1).isIntersecting;
+          if (!inView) resetFps();
+        })
+      : null;
+    observer?.observe(v);
 
     if (!scpnRef.current) {
       const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -163,10 +137,12 @@ export default function PlayerStatsModal({
     }
 
     const interval = setInterval(() => {
-      const v = video?.current;
+      // Do not repaint the graphs while the player is offscreen. The next
+      // poll still reads the full browser counters, including any real drops.
+      if (!inView || document.hidden) return;
       const c = containerRef?.current;
       const hls = hlsRef?.current;
-      if (!v || !c) return;
+      if (!c) return;
 
       const monitor = hlsNetworkActivityRef?.current;
       const activity = monitor?.hls === hls ? monitor?.collector.read() : null;
@@ -178,15 +154,9 @@ export default function PlayerStatsModal({
       const bufferHealth = getMediaBufferAhead(v, v.currentTime);
       const hiResBufferHealth = isHiResActive ? getMediaBufferAhead(audio, v.currentTime) : 0;
 
-      let dropped = 0;
-      let total = 0;
-      if (typeof v.getVideoPlaybackQuality === 'function') {
-        const quality = v.getVideoPlaybackQuality();
-        dropped = quality.droppedVideoFrames;
-        total = quality.totalVideoFrames;
-      } else {
-        dropped = v.webkitDroppedFrameCount || 0;
-      }
+      const frames = samplePlaybackFrames(v, previousFrames);
+      previousFrames = frames;
+      const { dropped, total } = frames;
 
       const isHls = src?.startsWith('blob:') || src?.includes('.m3u8') || src?.includes('playlist');
       const currentLevel = hls?.levels?.[hls.currentLevel];
@@ -198,7 +168,7 @@ export default function PlayerStatsModal({
         : (isHls && !currentLevel ? '—' : codec || '—');
 
       const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      const dropRate = total > 0 ? ((dropped / total) * 100).toFixed(1) + '%' : '0.0%';
+      const dropRate = total > 0 && dropped != null ? ((dropped / total) * 100).toFixed(1) + '%' : '—';
       const isAv1or4K =
         (activeCodec.toLowerCase().includes('av1') || activeCodec.toLowerCase().includes('av01')) &&
         (v.videoWidth >= 2500 || Number(fps) >= 50);
@@ -224,6 +194,7 @@ export default function PlayerStatsModal({
         currentRes: `${v.videoWidth || 1920}x${v.videoHeight || 1080}`,
         bufferHealth,
         hiResBufferHealth,
+        realtimeFps: frames.fps,
         droppedFrames: dropped,
         totalFrames: total,
         dropRate,
@@ -243,7 +214,13 @@ export default function PlayerStatsModal({
       }));
     }, 1000);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      observer?.disconnect();
+      v.removeEventListener('pause', resetFps);
+      v.removeEventListener('seeking', resetFps);
+      document.removeEventListener('visibilitychange', resetFps);
+    };
   }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef]);
 
   const displayVideoId = useMemo(() => {
@@ -300,7 +277,8 @@ export default function PlayerStatsModal({
 
   if (!showStats) return null;
 
-  const currentFpsNumber = parseFloat(realtimeFps) || 0;
+  const realtimeFps = isPlaying ? (stats.realtimeFps?.toFixed(1) ?? '—') : '0.0';
+  const currentFpsNumber = stats.realtimeFps ?? 0;
   const targetFpsNumber = parseFloat(fps) || 30;
   const connectionLabel = stats.connectionSpeedKbps == null ? '—' : `${stats.connectionSpeedKbps.toLocaleString()} Kbps`;
   const latestActivity = stats.networkHistory.at(-1);
@@ -311,7 +289,7 @@ export default function PlayerStatsModal({
   const handleCopy = async () => {
     const text = [
       `Video ID / sCPN: ${displayVideoId || 'N/A'} / ${stats.sCPN || 'N/A'}`,
-      `Viewport / Frames: ${stats.viewport}*${stats.dpr} / ${stats.droppedFrames} dropped of ${stats.totalFrames} (${stats.dropRate})`,
+      `Viewport / Frames: ${stats.viewport}*${stats.dpr} / ${stats.droppedFrames ?? '—'} dropped of ${stats.totalFrames ?? '—'} (${stats.dropRate})`,
       `Current / Optimal Res: ${stats.currentRes}@${fps || 30} / ${stats.optimalRes}@${fps || 30}`,
       `Volume / Normalized: ${stats.volumeNormalized}`,
       `Codecs: ${stats.activeCodec || codec} (${stats.protocol})`,
@@ -323,7 +301,7 @@ export default function PlayerStatsModal({
       `Network Activity: ${activityLabel}`,
       `Buffer Health (Video): ${stats.bufferHealth.toFixed(2)} s`,
       ...(isHiResActive ? [`Hi-Res Buffer: ${stats.hiResBufferHealth.toFixed(2)} s`] : []),
-      `Live FPS: ${isPlaying ? realtimeFps : '0.0'} / ${fps || 30} fps`,
+      `Live FPS: ${realtimeFps} / ${fps || 30} fps`,
       `Date: ${stats.date || new Date().toString()}`,
     ].join('\n');
 
@@ -341,7 +319,7 @@ export default function PlayerStatsModal({
   const hasSample = Boolean(stats.date);
   const fpsTone = isPlaying && currentFpsNumber > 0 && currentFpsNumber < targetFpsNumber - 4 ? 'low' : undefined;
   const viewportLabel = `${stats.viewport.replace('x', '×')}@${stats.dpr}×`;
-  const droppedLabel = `${stats.droppedFrames}/${stats.totalFrames} (${stats.dropRate})`;
+  const droppedLabel = `${stats.droppedFrames ?? '—'}/${stats.totalFrames ?? '—'} (${stats.dropRate})`;
   const droppedTone = stats.droppedFrames > 10 ? 'low' : undefined;
   const audioLabel = audioDisplay.text.replace(' Surround', '').replace(' (Lossless)', '');
   const currentResolution = `${stats.currentRes}@${targetFpsNumber}`;
@@ -349,7 +327,7 @@ export default function PlayerStatsModal({
   const resolutionLabel = `${currentResolution} / ${optimalResolution}`;
   const protocolLabel = isMobileView ? stats.protocol.replace('HLS Adaptive Bitrate', 'HLS ABR').replace('Direct MP4 Stream', 'Direct MP4') : stats.protocol;
   const idRow = ['Video ID / sCPN', `${displayVideoId} / ${stats.sCPN || '—'}`];
-  const fpsRow = ['Live FPS', `${isPlaying ? realtimeFps : '0.0'} / ${targetFpsNumber} fps`, fpsTone];
+  const fpsRow = ['Live FPS', `${realtimeFps} / ${targetFpsNumber} fps`, fpsTone];
   const codecRow = ['Codecs', hasSample ? `${stats.activeCodec.toUpperCase()} · ${protocolLabel}` : '—'];
   const audioRow = ['Audio', audioLabel, audioDisplay.isHiRes ? 'amber' : audioDisplay.isSurround ? 'cyan' : undefined];
   const colorRow = ['Color', stats.colorInfo, stats.isHdr ? 'amber' : undefined];

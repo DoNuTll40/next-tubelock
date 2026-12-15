@@ -140,7 +140,7 @@ export const SUBTITLE_COLORS = [
   { id: 'black', label: 'สีดำ', rgb: '8, 8, 8', hex: '#080808' },
 ];
 
-export const SUBTITLE_FONT_SIZES = [50, 75, 100, 150, 200, 300, 400];
+export const SUBTITLE_FONT_SIZES = [50, 75, 100, 125, 150, 200, 300, 400];
 
 export const SUBTITLE_OPACITIES = [0, 25, 50, 75, 100];
 
