@@ -1,7 +1,6 @@
 'use client';
 
-import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Captions, ChevronLeft, ChevronRight, Minimize2, Plus, Save, Search, Trash2, Undo2 } from 'lucide-react';
 import Select from '@/components/ui/Select';
 import { formatMsToSrtTimestamp as timestamp, parseSrtCues, parseSrtTimestampToMs } from '@/lib/subtitleUtils';
@@ -11,14 +10,6 @@ import SubtitleWaveform from './SubtitleWaveform';
 import SubtitleInsert from './SubtitleInsert';
 import SubtitleSplitter from './SubtitleSplitter';
 import styles from './SubtitleWorkspace.module.css';
-
-const desktop = '(min-width: 80rem)';
-const hasSidebar = () => window.matchMedia(desktop).matches;
-function subscribeLayout(update) {
-  const media = window.matchMedia(desktop);
-  media.addEventListener('change', update);
-  return () => media.removeEventListener('change', update);
-}
 
 function useExpandedEditor(closeRef, expanded, setExpanded) {
   useLayoutEffect(() => {
@@ -207,7 +198,7 @@ export default function SubtitleWorkspace({
   videoId, videoTitle, workspace, tracks, trackIndex, onTrackChange, cues,
   filteredCues, search, onSearch, onUndo, onEdit, onInsert, onDelete, onAddLanguage,
 }) {
-  const { expanded, setExpanded, playerRef, timelineListener: listenerRef, inspectorSlot, onSave, isDirty, isSaving, saveFeedback } = workspace;
+  const { expanded, setExpanded, playerRef, timelineListener: listenerRef, onSave, isDirty, isSaving, saveFeedback } = workspace;
   const closeRef = useRef(null);
   const editing = useRef(false);
   const setEditing = useCallback(value => { editing.current = value; }, []);
@@ -250,7 +241,6 @@ export default function SubtitleWorkspace({
   const comparison = useMemo(() => parseSrtCues(other?.srt || ''), [other?.srt]);
   const translation = useMemo(() => cue && comparison.filter(item =>
     item.startMs < cue.endMs && item.endMs > cue.startMs).map(item => item.text).join('\n'), [cue, comparison]);
-  const sidebar = useSyncExternalStore(subscribeLayout, hasSidebar, () => false);
   useExpandedEditor(closeRef, expanded, setExpanded);
 
   const report = useEffectEvent(sample => {
@@ -431,7 +421,7 @@ export default function SubtitleWorkspace({
             onInsert={insert} onPause={() => playerRef.current?.pause()} />
         </CueList>
         {expanded && inspector && <SubtitleSplitter kind="inspector" className={styles.inspectorDivider} />}
-        {!expanded && sidebar && inspectorSlot ? createPortal(inspector, inspectorSlot) : inspector}
+        {inspector}
       </div>
     </>
   );

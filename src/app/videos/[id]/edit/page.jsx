@@ -150,9 +150,7 @@ function StudioEditorInner() {
   const [visibility, setVisibility] = useState('public');
   const [subtitleTracks, setSubtitleTracks] = useState([]);
   const [trackIndex, setTrackIndex] = useState(0);
-  const [showWave, setShowWave] = useState(false);
   const [expandWave, setExpandWave] = useState(false);
-  const [inspectorSlot, setInspectorSlot] = useState(null);
   const playerRef = useRef(null);
   const [previewQuality, setPreviewQuality] = useState(null);
   // Playback ticks belong to the timeline, not the entire video details form.
@@ -160,7 +158,6 @@ function StudioEditorInner() {
   const reportPlayback = useCallback((sample) => timelineListener.current?.(sample), []);
   const editingSubtitles = activeTab === 'subtitles' && subtitleTracks.length > 0;
   const expanded = editingSubtitles && expandWave;
-  const usingWave = editingSubtitles && (showWave || expanded);
   const [playlistState, setPlaylistState] = useState(null);
   const playlistDraft = playlistState?.videoId === videoId ? playlistState : null;
   const loadPlaylistsForVideo = activeTab === 'details' && !playlistDraft ? videoId : null;
@@ -497,7 +494,6 @@ function StudioEditorInner() {
 
   const handleSelectTab = (nextTab) => {
     if (nextTab !== 'subtitles') {
-      setShowWave(false);
       setExpandWave(false);
     }
     setTabState({ value: nextTab, forParam: qTab });
@@ -670,9 +666,11 @@ function StudioEditorInner() {
         type: 'success',
         text: 'ส่งคำสั่งไปยัง GitHub Actions Worker แล้ว กำลังอัปเดตสถานะอัตโนมัติ...',
       });
+      return true;
     } catch (err) {
       pendingSetter?.(false);
       setSaveFeedback({ type: 'error', text: err.message || 'สั่งงาน Worker ไม่สำเร็จ' });
+      return false;
     }
   };
 
@@ -698,20 +696,21 @@ function StudioEditorInner() {
       transcodeProgress: 5,
     });
 
-  const handleDispatchSubtitles = ({
+  const handleDispatchSubtitles = async ({
     sourceLanguage: chosenLang = '',
     customPrompt = '',
     resumeMode = 'resume',
   } = {}) => {
+    const resolvedLang = normalizeVideoLanguageCode(chosenLang || sourceLanguage || '');
     statusRevisionsRef.current = {
       ...(statusRevisionsRef.current || {}),
       logs: '',
       subtitles: '',
     };
-    return dispatchStudioWorkflow(
+    const ok = await dispatchStudioWorkflow(
       {
         workflowType: 'audio_subtitles',
-        sourceLanguage: chosenLang || sourceLanguage || '',
+        sourceLanguage: resolvedLang,
         customPrompt: customPrompt || '',
         resumeMode,
       },
@@ -719,7 +718,7 @@ function StudioEditorInner() {
       {
         audioStatus: video?.audioStatus === 'ready' ? 'ready' : 'extracting',
         subtitleStatus: 'extracting',
-        ...(chosenLang ? { sourceLanguage: chosenLang } : {}),
+        ...(resolvedLang ? { sourceLanguage: resolvedLang } : {}),
         ...(resumeMode === 'fresh'
           ? { subtitleMeta: null }
           : video?.subtitleMeta
@@ -727,6 +726,10 @@ function StudioEditorInner() {
             : {}),
       }
     );
+    if (ok && resolvedLang) {
+      setSourceLanguage(resolvedLang);
+      setSavedSnapshot((prev) => (prev ? { ...prev, sourceLanguage: resolvedLang } : prev));
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -1095,8 +1098,8 @@ function StudioEditorInner() {
                   setSelectedIdx={setTrackIndex}
                   workspace={{
                     durationMs: Math.round(Number(video.duration) * 1000) || 0,
-                    playerRef, timelineListener, inspectorSlot, previewQuality,
-                    usingWave, setShowWave, expanded, setExpanded: setExpandWave,
+                    playerRef, timelineListener, previewQuality,
+                    expanded, setExpanded: setExpandWave,
                     onSave: handleSave, isSaving, isDirty, saveFeedback,
                   }}
                   subtitleStatus={video.subtitleStatus || 'waiting'}
@@ -1149,14 +1152,13 @@ function StudioEditorInner() {
                   duration={video.duration}
                   status={video.status}
                   subtitleTracks={subtitleTracks}
-                  timelineRef={usingWave ? playerRef : null}
+                  timelineRef={expanded ? playerRef : null}
                   onTimelineChange={reportPlayback}
-                  onTimelineQuality={usingWave ? setPreviewQuality : undefined}
-                  timelineTrack={usingWave ? subtitleTracks[trackIndex] || subtitleTracks[0] : null}
+                  onTimelineQuality={expanded ? setPreviewQuality : undefined}
+                  timelineTrack={expanded ? subtitleTracks[trackIndex] || subtitleTracks[0] : null}
                   expanded={expanded}
                 />
 
-                <div ref={setInspectorSlot} />
                 <div className="p-4 space-y-3.5 text-xs" hidden={expanded}>
                   {/* Copyable Watch Link */}
                   <div className="flex items-start justify-between gap-2">

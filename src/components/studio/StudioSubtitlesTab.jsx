@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useDeferredValue, useEffect, useId, useState, useRef, useMemo } from 'react';
+import { useDeferredValue, useEffect, useState, useRef, useMemo } from 'react';
 import {
   Captions,
   Plus,
@@ -9,47 +9,42 @@ import {
   Trash2,
   Wand2,
   CheckCircle2,
-  List,
-  Code2,
-  Check,
-  X,
-  Search,
-  RotateCcw,
   Sparkles,
   Terminal,
   Loader2,
   ChevronDown,
   ChevronUp,
   AudioLines,
-  Maximize2,
+  Languages,
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import studio from './SubtitleWorkspace.module.css';
 import SubtitleGenerationCard from '@/components/SubtitleGenerationCard';
-import { AnimatedTabs, AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
+import Select from '@/components/ui/Select';
 import {
   parseSrtCues,
-  parseSrtTimestampToMs,
   cuesToSrt,
   convertSrtToVtt,
   formatMsToSrtTimestamp,
 } from '@/lib/subtitleUtils';
 import { syncPartnerCueTiming } from '@/lib/subtitleTimeline.mjs';
-import { getVideoLanguage, normalizeVideoLanguageCode } from '@/lib/videoLanguages';
+import {
+  VIDEO_LANGUAGES,
+  QUICK_PICK_VIDEO_LANGUAGES,
+  getVideoLanguage,
+  normalizeVideoLanguageCode,
+} from '@/lib/videoLanguages';
+
+const SPOKEN_QUICK_PICKS = QUICK_PICK_VIDEO_LANGUAGES.filter((l) => !l.isNone);
+const SPOKEN_SELECT_OPTIONS = VIDEO_LANGUAGES.filter((l) => !l.isNone).map((l) => ({
+  value: l.code,
+  label: l.label,
+  desc: l.desc,
+}));
 
 const SubtitleWorkspace = dynamic(() => import('./SubtitleWorkspace'), {
   loading: () => <p className="p-3 text-xs" role="status">กำลังเปิดไทม์ไลน์เสียง…</p>,
 });
-
-function parseTimelineTimestampInput(rawValue) {
-  const trimmed = String(rawValue || '').trim();
-  if (!trimmed) return null;
-  // parseSrtTimestampToMs does not parse bare MM:SS without milliseconds; normalize it to 00:MM:SS.
-  const normalized = /^\d{1,2}:\d{1,2}$/.test(trimmed) ? `00:${trimmed}` : trimmed;
-  return parseSrtTimestampToMs(normalized);
-}
-
-const TIMELINE_PAGE_SIZE = 50;
 
 function matchOriginalCues(translatedCues, originalCues) {
   const matches = new Map();
@@ -70,113 +65,6 @@ function matchOriginalCues(translatedCues, originalCues) {
     if (texts.size) matches.set(idx, [...texts].join('\n'));
   }
   return matches;
-}
-
-function validateCueDraft(draft) {
-  const startMs = parseTimelineTimestampInput(draft?.start);
-  const endMs = parseTimelineTimestampInput(draft?.end);
-  const cleanText = String(draft?.text || '').replace(/\r\n/g, '\n').trim();
-
-  if (startMs === null || endMs === null) {
-    return { ok: false, error: 'รูปแบบเวลาไม่ถูกต้อง (ใช้ HH:MM:SS,mmm หรือ MM:SS)' };
-  }
-  if (endMs <= startMs) {
-    return { ok: false, error: 'เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น' };
-  }
-  if (!cleanText) {
-    return { ok: false, error: 'กรุณากรอกข้อความซับไตเติล' };
-  }
-  return { ok: true, cue: { startMs, endMs, text: cleanText } };
-}
-
-function CueDraftEditor({ title, draft, onChange, onSave, onCancel, saveLabel }) {
-  const handleTimeKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      onSave();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      onCancel();
-    }
-  };
-
-  const handleTextKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onCancel();
-    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault();
-      onSave();
-    }
-  };
-
-  return (
-    <div className="p-3 bg-[#FFF8F0] dark:bg-[#1E1A16] border-y border-[#FF7A00]/30 space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-[#FF7A00]">{title}</span>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <input
-            type="text"
-            value={draft.start}
-            onChange={(e) => onChange({ start: e.target.value, error: '' })}
-            onKeyDown={handleTimeKeyDown}
-            placeholder="00:00:00,000"
-            aria-label="เวลาเริ่มต้น"
-            className="w-32 px-2 py-1 rounded-lg bg-white dark:bg-[#121212] border border-[#E5E0D8] dark:border-white/15 font-mono text-xs text-[#212529] dark:text-[#E4E4E7] focus:outline-none focus:border-[#FF7A00]"
-          />
-          <span className="text-xs text-[#8C857B] dark:text-[#9A9A9A]">→</span>
-          <input
-            type="text"
-            value={draft.end}
-            onChange={(e) => onChange({ end: e.target.value, error: '' })}
-            onKeyDown={handleTimeKeyDown}
-            placeholder="00:00:02,000"
-            aria-label="เวลาสิ้นสุด"
-            className="w-32 px-2 py-1 rounded-lg bg-white dark:bg-[#121212] border border-[#E5E0D8] dark:border-white/15 font-mono text-xs text-[#212529] dark:text-[#E4E4E7] focus:outline-none focus:border-[#FF7A00]"
-          />
-        </div>
-      </div>
-
-      <textarea
-        rows={2}
-        autoFocus
-        value={draft.text}
-        onChange={(e) => onChange({ text: e.target.value, error: '' })}
-        onKeyDown={handleTextKeyDown}
-        placeholder="พิมพ์ข้อความซับไตเติล... (รองรับหลายบรรทัด)"
-        aria-label="ข้อความซับไตเติล"
-        className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#121212] border border-[#E5E0D8] dark:border-white/15 text-xs text-[#212529] dark:text-[#E4E4E7] leading-relaxed focus:outline-none focus:border-[#FF7A00] resize-y"
-      />
-
-      {draft.error ? (
-        <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">{draft.error}</p>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
-          Ctrl+Enter เพื่อบันทึก • Esc ยกเลิก
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#181818] border border-[#E5E0D8] dark:border-white/15 text-[#5C544B] dark:text-[#B0B0B0] hover:bg-[#F4F0E8] dark:hover:bg-[#222222] transition-colors cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>ยกเลิก</span>
-          </button>
-          <button
-            type="button"
-            onClick={onSave}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold brand-action shadow-sm transition-colors cursor-pointer"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>{saveLabel}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 const SAMPLE_SRT = `1
@@ -213,19 +101,13 @@ export default function StudioSubtitlesTab({
   isDispatchingSubtitles = false,
   onRegenerateSubtitles = null,
 }) {
-  const { usingWave, setShowWave, expanded, setExpanded } = workspace;
-  const [preferredMode, setViewMode] = useState('editor');
-  const viewMode = usingWave ? 'timeline' : preferredMode;
-  const editorTabsId = useId();
+  const { expanded, setExpanded } = workspace;
   const [timelineSearch, setTimelineSearch] = useState('');
   const deferredSearch = useDeferredValue(timelineSearch);
-  const [timelinePage, setTimelinePage] = useState({ key: '', index: 0 });
-  const timelineListRef = useRef(null);
-  const [editingCue, setEditingCue] = useState(null); // { trackKey, srtSnapshot, cueIdx, start, end, text, error }
-  const [newCueComposer, setNewCueComposer] = useState(null); // { trackKey, srtSnapshot, insertAfterIdx, start, end, text, error }
-  const [undoSnapshot, setUndoSnapshot] = useState(null); // { trackKey, previousSrt, label }
+  const [undoSnapshot, setUndoSnapshot] = useState(null); // { trackKey, previousTracks, afterTracks, previousSrt, afterSrt, label, group }
   const [statusNotice, setStatusNotice] = useState('');
   const [showLogsOverride, setShowLogsOverride] = useState(null); // null = auto (open while running/failed)
+  const [aiPicker, setAiPicker] = useState(null); // { lang: string, mode: 'resume' | 'fresh' }
   const logBoxRef = useRef(null);
   const replaceInputRef = useRef(null);
   const newTrackInputRef = useRef(null);
@@ -276,25 +158,6 @@ export default function StudioSubtitlesTab({
       return startStr.includes(q) || endStr.includes(q);
     });
   }, [parsedCues, deferredSearch, originalByIndex]);
-  const pageKey = JSON.stringify([activeTrackKey, deferredSearch]);
-  const lastPage = Math.max(0, Math.ceil(filteredCues.length / TIMELINE_PAGE_SIZE) - 1);
-  const pageIndex = timelinePage.key === pageKey ? Math.min(timelinePage.index, lastPage) : 0;
-  const pageStart = pageIndex * TIMELINE_PAGE_SIZE;
-
-  // Scope drafts to trackKey + activeSrt snapshot so track changes or SRT reformats automatically close stale edits without useEffect.
-  const activeEdit =
-    editingCue &&
-    editingCue.trackKey === activeTrackKey &&
-    editingCue.srtSnapshot === activeSrt
-      ? editingCue
-      : null;
-
-  const activeNewComposer =
-    newCueComposer &&
-    newCueComposer.trackKey === activeTrackKey &&
-    newCueComposer.srtSnapshot === activeSrt
-      ? newCueComposer
-      : null;
 
   const activeUndo =
     undoSnapshot &&
@@ -375,92 +238,14 @@ export default function StudioSubtitlesTab({
     onChangeTracks(nextTracks);
   };
 
-  const openCueEditor = (idx) => {
-    const cue = parsedCues[idx];
-    if (!cue || !activeTrack) return;
-    setNewCueComposer(null);
-    setEditingCue({
-      trackKey: activeTrackKey,
-      srtSnapshot: activeSrt,
-      cueIdx: idx,
-      start: formatMsToSrtTimestamp(cue.startMs),
-      end: formatMsToSrtTimestamp(cue.endMs),
-      text: cue.text,
-      error: '',
-    });
-  };
-
-  const saveCueEditor = () => {
-    if (!activeEdit) return;
-    const res = validateCueDraft(activeEdit);
-    if (!res.ok) {
-      setEditingCue((prev) => (prev ? { ...prev, error: res.error } : null));
-      return;
-    }
-    const nextCues = parsedCues.map((cue, idx) =>
-      idx === activeEdit.cueIdx ? res.cue : cue
-    );
-    commitCueList(nextCues, `แก้ไขประโยค #${activeEdit.cueIdx + 1}`);
-    setEditingCue(null);
-  };
-
-  const openNewCueComposer = (insertAfterIdx = null) => {
-    if (!activeTrack) return;
-    setEditingCue(null);
-
-    let defaultStartMs = 0;
-    let defaultEndMs = 2000;
-    if (insertAfterIdx !== null && parsedCues[insertAfterIdx]) {
-      const anchor = parsedCues[insertAfterIdx];
-      const nextCue = parsedCues[insertAfterIdx + 1];
-      defaultStartMs = anchor.endMs + 50;
-      if (nextCue && nextCue.startMs > anchor.endMs + 250) {
-        defaultEndMs = Math.min(nextCue.startMs - 50, defaultStartMs + 2000);
-      } else {
-        defaultEndMs = defaultStartMs + 2000;
-      }
-    } else if (parsedCues.length > 0) {
-      const lastCue = parsedCues[parsedCues.length - 1];
-      defaultStartMs = lastCue.endMs + 100;
-      defaultEndMs = defaultStartMs + 2000;
-    }
-
-    setNewCueComposer({
-      trackKey: activeTrackKey,
-      srtSnapshot: activeSrt,
-      insertAfterIdx,
-      start: formatMsToSrtTimestamp(defaultStartMs),
-      end: formatMsToSrtTimestamp(defaultEndMs),
-      text: '',
-      error: '',
-    });
-  };
-
-  const saveNewCueComposer = () => {
-    if (!activeNewComposer) return;
-    const res = validateCueDraft(activeNewComposer);
-    if (!res.ok) {
-      setNewCueComposer((prev) => (prev ? { ...prev, error: res.error } : null));
-      return;
-    }
-    const nextCues = [...parsedCues, res.cue];
-    commitCueList(nextCues, 'เพิ่มประโยคใหม่');
-    setNewCueComposer(null);
-  };
-
   const deleteCueAt = (idx) => {
     if (!activeTrack || idx < 0 || idx >= parsedCues.length) return;
-    if (activeEdit?.cueIdx === idx) {
-      setEditingCue(null);
-    }
     const nextCues = parsedCues.filter((_, i) => i !== idx);
     commitCueList(nextCues, `ลบประโยค #${idx + 1}`);
   };
 
   const handleUndoTimeline = () => {
     if (!activeUndo || !activeTrack) return;
-    setEditingCue(null);
-    setNewCueComposer(null);
     setUndoSnapshot(null);
     if (activeUndo.previousTracks) {
       onChangeTracks(activeUndo.previousTracks);
@@ -519,7 +304,6 @@ export default function StudioSubtitlesTab({
     const next = [...tracks, newTrack];
     onChangeTracks(next);
     setSelectedIdx(next.length - 1);
-    setViewMode('editor');
     setStatusNotice('');
   };
 
@@ -610,12 +394,34 @@ export default function StudioSubtitlesTab({
     }
   }, [subtitleLogs.length, isLogsVisible]);
 
-  const handleDispatchSubtitleRun = async (resumeMode = 'resume') => {
+  const currentSpokenCode = (() => {
+    const code = normalizeVideoLanguageCode(sourceLanguage);
+    const meta = getVideoLanguage(code);
+    return meta && !meta.isNone ? meta.code : '';
+  })();
+  const pickedAiLangMeta = aiPicker?.lang ? getVideoLanguage(aiPicker.lang) : null;
+
+  const openAiLanguagePicker = (mode = 'resume') => {
+    setAiPicker((prev) =>
+      prev ? null : { lang: currentSpokenCode, mode }
+    );
+  };
+
+  const handleDispatchSubtitleRun = async (resumeMode = 'resume', explicitLang = '') => {
     if (!onRegenerateSubtitles || isAiRunning) return;
+    const chosenCode = normalizeVideoLanguageCode(explicitLang || currentSpokenCode);
+    const chosenMeta = getVideoLanguage(chosenCode);
+    if (!chosenMeta || chosenMeta.isNone) {
+      setAiPicker({ lang: '', mode: resumeMode });
+      return;
+    }
+    const languageChanged = Boolean(currentSpokenCode && chosenCode !== currentSpokenCode);
+    const effectiveMode = languageChanged ? 'fresh' : resumeMode;
+    setAiPicker(null);
     setShowLogsOverride(true);
     await onRegenerateSubtitles({
-      sourceLanguage: sourceLanguage || '',
-      resumeMode,
+      sourceLanguage: chosenCode,
+      resumeMode: effectiveMode,
     });
   };
 
@@ -672,8 +478,13 @@ export default function StudioSubtitlesTab({
             {onRegenerateSubtitles && !isAiRunning && !['paused_quota', 'failed', 'cancelled'].includes(subtitleStatus) && (
               <button
                 type="button"
-                onClick={() => handleDispatchSubtitleRun('resume')}
-                className="px-3 py-1.5 rounded-xl border bg-[#FF7A00]/10 hover:bg-[#FF7A00]/18 border-[#FF7A00]/30 text-[#FF7A00] text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                aria-expanded={Boolean(aiPicker)}
+                onClick={() => openAiLanguagePicker('resume')}
+                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                  aiPicker
+                    ? 'bg-[#FF7A00] border-[#FF7A00] text-white'
+                    : 'bg-[#FF7A00]/10 hover:bg-[#FF7A00]/18 border-[#FF7A00]/30 text-[#FF7A00]'
+                }`}
               >
                 {isAiRunning ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -720,6 +531,92 @@ export default function StudioSubtitlesTab({
             </button>
           </div>
         </div>
+
+        {/* Pre-dispatch Spoken Language Picker for AI Transcription */}
+        {aiPicker && !isAiRunning && (
+          <div className="rounded-xl border border-[#FF7A00]/40 bg-[#FFF8F0] dark:bg-[#1E1914] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#212529] dark:text-[#F1F1F1]">
+                <Languages className="w-4 h-4 text-[#FF7A00]" />
+                <span>เลือกภาษาเสียงพูดต้นฉบับก่อนส่งให้ AI ถอดเสียง</span>
+              </div>
+              {!currentSpokenCode && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                  ยังไม่ได้ตั้งค่าภาษาต้นฉบับ
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {SPOKEN_QUICK_PICKS.map((lang) => {
+                const selected = aiPicker.lang === lang.code;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setAiPicker((prev) => (prev ? { ...prev, lang: lang.code } : prev))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                      selected
+                        ? 'bg-brand-deep border-brand-deep text-on-brand shadow-2xs'
+                        : 'bg-white dark:bg-[#181818] border-[#EFECE6] dark:border-white/10 text-[#212529] dark:text-[#E4E4E7] hover:border-[#FF7A00]/60 hover:text-[#FF7A00]'
+                    }`}
+                  >
+                    {lang.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            <Select
+              options={SPOKEN_SELECT_OPTIONS}
+              value={aiPicker.lang}
+              onChange={(code) => setAiPicker((prev) => (prev ? { ...prev, lang: code } : prev))}
+              placeholder="เลือกภาษาเสียงพูดของวิดีโอ..."
+              className="w-full"
+            />
+
+            <p className="text-[11px] text-[#6C655D] dark:text-[#AAAAAA] leading-relaxed">
+              {pickedAiLangMeta?.isThai
+                ? 'ระบบจะถอดเสียงเป็นซับไทยโดยตรง ไม่แปลซ้ำ และบันทึกภาษาต้นฉบับไว้กับวิดีโอนี้'
+                : pickedAiLangMeta
+                  ? `ระบบจะถอดซับต้นฉบับเป็นภาษา${pickedAiLangMeta.shortLabel}ตรงตามเสียง แล้วแปลเป็นไทยอัตโนมัติ`
+                  : 'กรุณาเลือกภาษาที่พูดหรือร้องจริงในวิดีโอ เพื่อไม่ให้ AI เดาภาษาผิด'}
+            </p>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAiPicker(null)}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#181818] border border-[#E5E0D8] dark:border-white/15 text-xs font-semibold text-[#5C544B] dark:text-[#B0B0B0] hover:bg-[#F4F0E8] dark:hover:bg-[#222222] transition cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              {hasSavedCheckpoint && aiPicker.lang && aiPicker.lang === currentSpokenCode && (
+                <button
+                  type="button"
+                  onClick={() => handleDispatchSubtitleRun('fresh', aiPicker.lang)}
+                  className="px-3 py-1.5 rounded-lg bg-[#F4F0E8] dark:bg-[#242424] hover:bg-[#EFECE6] dark:hover:bg-[#2e2e2e] border border-[#E5E0D8] dark:border-white/15 text-xs font-semibold text-[#212529] dark:text-[#F1F1F1] transition cursor-pointer"
+                >
+                  เริ่มถอดเสียงใหม่ทั้งหมด
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!pickedAiLangMeta}
+                onClick={() => handleDispatchSubtitleRun(aiPicker.mode, aiPicker.lang)}
+                className="px-3.5 py-1.5 rounded-lg brand-action text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {hasSavedCheckpoint && aiPicker.lang === currentSpokenCode && aiPicker.mode !== 'fresh'
+                    ? 'ทำซับต่อจาก Checkpoint'
+                    : 'เริ่มถอดเสียงด้วย AI'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* AI Subtitle Status, Quota Pause & Recovery Card */}
         <SubtitleGenerationCard
@@ -879,51 +776,18 @@ export default function StudioSubtitlesTab({
 
             {/* Editor Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <AnimatedTabs
-                id={editorTabsId}
-                tabs={[
-                  { id: 'editor', label: 'แก้ไขข้อความ SRT', icon: <Code2 aria-hidden="true" className="size-3.5" /> },
-                  { id: 'timeline', label: `แก้ไขไทม์ไลน์ (${parsedCues.length})`, icon: <List aria-hidden="true" className="size-3.5" /> },
-                ]}
-                value={viewMode}
-                onChange={(nextView) => {
-                  if (nextView === 'editor') {
-                    setShowWave(false);
-                    setEditingCue(null);
-                    setNewCueComposer(null);
-                  }
-                  setViewMode(nextView);
-                }}
-                label="รูปแบบแก้ไขซับไตเติล"
-                variant="pill"
-                className="max-w-full"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  className={studio.tool}
-                  aria-pressed={usingWave}
-                  disabled={!!(activeEdit || activeNewComposer)}
-                  onClick={() => {
-                    setViewMode('timeline');
-                    setShowWave(!usingWave);
-                  }}
-                >
-                  <AudioLines size={15} /> คลื่นเสียง
-                </button>
-                <button
-                  type="button"
-                  className={studio.tool}
-                  aria-haspopup="dialog"
-                  disabled={!!(activeEdit || activeNewComposer)}
-                  onClick={() => setExpanded(true)}
-                >
-                  <Maximize2 size={15} /> ตัดซับเต็มจอ
-                </button>
-              </div>
-              {(activeEdit || activeNewComposer) && (
-                <span className="text-xs text-amber-600 dark:text-amber-400">ยืนยันหรือยกเลิกประโยคที่กำลังแก้ก่อนเปิดคลื่นเสียง</span>
-              )}
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => setExpanded(true)}
+                className="px-3.5 py-2 rounded-xl brand-action text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-xs"
+              >
+                <AudioLines className="w-4 h-4" />
+                <span>ตัดซับเต็มจอ</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-black/20 text-[10px] font-mono">
+                  {parsedCues.length}
+                </span>
+              </button>
 
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -983,8 +847,8 @@ export default function StudioSubtitlesTab({
               </div>
             </div>
 
-            <AnimatedTabPanel id={editorTabsId} value={viewMode} className={expanded ? studio.contents : viewMode === 'editor' ? 'space-y-1.5' : 'space-y-2'}>
-              {usingWave ? (
+            <div className={expanded ? studio.contents : 'space-y-1.5'}>
+              {expanded ? (
                 <SubtitleWorkspace
                   videoId={videoId}
                   videoTitle={videoTitle}
@@ -1013,262 +877,30 @@ export default function StudioSubtitlesTab({
                     );
                   }}
                 />
-              ) : viewMode === 'editor' ? <>
-                <textarea
-                  rows={15}
-                  value={activeTrack.srt || ''}
-                  onChange={(e) =>
-                    updateTrackAt(safeIdx, {
-                      srt: e.target.value,
-                      vtt: convertSrtToVtt(e.target.value),
-                    })
-                  }
-                  spellCheck={false}
-                  placeholder={`1\n00:00:01,000 --> 00:00:04,500\nข้อความซับไตเติล`}
-                  className="w-full px-3.5 py-3 rounded-xl bg-[#F4F0E8] dark:bg-[#121212] border border-[#EFECE6] dark:border-white/10 focus:bg-white dark:focus:bg-[#141414] focus:border-[#FF7A00] text-xs sm:text-[13px] font-mono leading-relaxed text-[#212529] dark:text-[#E4E4E7] outline-none transition resize-y"
-                />
-                <div className="flex items-center justify-between text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
-                  <span>รองรับมาตรฐาน SubRip (.srt) และแปลงเป็น WebVTT ให้อัตโนมัติตอนบันทึก</span>
-                  <span className="font-mono">
-                    ตรวจพบ {parsedCues.length} ประโยค
-                  </span>
-                </div>
-              </> : <>
-                <div className="rounded-xl border border-[#EFECE6] dark:border-white/10 bg-[#F4F0E8]/60 dark:bg-[#121212] overflow-hidden">
-                  {/* Timeline Control Bar */}
-                  <div className="px-3 py-2 border-b border-[#EFECE6] dark:border-white/10 bg-white/70 dark:bg-[#161616] flex flex-wrap items-center justify-between gap-2">
-                    <div className="relative flex-1 min-w-[180px] max-w-xs">
-                      <Search className="w-3.5 h-3.5 text-[#8C857B] dark:text-[#9A9A9A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={timelineSearch}
-                        onChange={(e) => setTimelineSearch(e.target.value)}
-                        placeholder="ค้นหาข้อความ, เวลา หรือ #ลำดับ..."
-                        aria-label="ค้นหาซับไตเติลในไทม์ไลน์"
-                        className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[#F4F0E8] dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 text-xs text-[#212529] dark:text-[#E4E4E7] placeholder:text-[#8C857B] dark:placeholder:text-[#787878] focus:outline-none focus:border-[#FF7A00]"
-                      />
-                      {timelineSearch ? (
-                        <button
-                          type="button"
-                          onClick={() => setTimelineSearch('')}
-                          title="ล้างคำค้นหา"
-                          aria-label="ล้างคำค้นหา"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8C857B] hover:text-[#212529] dark:hover:text-white cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      ) : null}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {timelineSearch ? (
-                        <span className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] px-1.5">
-                          พบ {filteredCues.length} / {parsedCues.length}
-                        </span>
-                      ) : null}
-                      {activeUndo ? (
-                        <button
-                          type="button"
-                          onClick={handleUndoTimeline}
-                          title={`ย้อนกลับ: ${activeUndo.label}`}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#F4F0E8] dark:bg-[#222222] hover:bg-[#EFECE6] dark:hover:bg-[#2c2c2c] border border-[#EFECE6] dark:border-white/10 text-[11px] font-semibold text-[#5C544B] dark:text-[#D4D4D8] inline-flex items-center gap-1 cursor-pointer transition"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>ย้อนกลับ</span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => openNewCueComposer(null)}
-                        className="px-2.5 py-1.5 rounded-lg brand-action text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition shadow-2xs"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>เพิ่มประโยค</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {activeNewComposer && activeNewComposer.insertAfterIdx === null ? (
-                    <CueDraftEditor
-                      title="เพิ่มประโยคใหม่"
-                      draft={activeNewComposer}
-                      onChange={(patch) =>
-                        setNewCueComposer((prev) => (prev ? { ...prev, ...patch } : null))
-                      }
-                      onSave={saveNewCueComposer}
-                      onCancel={() => setNewCueComposer(null)}
-                      saveLabel="เพิ่มประโยค"
-                    />
-                  ) : null}
-
-                  <div ref={timelineListRef} className="max-h-[460px] overflow-y-auto divide-y divide-[#EFECE6] dark:divide-white/5">
-                    {parsedCues.length === 0 ? (
-                      <div className="p-6 text-center space-y-2">
-                        <p className="text-xs text-[#8C857B] dark:text-[#9A9A9A]">
-                          ไม่พบประโยคที่เวลาถูกต้องในแทร็กนี้
-                        </p>
-                        {!activeNewComposer ? (
-                          <button
-                            type="button"
-                            onClick={() => openNewCueComposer(null)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FF7A00]/10 hover:bg-[#FF7A00]/20 text-[#FF7A00] text-xs font-semibold cursor-pointer transition"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>เพิ่มประโยคแรก</span>
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : filteredCues.length === 0 ? (
-                      <div className="p-6 text-center text-xs text-[#8C857B] dark:text-[#9A9A9A]">
-                        ไม่พบประโยคที่ตรงกับ &quot;{timelineSearch}&quot;
-                      </div>
-                    ) : (
-                      filteredCues.slice(pageStart, pageStart + TIMELINE_PAGE_SIZE).map(({ cue, idx }) => {
-                        const isEditing = activeEdit?.cueIdx === idx;
-                        const originalText = originalByIndex.get(idx);
-                        const startTs = formatMsToSrtTimestamp(cue.startMs);
-                        const endTs = formatMsToSrtTimestamp(cue.endMs);
-
-                        return (
-                          <Fragment key={idx}>
-                            <div className="group px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs hover:bg-white/75 dark:hover:bg-white/[0.04] transition-colors">
-                              {isEditing ? (
-                                <div
-                                  className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5"
-                                  onKeyDown={(event) => {
-                                    if (event.nativeEvent.isComposing) return;
-                                    if (event.key === 'Escape') {
-                                      event.preventDefault();
-                                      setEditingCue(null);
-                                    } else if (event.key === 'Enter' && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
-                                      event.preventDefault();
-                                      saveCueEditor();
-                                    }
-                                  }}
-                                >
-                                  <div className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[#FF7A00] sm:w-56">
-                                    <span>#{idx + 1}</span>
-                                    {[
-                                      ['start', 'เวลาเริ่มต้น'],
-                                      ['end', 'เวลาสิ้นสุด'],
-                                    ].map(([field, label], index) => (
-                                      <Fragment key={field}>
-                                        <span aria-hidden="true">{index === 0 ? '•' : '→'}</span>
-                                        <input
-                                          className="w-[13ch] min-w-0 border-b border-[#D5CFC5] dark:border-white/25 bg-transparent py-1 outline-none focus:border-[#FF7A00]"
-                                          value={activeEdit[field]}
-                                          aria-label={label}
-                                          onChange={(event) => {
-                                            const value = event.target.value;
-                                            setEditingCue((prev) => prev && { ...prev, [field]: value, error: '' });
-                                          }}
-                                        />
-                                      </Fragment>
-                                    ))}
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <label className="block text-[10px] font-medium text-[#6C655D] dark:text-[#AAAAAA]">
-                                      ข้อความซับไตเติล
-                                      <textarea
-                                        rows={1}
-                                        autoFocus
-                                        value={activeEdit.text}
-                                        aria-invalid={Boolean(activeEdit.error)}
-                                        onChange={(event) => {
-                                          const value = event.target.value;
-                                          setEditingCue((prev) => prev && { ...prev, text: value, error: '' });
-                                        }}
-                                        className="block w-full resize-none [field-sizing:content] border-b border-[#D5CFC5] dark:border-white/25 bg-transparent pb-1 text-xs leading-relaxed text-[#212529] dark:text-[#E4E4E7] outline-none focus:border-[#FF7A00]"
-                                      />
-                                    </label>
-                                    {originalText && (
-                                      <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[#6C655D] dark:text-[#AAAAAA]">
-                                        <span className="sr-only">ต้นฉบับ </span>{originalText}
-                                      </p>
-                                    )}
-                                    {activeEdit.error && (
-                                      <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{activeEdit.error}</p>
-                                    )}
-                                    <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-medium">
-                                      <button type="button" onClick={saveCueEditor} className="cursor-pointer text-[#A54B00] dark:text-[#FF9A39]">ยืนยัน</button>
-                                      <button type="button" onClick={() => setEditingCue(null)} className="cursor-pointer text-[#6C655D] dark:text-[#AAAAAA]">ยกเลิก</button>
-                                      <button type="button" onClick={() => openNewCueComposer(idx)} className="cursor-pointer text-[#6C655D] dark:text-[#AAAAAA]">แทรกถัดไป</button>
-                                      <button type="button" onClick={() => deleteCueAt(idx)} className="cursor-pointer text-rose-600 dark:text-rose-400">ลบ</button>
-                                    </div>
-                                  </div>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => openCueEditor(idx)}
-                                  title="คลิกเพื่อแก้ไขประโยคนี้"
-                                  className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5 text-left cursor-pointer"
-                                >
-                                  <span className="font-mono text-[11px] text-[#FF7A00] shrink-0 sm:w-56">
-                                    #{idx + 1} • {startTs.slice(0, 8)}
-                                    <span className="opacity-65">{startTs.slice(8)}</span> →{' '}
-                                    {endTs.slice(0, 8)}
-                                    <span className="opacity-65">{endTs.slice(8)}</span>
-                                  </span>
-                                  <span className="min-w-0 grow whitespace-pre-wrap leading-relaxed break-words text-[#212529] dark:text-[#E4E4E7]">
-                                    {cue.text}
-                                    {originalText && (
-                                      <span className="mt-1 block text-[11px] text-[#6C655D] dark:text-[#AAAAAA]">
-                                        <span className="sr-only">ต้นฉบับ </span>{originalText}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                              )}
-                            </div>
-
-                            {activeNewComposer && activeNewComposer.insertAfterIdx === idx ? (
-                              <CueDraftEditor
-                                title={`แทรกประโยคหลัง #${idx + 1}`}
-                                draft={activeNewComposer}
-                                onChange={(patch) =>
-                                  setNewCueComposer((prev) => (prev ? { ...prev, ...patch } : null))
-                                }
-                                onSave={saveNewCueComposer}
-                                onCancel={() => setNewCueComposer(null)}
-                                saveLabel="เพิ่มประโยค"
-                              />
-                            ) : null}
-                          </Fragment>
-                        );
+              ) : (
+                <>
+                  <textarea
+                    rows={15}
+                    value={activeTrack.srt || ''}
+                    onChange={(e) =>
+                      updateTrackAt(safeIdx, {
+                        srt: e.target.value,
+                        vtt: convertSrtToVtt(e.target.value),
                       })
-                    )}
+                    }
+                    spellCheck={false}
+                    placeholder={`1\n00:00:01,000 --> 00:00:04,500\nข้อความซับไตเติล`}
+                    className="w-full px-3.5 py-3 rounded-xl bg-[#F4F0E8] dark:bg-[#121212] border border-[#EFECE6] dark:border-white/10 focus:bg-white dark:focus:bg-[#141414] focus:border-[#FF7A00] text-xs sm:text-[13px] font-mono leading-relaxed text-[#212529] dark:text-[#E4E4E7] outline-none transition resize-y"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
+                    <span>แก้ไขข้อความ .SRT โดยตรง หรือกด &quot;ตัดซับเต็มจอ&quot; เพื่อจัดเวลาบนคลื่นเสียง</span>
+                    <span className="font-mono">
+                      ตรวจพบ {parsedCues.length} ประโยค
+                    </span>
                   </div>
-                  {lastPage > 0 && (
-                    <nav aria-label="หน้าไทม์ไลน์" className="flex items-center justify-between gap-2 border-t border-[#EFECE6] px-3 py-2 text-[11px] text-[#6C655D] dark:border-white/10 dark:text-[#AAAAAA]">
-                      <span>{pageStart + 1}–{Math.min(pageStart + TIMELINE_PAGE_SIZE, filteredCues.length)} / {filteredCues.length} คิว</span>
-                      <div className="flex items-center gap-3">
-                        {[
-                          { label: 'ก่อนหน้า', offset: -1, disabled: pageIndex === 0 },
-                          { label: 'ถัดไป', offset: 1, disabled: pageIndex === lastPage },
-                        ].map(({ label, offset, disabled }) => (
-                          <button
-                            key={label}
-                            type="button"
-                            disabled={disabled || Boolean(activeEdit || activeNewComposer)}
-                            onClick={() => {
-                              setTimelinePage({ key: pageKey, index: pageIndex + offset });
-                              timelineListRef.current?.scrollTo({ top: 0 });
-                            }}
-                            className="rounded-md px-2 py-1 font-semibold enabled:cursor-pointer enabled:hover:text-[#FF7A00] disabled:opacity-35"
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </nav>
-                  )}
-                </div>
-                <p className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
-                  คลิกข้อความเพื่อแก้ในแถว · Enter ยืนยัน · Shift+Enter ขึ้นบรรทัดใหม่ · Esc ยกเลิก · กด &quot;บันทึก&quot; ด้านบนเพื่อบันทึกลงระบบ
-                </p>
-              </>}
-            </AnimatedTabPanel>
+                </>
+              )}
+            </div>
           </div>
         )}
       </section>
