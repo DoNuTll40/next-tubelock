@@ -35,6 +35,7 @@ import {
   formatMsToSrtTimestamp,
 } from '@/lib/subtitleUtils';
 import { syncPartnerCueTiming } from '@/lib/subtitleTimeline.mjs';
+import { getVideoLanguage, normalizeVideoLanguageCode } from '@/lib/videoLanguages';
 
 const SubtitleWorkspace = dynamic(() => import('./SubtitleWorkspace'), {
   loading: () => <p className="p-3 text-xs" role="status">กำลังเปิดไทม์ไลน์เสียง…</p>,
@@ -471,6 +472,38 @@ export default function StudioSubtitlesTab({
       srt: restoredSrt, vtt: restoredVtt,
       isOriginal: activeUndo.isOriginal, isAutoTranslate: activeUndo.isAutoTranslate,
     });
+  };
+
+  const handleAddLanguageTrack = (langCode) => {
+    const code = normalizeVideoLanguageCode(langCode);
+    const langInfo = getVideoLanguage(code);
+    if (!langInfo || langInfo.isNone) return;
+    const existingIdx = tracks.findIndex((t) => normalizeVideoLanguageCode(t.lang) === code);
+    if (existingIdx >= 0) {
+      setSelectedIdx(existingIdx);
+      return;
+    }
+    const baseTrack =
+      tracks.find((t) => (t.isOriginal || ['original', 'orig'].includes(t.id)) && !t.isAutoTranslate && t.srt) ||
+      tracks.find((t) => t.srt && /\(ต้นฉบับ\)/.test(t.label || '')) ||
+      tracks.find((t) => t.srt);
+    const firstBaseCue = baseTrack?.srt ? parseSrtCues(baseTrack.srt)[0] : null;
+    const starterCue = firstBaseCue
+      ? { startMs: firstBaseCue.startMs, endMs: firstBaseCue.endMs, text: 'ข้อความใหม่' }
+      : { startMs: 1000, endMs: 4000, text: 'ข้อความใหม่' };
+    const starterSrt = cuesToSrt([starterCue]);
+    const hasTh = tracks.some((t) => t.id === 'th' || normalizeVideoLanguageCode(t.lang) === 'th');
+    const newTrack = {
+      id: code === 'th' && !hasTh ? 'th' : `sub_${code}_${Date.now().toString(36)}`,
+      label: langInfo.shortLabel,
+      lang: langInfo.code,
+      srt: starterSrt,
+      vtt: convertSrtToVtt(starterSrt),
+    };
+    const next = [...tracks, newTrack];
+    onChangeTracks(next);
+    setSelectedIdx(next.length - 1);
+    setStatusNotice('');
   };
 
   const handleAddBlankTrack = () => {
@@ -966,6 +999,7 @@ export default function StudioSubtitlesTab({
                   onUndo={activeUndo ? handleUndoTimeline : null}
                   onInsert={cue => commitCueList([...parsedCues, cue], 'แทรกซับใหม่')}
                   onDelete={deleteCueAt}
+                  onAddLanguage={handleAddLanguageTrack}
                   onEdit={(index, cue, group, syncTiming = false) => {
                     const prevCue = parsedCues[index];
                     const next = parsedCues.slice();

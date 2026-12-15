@@ -2,9 +2,11 @@
 
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Captions, ChevronLeft, ChevronRight, Minimize2, Save, Search, Trash2, Undo2 } from 'lucide-react';
+import { Captions, ChevronLeft, ChevronRight, Minimize2, Plus, Save, Search, Trash2, Undo2 } from 'lucide-react';
+import Select from '@/components/ui/Select';
 import { formatMsToSrtTimestamp as timestamp, parseSrtCues, parseSrtTimestampToMs } from '@/lib/subtitleUtils';
-import { trimBounds } from '@/lib/subtitleTimeline.mjs';
+import { pickComparisonTrack, trimBounds } from '@/lib/subtitleTimeline.mjs';
+import { VIDEO_LANGUAGES, normalizeVideoLanguageCode } from '@/lib/videoLanguages';
 import SubtitleWaveform from './SubtitleWaveform';
 import SubtitleInsert from './SubtitleInsert';
 import SubtitleSplitter from './SubtitleSplitter';
@@ -203,13 +205,14 @@ function cueAt(cues, ms) {
 
 export default function SubtitleWorkspace({
   videoId, videoTitle, workspace, tracks, trackIndex, onTrackChange, cues,
-  filteredCues, search, onSearch, onUndo, onEdit, onInsert, onDelete,
+  filteredCues, search, onSearch, onUndo, onEdit, onInsert, onDelete, onAddLanguage,
 }) {
   const { expanded, setExpanded, playerRef, timelineListener: listenerRef, inspectorSlot, onSave, isDirty, isSaving, saveFeedback } = workspace;
   const closeRef = useRef(null);
   const editing = useRef(false);
   const setEditing = useCallback(value => { editing.current = value; }, []);
   const [loop, setLoop] = useState(false);
+  const [compare, setCompare] = useState(false);
   const [syncTracks, setSyncTracks] = useState(true);
   const [seekId, setSeekId] = useState(0);
   const [insertFocus, setInsertFocus] = useState({ token: 0, key: '' });
@@ -217,6 +220,7 @@ export default function SubtitleWorkspace({
   const [volume, setVolume] = useState(0.8);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [selectedTrack, setSelectedTrack] = useState(trackIndex);
+  const [preferredSecondary, setPreferredSecondary] = useState(-1);
   const [playback, setPlayback] = useState(() => ({
     currentMs: cues[0]?.startMs || 0, isPlaying: false, isLoading: false, durationMs: 0,
   }));
@@ -224,6 +228,7 @@ export default function SubtitleWorkspace({
   const durationMs = playback.durationMs || workspace.durationMs;
   // Both sets of track tabs follow the same time, even if translations split a cue.
   if (selectedTrack !== trackIndex) {
+    if (selectedTrack > 0 && selectedTrack < tracks.length) setPreferredSecondary(selectedTrack);
     const active = cueAt(cues, currentMs);
     const after = cues.findIndex(item => item.startMs > currentMs);
     setSelectedIndex(active >= 0 ? active : after >= 0 ? after : Math.max(0, cues.length - 1));
@@ -232,7 +237,16 @@ export default function SubtitleWorkspace({
   const selected = Math.min(selectedIndex, cues.length - 1);
   const cue = cues[selected];
   const track = tracks[trackIndex];
-  const other = tracks.find((item, i) => i !== trackIndex && item.srt);
+  const other = useMemo(
+    () => pickComparisonTrack(tracks, trackIndex, preferredSecondary),
+    [tracks, trackIndex, preferredSecondary]
+  );
+  const addableLanguages = useMemo(() => {
+    const existing = new Set(tracks.map(item => normalizeVideoLanguageCode(item.lang)).filter(Boolean));
+    return VIDEO_LANGUAGES
+      .filter(lang => !lang.isNone && !existing.has(lang.code))
+      .map(lang => ({ value: lang.code, label: lang.label }));
+  }, [tracks]);
   const comparison = useMemo(() => parseSrtCues(other?.srt || ''), [other?.srt]);
   const translation = useMemo(() => cue && comparison.filter(item =>
     item.startMs < cue.endMs && item.endMs > cue.startMs).map(item => item.text).join('\n'), [cue, comparison]);
@@ -356,6 +370,7 @@ export default function SubtitleWorkspace({
             playerRef.current?.setVolume(level);
           }}
           expanded={expanded} loop={loop} onTogglePlay={togglePlay}
+          compare={compare} onToggleCompare={() => setCompare(prev => !prev)}
           syncTracks={syncTracks} onToggleSyncTracks={() => setSyncTracks(prev => !prev)}
           onToggleLoop={() => {
             if (!loop && cue && (currentMs < cue.startMs || currentMs >= cue.endMs)) seek(cue.startMs);
@@ -387,6 +402,24 @@ export default function SubtitleWorkspace({
                 {i + 1}. {item.label || item.lang || 'แทร็ก'}
               </button>
             ))}
+            {onAddLanguage && addableLanguages.length > 0 && (
+              <Select
+                size="compact"
+                className={styles.addLang}
+                ariaLabel="เพิ่มภาษาคำบรรยาย"
+                title="เพิ่มแทร็กภาษาอื่น"
+                icon={<Plus size={14} aria-hidden="true" />}
+                displayValue={<span>เพิ่มภาษา</span>}
+                value=""
+                options={addableLanguages}
+                onChange={code => {
+                  const nextIndex = tracks.length;
+                  onAddLanguage(code);
+                  setCompare(true);
+                  setInsertFocus(prev => ({ token: prev.token + 1, key: nextIndex + '-0' }));
+                }}
+              />
+            )}
             <span>{cues.length} ประโยค</span>
           </div>
         )}

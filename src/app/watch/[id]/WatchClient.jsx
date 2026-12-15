@@ -30,12 +30,15 @@ import {
   UploadCloud,
   AlertCircle,
   ArrowLeft,
+  Loader2,
   Lock,
   Link2,
 } from 'lucide-react';
 import { formatResolutionBadge } from '@/lib/videoUtils';
 
 const SaveToPlaylistModal = dynamic(() => import('@/components/playlist/SaveToPlaylistModal'), { ssr: false });
+
+const RELATED_BATCH_SIZE = 20;
 
 const RELATED_FILTERS = [
   { id: 'all', label: 'ทั้งหมด' },
@@ -275,26 +278,104 @@ export default function WatchClient({
       : 0;
   const viewsDisplay = `${viewsCount.toLocaleString()} ครั้ง`;
 
-  // Filter recommendations across the ranked pool, keeping DOM compact at max 20 cards
+  // Filter recommendations across the ranked pool and progressively reveal + fetch more on scroll
+  const [relatedPager, setRelatedPager] = useState({ scope: '', count: RELATED_BATCH_SIZE });
+  const [extraRelatedState, setExtraRelatedState] = useState({ videoId: null, items: [], fetched: false });
+  const [isLoadingMoreRelated, setIsLoadingMoreRelated] = useState(false);
+  const loadMoreSentinelRef = useRef(null);
+  const loadingMoreRef = useRef(false);
+
+  const relatedScope = `${videoId ?? ''}:${activeFilter}`;
+  const visibleRelatedCount = relatedPager.scope === relatedScope ? relatedPager.count : RELATED_BATCH_SIZE;
+  const extraRelatedForVideo = extraRelatedState.videoId === videoId
+    ? extraRelatedState
+    : { items: [], fetched: false };
+
+  const allRelated = useMemo(() => {
+    const base = Array.isArray(relatedVideos) ? relatedVideos : [];
+    const extras = extraRelatedForVideo.items;
+    if (!extras.length) return base;
+    const seen = new Set(base.map((item) => String(item.id)));
+    if (videoId != null) seen.add(String(videoId));
+    const merged = [...base];
+    for (const item of extras) {
+      const key = String(item?.id ?? '');
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+    return merged;
+  }, [relatedVideos, extraRelatedForVideo.items, videoId]);
+
   const currentVideoCategory = video?.category;
-  const filteredRelated = useMemo(() => {
-    if (!relatedVideos) return [];
-    let result = relatedVideos;
+  const allFilteredRelated = useMemo(() => {
+    if (!allRelated.length) return [];
     if (activeFilter === 'cloud') {
-      result = relatedVideos.filter((v) => v.source_type === 'hls' || v.onedrive_folder_id);
-    } else if (activeFilter === '4k') {
-      result = relatedVideos.filter((v) => {
+      return allRelated.filter((v) => v.source_type === 'hls' || v.onedrive_folder_id);
+    }
+    if (activeFilter === '4k') {
+      return allRelated.filter((v) => {
         const r = (v.resolution || '').toLowerCase();
         return r.includes('4k') || r.includes('2160') || (v.width && v.width >= 3840);
       });
-    } else if (activeFilter === 'related') {
-      result = relatedVideos.filter((v) => {
+    }
+    if (activeFilter === 'related') {
+      return allRelated.filter((v) => {
         if (!currentVideoCategory || !v.category) return true;
         return v.category === currentVideoCategory;
       });
     }
-    return result.slice(0, 20);
-  }, [relatedVideos, activeFilter, currentVideoCategory]);
+    return allRelated;
+  }, [allRelated, activeFilter, currentVideoCategory]);
+
+  const filteredRelated = useMemo(
+    () => allFilteredRelated.slice(0, visibleRelatedCount),
+    [allFilteredRelated, visibleRelatedCount]
+  );
+
+  const hasMoreLoaded = visibleRelatedCount < allFilteredRelated.length;
+  const canFetchMoreRelated = !extraRelatedForVideo.fetched && videoId != null;
+  const hasMoreRelated = hasMoreLoaded || canFetchMoreRelated;
+
+  const loadMoreRelated = useCallback(async () => {
+    if (hasMoreLoaded) {
+      setRelatedPager({ scope: relatedScope, count: visibleRelatedCount + RELATED_BATCH_SIZE });
+      return;
+    }
+    if (!canFetchMoreRelated || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setIsLoadingMoreRelated(true);
+    const targetVideoId = videoId;
+    try {
+      const res = await fetch('/api/videos', { cache: 'no-store' });
+      const payload = res.ok ? await res.json().catch(() => null) : null;
+      const items = Array.isArray(payload?.data) ? payload.data : [];
+      setExtraRelatedState({ videoId: targetVideoId, items, fetched: true });
+      setRelatedPager({ scope: relatedScope, count: visibleRelatedCount + RELATED_BATCH_SIZE });
+    } catch {
+      setExtraRelatedState((prev) =>
+        prev.videoId === targetVideoId ? { ...prev, fetched: true } : { videoId: targetVideoId, items: [], fetched: true }
+      );
+    } finally {
+      loadingMoreRef.current = false;
+      setIsLoadingMoreRelated(false);
+    }
+  }, [hasMoreLoaded, canFetchMoreRelated, relatedScope, visibleRelatedCount, videoId]);
+
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !hasMoreRelated || typeof IntersectionObserver !== 'function') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreRelated();
+        }
+      },
+      { rootMargin: '420px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreRelated, loadMoreRelated, filteredRelated.length]);
 
   if (error && !video) {
     return (
@@ -565,6 +646,20 @@ export default function WatchClient({
                     half={true}
                   />
                 ))}
+              </div>
+            )}
+            {hasMoreRelated && (
+              <div
+                ref={loadMoreSentinelRef}
+                className="flex items-center justify-center py-4 text-xs text-[#6C655D] dark:text-[#9A9A9A]"
+                aria-live="polite"
+              >
+                {isLoadingMoreRelated && (
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#FF7A00]" />
+                    <span>กำลังโหลดวิดีโอเพิ่มเติม...</span>
+                  </span>
+                )}
               </div>
             )}
           </AnimatedTabPanel>

@@ -212,6 +212,36 @@ export function resolveFreeMove(cues, index, desiredStartMs, length, durationMs)
   return best;
 }
 
+// Resolve the single comparison track shown alongside the active track on the
+// timeline (strictly 2 lanes max). Editing any non-original language always
+// pairs with the original track; editing the original track pairs with the
+// preferred or first available secondary language.
+export function pickComparisonTrack(tracks, activeIndex, preferredSecondaryIndex = -1) {
+  if (!Array.isArray(tracks) || tracks.length < 2) return null;
+  let originalIndex = tracks.findIndex(
+    (t) => t && (t.isOriginal || t.id === 'original' || t.id === 'orig') && !t.isAutoTranslate && t.srt
+  );
+  if (originalIndex < 0) {
+    originalIndex = tracks.findIndex((t) => t?.srt && /\(ต้นฉบับ\)/.test(t.label || ''));
+  }
+  if (originalIndex < 0) {
+    originalIndex = tracks.findIndex((t) => Boolean(t?.srt));
+  }
+  if (originalIndex < 0) return null;
+
+  if (activeIndex !== originalIndex) {
+    return tracks[originalIndex]?.srt ? tracks[originalIndex] : null;
+  }
+  if (
+    preferredSecondaryIndex >= 0 &&
+    preferredSecondaryIndex !== activeIndex &&
+    tracks[preferredSecondaryIndex]?.srt
+  ) {
+    return tracks[preferredSecondaryIndex];
+  }
+  return tracks.find((t, i) => i !== activeIndex && Boolean(t?.srt)) || null;
+}
+
 // Audio is returned in larger, cache-aligned blocks. Resample just the visible
 // interval using non-overlapping partitions so narrow valleys are preserved.
 export function visiblePeaks(audio, startMs, endMs, count) {

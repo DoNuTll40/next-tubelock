@@ -59,7 +59,7 @@
 .header strong { white-space: nowrap; font-size: 15px; }
 .header [role=status] { margin-left: auto; font-size: 12px; }
 .header [data-error=true], .inspector [role=alert] { color: #ef5555; }
-.title, .tracks span, .caption span, .search span { font-size: 12px; opacity: .72; }
+.title, .tracks > span, .caption span, .search span { font-size: 12px; opacity: .72; }
 .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool {
   justify-content: center; flex-shrink: 0; gap: 6px;
@@ -73,7 +73,8 @@
 .tool[data-save]:not(:disabled) { background: #ed7000; border-color: #ff922d; color: white; }
 .tracks { overflow-x: auto; flex-shrink: 0; margin-bottom: 8px; }
 .expanded .tracks { padding: 6px 8px; margin-bottom: 0; background: white; border-bottom: 1px solid #8883; }
-.tracks span { margin-left: auto; white-space: nowrap; }
+.tracks > span { margin-left: auto; white-space: nowrap; }
+.addLang { flex-shrink: 0; }
 .list, .inspector { border: 1px solid #8883; background: white; border-radius: 14px; }
 .expanded .list, .expanded .inspector { border: 0; border-radius: 0; }
 .list { flex: 1; display: flex; flex-direction: column; min-height: 145px; overflow: hidden; }

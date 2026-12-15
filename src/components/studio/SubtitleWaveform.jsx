@@ -336,7 +336,7 @@ function PreviewQuality({ quality, onChange }) {
 
 export default function SubtitleWaveform({
   videoId, durationMs, cues, comparisonCues, selectedIndex, currentMs, isPlaying, isLoading,
-  expanded, loop, syncTracks = true, onToggleSyncTracks, onToggleLoop, onTogglePlay, onSeek, onSelect, onDelete, onTrim,
+  expanded, loop, compare = false, onToggleCompare, syncTracks = true, onToggleSyncTracks, onToggleLoop, onTogglePlay, onSeek, onSelect, onDelete, onTrim,
   seekId, volume, onVolumeChange, quality, onQualityChange,
   trackLabel = 'แทร็กที่เลือก', comparisonLabel = 'อีกภาษา',
 }) {
@@ -347,7 +347,6 @@ export default function SubtitleWaveform({
   const previousSpan = useRef(16000);
   const movedClipRef = useRef(false);
   const [width, setWidth] = useState(0);
-  const [compare, setCompare] = useState(false);
   const [snap, setSnap] = useState(true);
   const [drag, setDrag] = useState(null);
   const [scrub, setScrub] = useState(null);
@@ -627,7 +626,7 @@ export default function SubtitleWaveform({
         </span>}
         <div className={styles.tools}>
           {expanded && <Tool icon={Keyboard} label="คีย์ลัดไทม์ไลน์" keys="?" aria-haspopup="dialog" onClick={() => help.current.showModal()} />}
-          {canCompare && <Tool icon={Layers} label={'เทียบกับ ' + comparisonLabel} aria-pressed={compare} onClick={() => setCompare(!compare)} />}
+          {canCompare && onToggleCompare && <Tool icon={Layers} label={'เทียบกับ ' + comparisonLabel} aria-pressed={compare} onClick={onToggleCompare} />}
           {canCompare && onToggleSyncTracks && (
             <Tool
               icon={Link2}

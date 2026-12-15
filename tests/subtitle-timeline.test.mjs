@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  followPlayhead, moveBounds, resolveFreeMove, rulerInterval, snapEdge, snapMoveRange,
+  followPlayhead, moveBounds, pickComparisonTrack, resolveFreeMove, rulerInterval, snapEdge, snapMoveRange,
   syncPartnerCueTiming, timelineViewport, timelineWindow, trimBounds,
   trimPosition, visiblePeaks, visibleWaveform, zoomViewport,
 } from '../src/lib/subtitleTimeline.mjs';
@@ -126,6 +126,27 @@ test('magnetic snap catches playhead and clip edges within threshold and cross-c
   // Dropping on top of cue #2 snaps to the closest free side without overlapping.
   assert.deepEqual(resolveFreeMove(cues, 2, 5600, 1000, 15000), { startMs: 6000, endMs: 7000 });
   assert.deepEqual(resolveFreeMove(cues, 2, 4700, 1000, 15000), { startMs: 4000, endMs: 5000 });
+});
+
+test('pickComparisonTrack always pairs non-original languages with the original track', () => {
+  const tracks = [
+    { id: 'original', label: 'อังกฤษ (ต้นฉบับ)', lang: 'en', srt: '1\n00:00:01,000 --> 00:00:02,000\nHi' },
+    { id: 'th', label: 'ไทย (แปลอัตโนมัติ)', lang: 'th', isAutoTranslate: true, srt: '1\n00:00:01,000 --> 00:00:02,000\nหวัดดี' },
+    { id: 'sub_ja', label: 'ญี่ปุ่น', lang: 'ja', srt: '1\n00:00:01,000 --> 00:00:02,000\nこんにちは' },
+  ];
+  // Editing Thai or Japanese always compares against English (original).
+  assert.equal(pickComparisonTrack(tracks, 1), tracks[0]);
+  assert.equal(pickComparisonTrack(tracks, 2), tracks[0]);
+  // Editing English (original) compares against preferred secondary track (or first non-original).
+  assert.equal(pickComparisonTrack(tracks, 0, 2), tracks[2]);
+  assert.equal(pickComparisonTrack(tracks, 0), tracks[1]);
+  // Still recognizes the original track by label even if id/isOriginal were cleared.
+  const edited = [
+    { id: 'en', label: 'อังกฤษ (ต้นฉบับ)', lang: 'en', isOriginal: false, srt: '1\n00:00:01,000 --> 00:00:02,000\nHi' },
+    tracks[1],
+    tracks[2],
+  ];
+  assert.equal(pickComparisonTrack(edited, 2), edited[0]);
 });
 
 test('audio bins preserve short peaks and silence inside a larger cache block', () => {
