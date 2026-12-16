@@ -14,7 +14,7 @@
 
 import { videoPlan, planExtras } from './video-plan.mjs';
 import { driveCooldown } from './drive-cooldown.mjs';
-import { downloadCopySource, openRangeSource } from './range-source.mjs';
+import { downloadFullSource, openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
 import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
 import fs from 'node:fs';
@@ -3670,7 +3670,6 @@ async function main() {
         typeof ACTIVE_SHARD !== 'undefined' && ACTIVE_SHARD
             ? `${TRANSCODE_LANE}_s${ACTIVE_SHARD.index}`
             : TRANSCODE_LANE;
-    let reader;
     const tempDir = path.resolve('./temp_transcode', `${streamWorkKey}_${laneWorkTag}`);
 
     try {
@@ -3724,35 +3723,25 @@ async function main() {
         const cooldown = driveCooldown(sql, driveId);
         const refresh = async () => locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME);
         const laneTier = LANE_TIERS[TRANSCODE_LANE];
-        let copyToDisk = process.env.COPY_SOURCE === '1' && !ACTIVE_SHARD && laneTier >= 720;
-        let remoteProbe;
-        if (!copyToDisk && laneTier) {
-            reader = await openRangeSource(rawSource, refresh, {
-                cooldown, connections: TRANSCODE_LANE === 'fast_sd' ? 2 : 4, cacheDir: path.join(tempDir, 'encode-input'),
-            });
-            remoteProbe = await probeVideo(reader.url, 30000, reader);
-            const remoteMeta = parseProbeMeta(remoteProbe);
-            if (!remoteMeta.hasDimensions) {
-                if (reader.sourceError) throw reader.sourceError;
-                await logger.log('Index unavailable, staging full source on disk', { level: 'warn' });
-                reader.close();
-                reader = null;
-            }
-            if (TRANSCODE_LANE !== 'fast_sd' && remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
+        const copyToDisk = process.env.COPY_SOURCE === '1' && !ACTIVE_SHARD && laneTier >= 720;
+        // The workflow planner already filtered unsupported tiers. Preserve
+        // the pre-check for direct lane invocations without a plan.
+        if (process.env.COPY_SOURCE == null && laneTier >= 720) {
+            const reader = await openRangeSource(rawSource, refresh, { cooldown });
+            let remoteMeta;
+            try {
+                remoteMeta = parseProbeMeta(await probeVideo(reader.url, 30000, reader));
+            } finally { reader.close(); }
+            if (remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
                 await logger.log(
                     `⏭️ ข้าม ${LANE_DISPLAY_LABELS[TRANSCODE_LANE]} โดยไม่ต้องดาวน์โหลด (ต้นฉบับ ${remoteMeta.srcWidth}x${remoteMeta.srcHeight} ต่ำกว่า ${laneTier}p)`
                 );
                 await updateLaneProgress({ lane: TRANSCODE_LANE, lanePct: 100, status: 'PROCESSING', stageDetail: null });
                 return;
             }
-            if (reader && !ACTIVE_SHARD && laneTier >= 720 && remoteMeta.copyTier === laneTier) {
-                copyToDisk = true;
-                reader.close();
-                reader = null;
-            }
         }
 
-        const rawFilePath = reader?.url || path.join(tempDir, 'raw_' + RAW_FILE_NAME);
+        const rawFilePath = path.join(tempDir, 'raw_' + RAW_FILE_NAME);
         const hlsOutputDir = path.join(tempDir, 'hls');
         fs.mkdirSync(tempDir, { recursive: true });
         fs.mkdirSync(hlsOutputDir, { recursive: true });
@@ -3761,27 +3750,15 @@ async function main() {
             { toDb: false }
         );
 
-        if (!reader) {
-            const disk = fs.statfsSync(tempDir);
-            const required = copyToDisk ? 2 * rawFileSize + 1024 ** 3 : rawFileSize;
-            if (disk.bavail * disk.bsize < required) throw Error('Insufficient disk for full source download');
-        }
-        if (reader) {
-            const start = ACTIVE_SHARD?.startSec ?? 0;
-            const end = ACTIVE_SHARD?.endSec ?? 'EOF';
-            await logger.log('Encode: staging ' + laneWorkTag + ' on disk (' + start + '–' + end + 's)');
-            await reader.stage(ACTIVE_SHARD ?? {});
-            await logger.log('Encode: local input ready (' + Math.round(reader.bytes / 1048576) + ' MiB)');
-        } else {
-            const mode = copyToDisk ? 'Stream Copy' : 'Full source';
-            await logger.log(mode + ': downloading to runner disk (max 4 connections)');
-            await downloadCopySource(rawSource, rawFilePath, refresh, { cooldown });
-            await logger.log(mode + ': local source ready');
-        }
+        const disk = fs.statfsSync(tempDir);
+        const required = (copyToDisk ? 2 : 1) * rawFileSize + 1024 ** 3;
+        if (disk.bavail * disk.bsize < required) throw Error('Insufficient disk for full source download');
+        await logger.log('Full source: downloading to runner disk (max 4 connections)');
+        await downloadFullSource(rawSource, rawFilePath, refresh, { cooldown });
+        await logger.log('Full source: local file ready');
 
-        // Reuse the remote index probe when streaming a shard.
         const [probeData, streamFolderId] = await Promise.all([
-            reader ? remoteProbe : probeVideo(rawFilePath, 30000),
+            probeVideo(rawFilePath, 30000),
             ensureFolderExists(driveId, `streams/${streamFolderName}`),
         ]);
 
@@ -3858,8 +3835,6 @@ async function main() {
         }
         process.exitCode = 1;
     } finally {
-        await reader?.close();
-        if (reader) console.log('Range bytes fetched:', reader.bytes);
         try {
             if (fs.existsSync(tempDir)) {
                 fs.rmSync(tempDir, { recursive: true, force: true });

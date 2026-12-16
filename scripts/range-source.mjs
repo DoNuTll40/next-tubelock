@@ -1,9 +1,6 @@
 import http from 'node:http';
-import { mkdir, open, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
+import { open, rename, rm } from 'node:fs/promises';
 import { once } from 'node:events';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retryDelay } from '../src/lib/uploadConcurrency.mjs';
 
@@ -71,7 +68,10 @@ function rangeReader(source, refresh, { now = Date.now, sleep = delay, cooldown 
         }
         resetTimeout();
         const response = await fetch(parts[index].downloadUrl, {
-          headers: { Range: `bytes=${first}-${last}`, 'Accept-Encoding': 'identity' },
+          headers: {
+            'Accept-Encoding': 'identity',
+            ...(sink && first === 0 && last === part.size - 1 ? {} : { Range: `bytes=${first}-${last}` }),
+          },
           signal: AbortSignal.any([signal, stall.signal]),
         });
         status = response.status;
@@ -131,18 +131,24 @@ function rangeReader(source, refresh, { now = Date.now, sleep = delay, cooldown 
   return { read, get bytes() { return bytes; }, get deferredMs() { return deferredMs; } };
 }
 
-// Split a contiguous interval into a few long-lived streams. Requests only
-// restart at a OneDrive part boundary, a stripe boundary or a failed read.
-async function transfer(reader, start, end, connections, makeSink, unit = 1) {
+// Stream each original part directly to its final offset. Limit concurrency
+// independently of the upload part count. Only interrupted parts need Range.
+async function transfer(reader, source, write) {
+  const parts = source.isMultipart ? source.parts : [{ startOffset: 0, size: source.totalBytes }];
+  let expected = 0;
+  for (const part of parts) {
+    if (part.startOffset !== expected || !Number.isSafeInteger(part.size) || part.size <= 0) {
+      throw Error('Invalid source part layout');
+    }
+    expected += part.size;
+  }
+  if (expected !== source.totalBytes) throw Error('Incomplete source part layout');
   const controller = new AbortController();
-  const count = Math.min(connections, Math.ceil((end - start) / unit));
-  const boundary = i => Math.min(end, start + Math.ceil((end - start) * i / count / unit) * unit);
-  const tasks = Array.from({ length: count }, async (_, i) => {
-    let pos = boundary(i);
-    const stop = boundary(i + 1);
-    const sink = makeSink();
-    while (pos < stop) {
-      pos = await reader.read(pos, stop - 1, controller.signal, stop - pos, sink);
+  let next = 0;
+  const tasks = Array.from({ length: Math.min(4, parts.length) }, async () => {
+    while (next < parts.length) {
+      const { startOffset, size } = parts[next++];
+      await reader.read(startOffset, startOffset + size - 1, controller.signal, size, write);
     }
   });
   try {
@@ -154,7 +160,7 @@ async function transfer(reader, start, end, connections, makeSink, unit = 1) {
   }
 }
 
-export async function downloadCopySource(source, destination, refresh, options = {}) {
+export async function downloadFullSource(source, destination, refresh, options = {}) {
   const reader = rangeReader(source, refresh, options);
   const size = source.totalBytes;
   const partial = destination + '.part';
@@ -172,12 +178,12 @@ export async function downloadCopySource(source, destination, refresh, options =
     const percent = Math.floor(completed * 100 / size);
     if (percent >= reported + 5 || percent === 100) {
       reported = percent;
-      console.log('[Copy download] ' + percent + '% (' + completed + '/' + size + ' bytes)');
+      console.log('[Full download] ' + percent + '% (' + completed + '/' + size + ' bytes)');
     }
   }
   try {
-    await transfer(reader, 0, size, size < initialBlock ? 2 : 4, () => write);
-    if (completed !== size || (await file.stat()).size !== size) throw Error('Incomplete copy source');
+    await transfer(reader, source, write);
+    if (completed !== size || (await file.stat()).size !== size) throw Error('Incomplete source download');
     await file.close();
     await rename(partial, destination);
   } catch (error) {
@@ -187,75 +193,11 @@ export async function downloadCopySource(source, destination, refresh, options =
   }
 }
 
-// Ask the demuxer for packet positions rather than assuming constant bitrate.
-// The verification pass below covers sparse audio, preroll and long GOPs.
-async function sliceWindow(url, size, startSec, endSec) {
-  if (!startSec && endSec == null) return null;
-  async function position(seconds) {
-    const { stdout } = await promisify(execFile)('ffprobe', [
-      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', seconds + '%+#1',
-      '-show_entries', 'packet=pos', '-of', 'json', url,
-    ]);
-    const pos = Number(JSON.parse(stdout).packets?.[0]?.pos);
-    if (!Number.isSafeInteger(pos) || pos < 0 || pos >= size) throw Error('Missing packet position');
-    return Math.floor(pos / sequentialBlock) * sequentialBlock;
-  }
-  try {
-    const start = startSec ? await position(startSec) : 0;
-    const end = endSec == null ? size : Math.min(size, await position(endSec + 3) + sequentialBlock);
-    return end > start ? { start, end } : null;
-  } catch (error) {
-    console.warn('[Encode] Index unavailable:', error.message);
-    return null;
-  }
-}
-
+// Planning only. Encoders and stream copy always receive a local file.
 export async function openRangeSource(source, refresh, options) {
   const reader = rangeReader(source, refresh, options);
   const size = source.totalBytes;
-  const dir = options?.cacheDir;
-  const cached = new Set();
-  const loading = new Map();
-  let sealed = false;
-  let sourceError;
-  if (dir) await mkdir(dir, { recursive: true });
-  else await reader.read(0, 0, new AbortController().signal);
-
-  // Cache aligned blocks, including the container index and keyframe preroll.
-  // Preserve original byte offsets and timestamps without remuxing the slice.
-  async function read(start, end, signal, blockSize) {
-    if (!dir) return reader.read(start, end, signal, blockSize);
-    const base = Math.floor(start / sequentialBlock) * sequentialBlock;
-    const file = path.join(dir, String(base));
-    const limit = Math.min(size, base + sequentialBlock);
-    if (!cached.has(base)) {
-      if (sealed) throw Error('Outside staged range');
-      if (!loading.has(base)) {
-        const load = async () => {
-          const disk = await statfs(dir);
-          if (disk.bavail * disk.bsize < limit - base + 1024 ** 3) {
-            throw Error('Insufficient disk for encode input');
-          }
-          const chunks = [];
-          for (let pos = base; pos < limit;) {
-            const chunk = await reader.read(pos, limit - 1, signal, sequentialBlock);
-            chunks.push(chunk);
-            pos += chunk.length;
-          }
-          await writeFile(file, chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
-          cached.add(base);
-          if (cached.size % 32 === 0) console.log('[Encode download] MiB:', Math.round(reader.bytes / 1048576));
-        };
-        loading.set(base, load().finally(() => loading.delete(base)));
-      }
-      try { await loading.get(base); }
-      catch (error) {
-        if (!signal.aborted && error.name === 'AbortError') return read(start, end, signal, blockSize);
-        throw error;
-      }
-    }
-    return (await readFile(file)).subarray(start - base, end + 1 - base);
-  }
+  await reader.read(0, 0, new AbortController().signal);
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
     res.on('close', () => controller.abort());
@@ -276,98 +218,27 @@ export async function openRangeSource(source, refresh, options) {
       // Keep probes and seeks small. Reduce OneDrive requests for sustained reads.
       let blockSize = initialBlock;
       while (req.method !== 'HEAD' && start <= end && !signal.aborted) {
-        const buffer = await read(start, end, signal, blockSize);
+        const buffer = await reader.read(start, end, signal, blockSize);
         blockSize = sequentialBlock;
         start += buffer.length;
         if (!res.write(buffer)) await once(res, 'drain', { signal });
       }
       res.end();
     } catch (error) {
-      if (!signal.aborted && !sealed) {
-        sourceError = error;
-        console.warn('[Range]', error.message);
-      }
+      if (!signal.aborted) console.warn('[Range]', error.message);
       res.destroy();
     }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const url = `http://127.0.0.1:${server.address().port}/source`;
-  async function stageWindow(window, whole) {
-    const { start, end } = window ?? { start: 0, end: size };
-    const connections = window || whole ? options.connections ?? 4 : 4;
-    await Promise.allSettled(loading.values());
-    // Probe blocks already on disk need not be fetched again. Group each
-    // remaining span into continuous requests, regardless of cache block size.
-    const spans = [];
-    let required = 0;
-    for (let pos = start; pos < end; pos += sequentialBlock) {
-      if (cached.has(pos)) continue;
-      const stop = Math.min(pos + sequentialBlock, end);
-      required += stop - pos;
-      if (spans.at(-1)?.end === pos) spans.at(-1).end = stop;
-      else spans.push({ start: pos, end: stop });
-    }
-    const disk = await statfs(dir);
-    if (disk.bavail * disk.bsize < required + 1024 ** 3) throw Error('Insufficient disk for staged source');
-    console.log('[Encode] Continuous download', { start, end, connections, required });
-    let completed = 0;
-    for (const span of spans) {
-      await transfer(reader, span.start, span.end, connections, () => {
-        const block = Buffer.allocUnsafe(sequentialBlock);
-        return async (chunk, pos) => {
-          let used = 0;
-          while (used < chunk.length) {
-            const offset = pos % sequentialBlock;
-            const n = Math.min(chunk.length - used, sequentialBlock - offset);
-            block.set(chunk.subarray(used, used + n), offset);
-            pos += n;
-            used += n;
-            if (offset + n === sequentialBlock || pos === size) {
-              const base = pos - offset - n;
-              await writeFile(path.join(dir, String(base)), block.subarray(0, offset + n));
-              cached.add(base);
-              completed += offset + n;
-              if (cached.size % 16 === 0 || completed === required) {
-                console.log('[Encode download]', completed, '/', required, 'bytes');
-              }
-            }
-          }
-        };
-      }, sequentialBlock);
-    }
-    if (completed !== required) throw Error('Incomplete staged source');
-  }
   return {
     url,
-    async stage({ startSec = 0, endSec } = {}) {
-      if (!dir || sealed) throw Error('Invalid staging state');
-      const window = await sliceWindow(url, size, startSec, endSec);
-      if (sourceError) throw sourceError;
-      await stageWindow(window, !startSec && endSec == null);
-      if (cached.size === Math.ceil(size / sequentialBlock)) {
-        sealed = true;
-        return;
-      }
-      // Match the encoder input seek. Include decoder reorder/lookahead at
-      // the end, but leave the actual output cut to the original encoder.
-      await promisify(execFile)('ffmpeg', [
-        '-nostdin', '-v', 'error', '-xerror',
-        ...(startSec ? ['-ss', String(startSec)] : []),
-        ...(endSec != null ? ['-t', String(endSec - startSec + 3)] : []),
-        '-i', url, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-',
-      ]);
-      if (sourceError) throw sourceError;
-      sealed = true;
-      await Promise.allSettled(loading.values());
-    },
-    get sourceError() { return sourceError; },
     get bytes() { return reader.bytes; },
     get deferredMs() { return reader.deferredMs; },
     close() {
       server.close();
       server.closeAllConnections();
-      return Promise.allSettled(loading.values());
     },
   };
 }
