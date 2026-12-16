@@ -83,7 +83,6 @@ export function computeLaneShardPlan({
   guardJobDuration = false,
   queueSlices = false,
   runnerSlots = 0,
-  uploadSD = false,
   measuredSpeed = 0,
   sourceEdge = 0,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
@@ -104,9 +103,9 @@ export function computeLaneShardPlan({
     const initial = sourceEdge >= 3840 ? 1000 : sourceEdge >= 2560 ? 1500 : 2500;
     const seconds = learned || initial / (isHighFps ? 2 : 1) / (isHdr ? 2 : 1);
     const baseSpan = Math.max(500, Math.round(seconds / 500) * 500, Math.ceil(duration / 96 / 500) * 500);
-    // Combine short SD slices on new uploads, keeping sheet boundaries and
-    // limiting each job to six original slices to leave time for retries.
-    const span = uploadSD && runnerSlots > 0
+    // Uploads and repairs share the same sheet boundaries and duration guard.
+    // Keep short slices for queue callers that do not specify a runner budget.
+    const span = runnerSlots > 0
       ? Math.min(baseSpan * 6, Math.ceil(duration / runnerSlots / 500) * 500 || 500)
       : baseSpan;
     // Fold a tiny final slice into its predecessor, keeping all cuts aligned.

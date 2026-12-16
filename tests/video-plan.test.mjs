@@ -28,6 +28,20 @@ test('repair #957 uses fixed per-lane limits and preserves the long-job guard', 
   assert.deepEqual(Object.values(all).map(p => p.parallel), [1, 2, 2, 2, 4, 5]);
   assert.equal(videoPlan(meta, 'uhd').uhd.parallel, 6);
 });
+test('repair #961 uses one job per slot, retaining duration limits for longer videos', () => {
+  const video = { srcWidth: 1920, srcHeight: 1080, duration: 8789, fps: 59.94, copyTier: 1080 };
+  const repair = videoPlan(video, 'fast_sd,hd');
+  assert.deepEqual(Object.keys(repair), ['fast_sd', 'sd', 'hd']);
+  assert.deepEqual(Object.values(repair).map(p => [p.parallel, p.count]), [[1,1], [2,2], [2,2]]);
+  assert.deepEqual(repair.sd.matrix.map(p => p.startSec), [0, 4500]);
+  const long = videoPlan({ ...video, duration: 36000 }, 'fast_sd,hd');
+  assert.deepEqual(Object.values(long).map(p => p.parallel), [1,2,2]);
+  for (const lane of [long.fast_sd, long.sd]) {
+    assert.ok(lane.count > lane.parallel);
+    assert.deepEqual(lane.matrix.map(p => p.startSec), [0, 9000, 18000, 27000]);
+  }
+  assert.ok(long.hd.count > long.hd.parallel);
+});
 test('one workflow, six bounded matrices and independent merges', () => {
   const source = fs.readFileSync(new URL('../.github/workflows/transcode.yml', import.meta.url), 'utf8');
   const { jobs } = yaml.load(source);

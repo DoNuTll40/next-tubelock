@@ -33,7 +33,7 @@ export function videoPlan(meta, only) {
     const slots = selected.length ? Math.min(repairLimits[lane], available) : caps[i];
     const { shards } = computeLaneShardPlan({
       lane: group, durationSec: duration, fps, isHdr, sourceEdge: Math.max(srcWidth, srcHeight),
-      guardJobDuration: true, queueSlices: true, runnerSlots: slots, uploadSD: !selected.length,
+      guardJobDuration: true, queueSlices: true, runnerSlots: slots,
       maxShards: copyTier === tiers[i] ? 1 : undefined,
     });
     result[lane] = { parallel: Math.min(slots, shards.length), count: shards.length,
