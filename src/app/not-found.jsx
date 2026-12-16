@@ -33,7 +33,7 @@ export default function NotFound() {
                 หน้านี้ไม่มีอยู่ในระบบ TubeLock
             </h1>
             <p className="text-xs sm:text-sm text-neutral-600 dark:text-[#AAAAAA] max-w-sm mx-auto mb-8 font-normal leading-relaxed">
-                ลิงก์ที่คุณเปิดอาจไม่ถูกต้อง วิดีโอนี้อาจถูกลบไปแล้ว หรือกำลังอยู่ระหว่างขั้นตอนการประมวลผลบนคลาวด์
+                ลิงก์ที่คุณเปิดอาจไม่ถูกต้อง หรือวิดีโอนี้อาจถูกลบไปแล้ว
             </p>
 
             {/* Pill-shaped Action Buttons */}

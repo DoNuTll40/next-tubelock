@@ -15,6 +15,7 @@ import {
   resolveRequestedVersion,
 } from '@/lib/videoVersions';
 import { rankRelatedVideos } from '@/lib/recommendationEngine';
+import WatchPending from './WatchPending';
 import WatchClient from './WatchClient';
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +31,7 @@ const getVideoById = cache(async (numericId) => {
       SELECT 
         v.id, v.title, v.description, v.duration, v.file_size_bytes, v.resolution,
         v.fps, v.codec, v.bitrate, v.thumbnail_url, v.tags, v.category, v.views_count, v.created_at,
-        v.status, v.source_type, v.user_id, v.onedrive_item_id, v.onedrive_folder_id, v.raw_file_name,
+        v.status, to_jsonb(v)->>'transcode_progress' AS transcode_progress, v.source_type, v.user_id, v.onedrive_item_id, v.onedrive_folder_id, v.raw_file_name,
         v.subtitle_status,
         CASE WHEN jsonb_array_length(COALESCE(v.subtitle_tracks, '[]'::jsonb)) > 0 THEN '' ELSE COALESCE(v.subtitle_srt, '') END AS subtitle_srt,
         CASE WHEN jsonb_array_length(COALESCE(v.subtitle_tracks, '[]'::jsonb)) > 0 THEN '' ELSE COALESCE(v.subtitle_vtt, '') END AS subtitle_vtt,
@@ -41,7 +42,7 @@ const getVideoById = cache(async (numericId) => {
         u.name AS author_name, u.picture AS author_picture, u.handle AS author_handle
       FROM videos v
       LEFT JOIN users u ON v.user_id = u.id
-      WHERE v.id = ${numericId} AND (v.status = 'READY' OR v.status IS NULL)
+      WHERE v.id = ${numericId} AND (v.status IN ('READY', 'UPLOADING', 'QUEUED', 'PROCESSING', 'TRANSCODING', 'FAILED') OR v.status IS NULL)
       LIMIT 1;
     `;
     return rows?.[0] || null;
@@ -55,7 +56,7 @@ const getVideoById = cache(async (numericId) => {
           u.name AS author_name, u.picture AS author_picture
         FROM videos v
         LEFT JOIN users u ON v.user_id = u.id
-        WHERE v.id = ${numericId} AND (v.status = 'READY' OR v.status IS NULL)
+        WHERE v.id = ${numericId} AND (v.status IN ('READY', 'UPLOADING', 'QUEUED', 'PROCESSING', 'TRANSCODING', 'FAILED') OR v.status IS NULL)
         LIMIT 1;
       `;
       return rows?.[0] || null;
@@ -90,6 +91,13 @@ export async function generateMetadata({ params }) {
       return {
         title: 'วิดีโอส่วนตัว - TubeLock',
         description: 'วิดีโอนี้ถูกตั้งค่าเป็นส่วนตัวบน TubeLock',
+        robots: { index: false, follow: false },
+      };
+    }
+
+    if (video.status && video.status !== 'READY') {
+      return {
+        title: video.status === 'FAILED' ? 'ประมวลผลวิดีโอไม่สำเร็จ - TubeLock' : 'กำลังเตรียมวิดีโอ - TubeLock',
         robots: { index: false, follow: false },
       };
     }
@@ -181,25 +189,37 @@ export default async function WatchPage({ params, searchParams }) {
   const requestedVersion = resolvedSearchParams?.v ? String(resolvedSearchParams.v).trim() : null;
   const initialTime = parseTimestamp(resolvedSearchParams?.t);
 
-  // ⚡ Kick off server-side source resolution immediately during SSR (non-blocking)
-  // Shares inFlightRequests & sourceCache with /api/videos/[id]/source
-  prewarmVideoSourceServer(numericId, { version: requestedVersion });
-
   const sql = getDb();
 
   // Reuse request-deduped & 30s cached session from RootLayout (0 extra DB queries!)
-  const [cookieStore, session] = await Promise.all([cookies(), getCachedServerSession()]);
+  const [cookieStore, session, rawVideo] = await Promise.all([
+    cookies(), getCachedServerSession(), getVideoById(numericId),
+  ]);
   const userId = session?.id ?? null;
 
   let video = null;
   let relatedVideos = [];
-  let isPrivateBlocked = false;
+
+  if (!rawVideo) notFound();
+  if (!canViewVideo(rawVideo, userId, userId != null && isAdmin(userId))) {
+    return <PrivateVideo />;
+  }
+  const pending = row => (
+    <WatchPending status={row.status} progress={Number(row.transcode_progress) || 0} />
+  );
+  if (rawVideo.status && rawVideo.status !== 'READY') return pending(rawVideo);
 
   try {
-    // ⚡ Performance Optimization:
-    // 1. getVideoById is deduplicated via React cache() (0 extra DB hit)
-    // 2. relatedRows runs in parallel with video + versions lookup & omits heavy v.description
-    // 3. LIMIT 48 feeds the multi-signal recommendation scorer on SSR cleanly
+    const versionsPromise = getVideoVersions(sql, numericId, { readyOnly: !requestedVersion });
+    if (requestedVersion) {
+      const versions = await versionsPromise;
+      const requested = versions.find(v => String(v.id) === requestedVersion)
+        || versions.find(v => v.version_key?.toLowerCase() === requestedVersion.toLowerCase());
+      if (requested && ['UPLOADING', 'QUEUED', 'PROCESSING', 'TRANSCODING', 'FAILED'].includes(requested.status)) {
+        return pending(requested);
+      }
+    }
+    prewarmVideoSourceServer(numericId, { version: requestedVersion });
     const relatedQueryPromise = (userId
       ? sql`
           SELECT 
@@ -238,19 +258,8 @@ export default async function WatchPage({ params, searchParams }) {
           return [];
         });
 
-    const [rawVideo, readyVersions, relatedRows] = await Promise.all([
-      getVideoById(numericId),
-      getVideoVersions(sql, numericId, { readyOnly: true }),
-      relatedQueryPromise,
-    ]);
-
-    if (!rawVideo) {
-      notFound();
-    }
-
-    if (!canViewVideo(rawVideo, userId, userId != null && isAdmin(userId))) {
-      isPrivateBlocked = true;
-    } else {
+    const [versions, relatedRows] = await Promise.all([versionsPromise, relatedQueryPromise]);
+    const readyVersions = versions.filter(v => v.status == null || v.status === 'READY');
     let lastWatchedVersionId = null;
     let subscriberCount = 0;
     let isSubscribed = false;
@@ -394,7 +403,6 @@ export default async function WatchPage({ params, searchParams }) {
       onlyMature: Boolean(maturePref.onlyMature),
       limit: 48,
     });
-    }
   } catch (err) {
     // Re-throw Next.js redirect or notFound
     if (
@@ -407,20 +415,6 @@ export default async function WatchPage({ params, searchParams }) {
     }
     console.error('[WatchPage SSR Error]:', err);
     notFound();
-  }
-
-  if (isPrivateBlocked) {
-    return (
-      <div className="min-h-[70vh] flex flex-col items-center justify-center px-6 text-center gap-3">
-        <div className="w-14 h-14 rounded-2xl bg-[#FF7A00]/15 border border-[#FF7A00]/30 flex items-center justify-center text-[#FF7A00] text-2xl">
-          🔒
-        </div>
-        <h1 className="text-xl font-bold text-[#212529] dark:text-[#F1F1F1]">วิดีโอนี้เป็นส่วนตัว</h1>
-        <p className="text-sm text-[#6C757D] dark:text-[#AAAAAA] max-w-md">
-          เจ้าของวิดีโอตั้งค่าความเป็นส่วนตัวไว้ เฉพาะเจ้าของเท่านั้นที่สามารถเปิดรับชมได้
-        </p>
-      </div>
-    );
   }
 
   const isMusic = isMusicVideo(video);
@@ -440,5 +434,19 @@ export default async function WatchPage({ params, searchParams }) {
       initialTime={resolvedTime}
       initialSource={ssrWarmSource}
     />
+  );
+}
+
+function PrivateVideo() {
+  return (
+    <div className="min-h-[70vh] flex flex-col items-center justify-center px-6 text-center gap-3">
+      <div className="w-14 h-14 rounded-2xl bg-[#FF7A00]/15 border border-[#FF7A00]/30 flex items-center justify-center text-[#FF7A00] text-2xl">
+        🔒
+      </div>
+      <h1 className="text-xl font-bold text-[#212529] dark:text-[#F1F1F1]">วิดีโอนี้เป็นส่วนตัว</h1>
+      <p className="text-sm text-[#6C757D] dark:text-[#AAAAAA] max-w-md">
+        เจ้าของวิดีโอตั้งค่าความเป็นส่วนตัวไว้ เฉพาะเจ้าของเท่านั้นที่สามารถเปิดรับชมได้
+      </p>
+    </div>
   );
 }
