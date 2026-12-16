@@ -4,8 +4,8 @@
  *
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
  * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p/360p/480p for <=720p, 360p+480p for >=1080p) + Hi-Res FLAC
- * - Lane 2 (`hd`):       Pass 4 (720p HD, up to 2 parallel shards)
- * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, up to 3 parallel shards)
+ * - Lane 2 (`hd`):       Pass 4 (720p HD, up to 2 simultaneous jobs)
+ * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, up to 3 simultaneous jobs)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
  * - Lane 5 (`uhd`):      Pass 7 (2160p 4K dedicated — full 4 Cores / 16GB RAM, skips download if < 2160p)
  * - Finalize (`finalize`): Authoritative master.m3u8 sync + /raw/ cleanup (when AI workers idle) + 100% READY
@@ -3247,7 +3247,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
         return;
     }
 
-    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps, maxShards: copy ? 1 : undefined });
+    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps, guardJobDuration: true, maxShards: copy ? 1 : undefined });
     const matrix = plan.shards.map((s) => ({
         index: s.index,
         count: s.count,
@@ -3259,7 +3259,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
 
     const fpsTag = Math.round(fps || 30) > 0 ? ` ${Math.round(fps)}fps` : '';
     const modeDesc = plan.isSharded
-        ? `แบ่งหั่น ${shortRes} ขนาน ${plan.shardCount} เครื่อง (${plan.shards.map((s) => `${formatTime(s.startSec)}–${s.endSec != null ? formatTime(s.endSec) : formatTime(durationSec)}`).join(', ')})`
+        ? `แบ่งหั่น ${shortRes} เป็น ${plan.shardCount} ช่วง (${plan.shards.map((s) => `${formatTime(s.startSec)}–${s.endSec != null ? formatTime(s.endSec) : formatTime(durationSec)}`).join(', ')})`
         : `ใช้ ${shortRes} 1 เครื่องเดียว (${durationSec > 0 ? formatTime(durationSec) + ' นาที' : 'ยังไม่ทราบความยาว'})`;
     const sourceDesc = resolvedVia
         ? `${srcWidth}x${srcHeight}${fpsTag}${isHdr ? ' HDR' : ' SDR'} (${resolvedVia})`

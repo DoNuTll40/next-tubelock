@@ -33,6 +33,10 @@ concurrency:
   group: transcode-vid-${{ inputs.video_id }}${{ inputs.version_id != '' && format('-v{0}', inputs.version_id) || '' }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   lane-fast-sd:
     name: "Lane 1/5 (Fast 144p + Storyboard + 240p/360p/480p + Hi-Res) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
@@ -92,7 +96,8 @@ jobs:
     outputs:
       needs_hd: ${{ steps.plan.outputs.needs_hd }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
-      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      shard_matrix: ${{ steps.capacity.outputs.matrix }}
+      parallel: ${{ steps.capacity.outputs.parallel }}
       is_hdr: ${{ steps.plan.outputs.is_hdr }}
 
     steps:
@@ -136,15 +141,24 @@ jobs:
         run: |
           node scripts/transcode-worker.js
 
+      - name: Allocate runners from live transcode queue
+        id: capacity
+        if: steps.plan.outputs.needs_hd == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: hd
+          SHARDS: ${{ steps.plan.outputs.shard_matrix }}
+        run: node scripts/transcode-capacity.mjs
+
   lane-hd:
     name: "Lane 2/5 (720p HD Shard ${{ matrix.shard.label }}) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-hd]
-    if: ${{ needs.plan-hd.outputs.needs_hd == 'true' }}
+    if: ${{ !cancelled() && needs.plan-hd.result == 'success' && needs.plan-hd.outputs.needs_hd == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: ${{ fromJSON(needs.plan-hd.outputs.parallel || '1') }}
       matrix:
         shard: ${{ fromJson(needs.plan-hd.outputs.shard_matrix || '[{"index":0,"count":1,"label":"skip","startSec":0,"endSecStr":""}]') }}
 
@@ -199,7 +213,7 @@ jobs:
   merge-hd:
     name: "Merge 720p Shards (${{ needs.plan-hd.outputs.shard_count }}x) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-hd, lane-hd]
-    if: ${{ needs.plan-hd.outputs.needs_hd == 'true' && needs.plan-hd.outputs.shard_count > 1 && needs.lane-hd.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan-hd.outputs.needs_hd == 'true' && needs.plan-hd.outputs.shard_count > 1 && needs.lane-hd.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -239,13 +253,14 @@ jobs:
 
   plan-fhd:
     name: "Plan 1080p Shards #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'fhd') || contains(inputs.only_lane, '1080p') }}
+    if: ${{ (inputs.only_lane == '' || contains(inputs.only_lane, 'fhd') || contains(inputs.only_lane, '1080p')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       needs_fhd: ${{ steps.plan.outputs.needs_fhd }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
-      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      shard_matrix: ${{ steps.capacity.outputs.matrix }}
+      parallel: ${{ steps.capacity.outputs.parallel }}
       is_hdr: ${{ steps.plan.outputs.is_hdr }}
 
     steps:
@@ -289,15 +304,27 @@ jobs:
         run: |
           node scripts/transcode-worker.js
 
+      - name: Allocate runners from live transcode queue
+        id: capacity
+        if: steps.plan.outputs.needs_fhd == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: fhd
+          SHARDS: ${{ steps.plan.outputs.shard_matrix }}
+        run: node scripts/transcode-capacity.mjs
+
   lane-fhd:
     name: "Lane 3/5 (1080p Full HD Shard ${{ matrix.shard.label }}) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-fhd]
-    if: ${{ needs.plan-fhd.outputs.needs_fhd == 'true' }}
+    if: ${{ !cancelled() && needs.plan-fhd.result == 'success' && needs.plan-fhd.outputs.needs_fhd == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    concurrency:
+      group: transcode-high-slot-${{ matrix.shard.slot }}
+      queue: max
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ fromJSON(needs.plan-fhd.outputs.parallel || '1') }}
       matrix:
         shard: ${{ fromJson(needs.plan-fhd.outputs.shard_matrix || '[{"index":0,"count":1,"label":"skip","startSec":0,"endSecStr":""}]') }}
 
@@ -352,7 +379,7 @@ jobs:
   merge-fhd:
     name: "Merge 1080p Shards (${{ needs.plan-fhd.outputs.shard_count }}x) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-fhd, lane-fhd]
-    if: ${{ needs.plan-fhd.outputs.needs_fhd == 'true' && needs.plan-fhd.outputs.shard_count > 1 && needs.lane-fhd.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan-fhd.outputs.needs_fhd == 'true' && needs.plan-fhd.outputs.shard_count > 1 && needs.lane-fhd.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -392,13 +419,14 @@ jobs:
 
   plan-qhd:
     name: "Plan 2K Shards #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'qhd') || contains(inputs.only_lane, '2k') }}
+    if: ${{ (inputs.only_lane == '' || contains(inputs.only_lane, 'qhd') || contains(inputs.only_lane, '2k')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       needs_qhd: ${{ steps.plan.outputs.needs_qhd }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
-      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      shard_matrix: ${{ steps.capacity.outputs.matrix }}
+      parallel: ${{ steps.capacity.outputs.parallel }}
       is_hdr: ${{ steps.plan.outputs.is_hdr }}
 
     steps:
@@ -442,14 +470,27 @@ jobs:
         run: |
           node scripts/transcode-worker.js
 
+      - name: Allocate runners from live transcode queue
+        id: capacity
+        if: steps.plan.outputs.needs_qhd == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: qhd
+          SHARDS: ${{ steps.plan.outputs.shard_matrix }}
+        run: node scripts/transcode-capacity.mjs
+
   lane-qhd:
     name: "Lane 4/5 (1440p 2K Shard ${{ matrix.shard.label }}) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-qhd]
-    if: ${{ needs.plan-qhd.outputs.needs_qhd == 'true' }}
+    if: ${{ !cancelled() && needs.plan-qhd.result == 'success' && needs.plan-qhd.outputs.needs_qhd == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    concurrency:
+      group: transcode-high-slot-${{ matrix.shard.slot }}
+      queue: max
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan-qhd.outputs.parallel || '1') }}
       matrix:
         shard: ${{ fromJson(needs.plan-qhd.outputs.shard_matrix || '[{"index":0,"count":1,"label":"skip","startSec":0,"endSecStr":""}]') }}
 
@@ -504,7 +545,7 @@ jobs:
   merge-qhd:
     name: "Merge 2K Shards (${{ needs.plan-qhd.outputs.shard_count }}x) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-qhd, lane-qhd]
-    if: ${{ needs.plan-qhd.outputs.needs_qhd == 'true' && needs.plan-qhd.outputs.shard_count != '1' && needs.lane-qhd.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan-qhd.outputs.needs_qhd == 'true' && needs.plan-qhd.outputs.shard_count != '1' && needs.lane-qhd.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -544,13 +585,14 @@ jobs:
 
   plan-uhd:
     name: "Plan 4K Shards #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
-    if: ${{ inputs.only_lane == '' || contains(inputs.only_lane, 'uhd') || contains(inputs.only_lane, '4k') }}
+    if: ${{ (inputs.only_lane == '' || contains(inputs.only_lane, 'uhd') || contains(inputs.only_lane, '4k')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       needs_uhd: ${{ steps.plan.outputs.needs_uhd }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
-      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      shard_matrix: ${{ steps.capacity.outputs.matrix }}
+      parallel: ${{ steps.capacity.outputs.parallel }}
       is_hdr: ${{ steps.plan.outputs.is_hdr }}
 
     steps:
@@ -594,14 +636,27 @@ jobs:
         run: |
           node scripts/transcode-worker.js
 
+      - name: Allocate runners from live transcode queue
+        id: capacity
+        if: steps.plan.outputs.needs_uhd == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: uhd
+          SHARDS: ${{ steps.plan.outputs.shard_matrix }}
+        run: node scripts/transcode-capacity.mjs
+
   lane-uhd:
     name: "Lane 5/5 (2160p 4K Shard ${{ matrix.shard.label }}) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-uhd]
-    if: ${{ needs.plan-uhd.outputs.needs_uhd == 'true' }}
+    if: ${{ !cancelled() && needs.plan-uhd.result == 'success' && needs.plan-uhd.outputs.needs_uhd == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    concurrency:
+      group: transcode-high-slot-${{ matrix.shard.slot }}
+      queue: max
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan-uhd.outputs.parallel || '1') }}
       matrix:
         shard: ${{ fromJson(needs.plan-uhd.outputs.shard_matrix || '[{"index":0,"count":1,"label":"skip","startSec":0,"endSecStr":""}]') }}
 
@@ -656,7 +711,7 @@ jobs:
   merge-uhd:
     name: "Merge 4K Shards (${{ needs.plan-uhd.outputs.shard_count }}x) #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }}"
     needs: [plan-uhd, lane-uhd]
-    if: ${{ needs.plan-uhd.outputs.needs_uhd == 'true' && needs.plan-uhd.outputs.shard_count != '1' && needs.lane-uhd.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan-uhd.outputs.needs_uhd == 'true' && needs.plan-uhd.outputs.shard_count != '1' && needs.lane-uhd.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 

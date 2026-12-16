@@ -1,4 +1,5 @@
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
+import { allocate } from '../scripts/transcode-capacity.mjs';
 import { formatHevcCodec, readHevcConfiguration } from '../scripts/dolby-vision.mjs';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -331,7 +332,11 @@ test('720p planner selects one native copy or two encodes at the bitrate boundar
   video.bit_rate = '9000000';
   video.color_transfer = 'smpte2084';
   await runPlanShardedLane({ targetLane: 'hd' });
-  assert.equal(output.shard_count, '2');
+  // Dual HDR passes need shorter slices, still at most two simultaneous runners.
+  assert.equal(output.shard_count, '3');
+  const hdr = JSON.parse(output.shard_matrix);
+  assert.equal(allocate('hd', ['1'], '1', hdr).parallel, 2);
+  assert.equal(allocate('hd', ['1', '2'], '1', hdr).parallel, 1);
 });
 
 test('the 1080p planner emits GitHub matrix ranges for long sources and skips smaller inputs', async () => {

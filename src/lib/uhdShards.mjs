@@ -76,6 +76,7 @@ export function computeLaneShardPlan({
   isHdr = false,
   fps = 30,
   maxShards,
+  guardJobDuration = false,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
 } = {}) {
   const requestedLane = String(lane).trim().toLowerCase();
@@ -113,7 +114,13 @@ export function computeLaneShardPlan({
     };
   }
 
-  const desiredCount = Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec)));
+  // Budget ~4.5h of processing plus 1.5h for setup, I/O and retries.
+  // Conservative source-minute budgets, not a runtime guarantee. HDR runs
+  // two passes. More jobs run in waves under the workflow concurrency cap.
+  const minutes = { hd: 180, fhd: 120, qhd: 60, uhd: 36 }[normalizedLane];
+  const safeSpan = minutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
+  const guardCount = guardJobDuration ? Math.min(64, Math.ceil(duration / safeSpan)) : 1;
+  const desiredCount = Math.max(guardCount, Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
   const rawSpan = duration / desiredCount;
   const align = (sec) => Math.max(segDur, Math.round(sec / segDur) * segDur);
 
