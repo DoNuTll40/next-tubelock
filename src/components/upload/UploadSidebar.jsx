@@ -262,7 +262,7 @@ export default function UploadSidebar({
                   {formatThaiDurationClock(elapsedSeconds)}
                 </div>
                 <div className="text-[10px] font-mono tabular-nums text-[#8C857B] dark:text-[#888888]">
-                  ก้อน {uploadStats.completedChunks ?? uploadStats.currentChunk}/{uploadStats.totalChunks}
+                  {uploadStats.auto ? 'ส่งแล้ว ' + uploadStats.completedChunks + ' ก้อน' : 'ก้อน ' + (uploadStats.completedChunks ?? uploadStats.currentChunk) + '/' + uploadStats.totalChunks}
                 </div>
               </div>
 
@@ -272,7 +272,7 @@ export default function UploadSidebar({
                   <span>โหมดส่งไฟล์</span>
                 </div>
                 <div className="text-xs font-bold font-mono tabular-nums text-[#212529] dark:text-[#F1F1F1] mt-0.5">
-                  {parallelLanes > 1 ? `${parallelLanes} เส้นขนาน` : '1 เส้นเดี่ยว'}
+                  {uploadStats.auto ? 'Auto · ' + uploadStats.activeLanes + ' เส้น' : parallelLanes > 1 ? `${parallelLanes} เส้นขนาน` : '1 เส้นเดี่ยว'}
                 </div>
                 <div className="text-[10px] font-mono tabular-nums text-[#8C857B] dark:text-[#888888]">
                   {chunkSizeLabel ? `ก้อนละ ${chunkSizeLabel} MB` : 'Direct Graph'}
@@ -284,7 +284,7 @@ export default function UploadSidebar({
             {lanes.length > 1 && (
               <div className="pt-2 border-t border-[#FF7A00]/15 space-y-1.5">
                 <div className="flex items-center justify-between text-[10px] font-semibold text-[#8C857B] dark:text-[#AAAAAA]">
-                  <span>สถานะแต่ละเส้นทางขนาน</span>
+                  <span>{uploadStats.auto ? 'สถานะแต่ละส่วน' : 'สถานะแต่ละเส้นทางขนาน'}</span>
                   <span className="font-mono">
                     เสร็จแล้ว {lanes.filter((l) => l.status === 'done').length}/{lanes.length}
                   </span>
@@ -300,13 +300,15 @@ export default function UploadSidebar({
                       >
                         <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
                           <span className="font-semibold text-[#6C655D] dark:text-[#CCCCCC]">
-                            เส้น {lane.index + 1}
+                            {uploadStats.auto ? 'ส่วน' : 'เส้น'} {lane.index + 1}
                           </span>
                           {isDone ? (
                             <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-bold">
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               100%
                             </span>
+                          ) : lane.status === 'queued' ? (
+                            <span>{lane.percent}% · รอคิว</span>
                           ) : isRetrying ? (
                             <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-semibold">
                               <RefreshCw className="w-2.5 h-2.5 animate-spin" />

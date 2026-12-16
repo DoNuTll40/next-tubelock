@@ -1,3 +1,4 @@
+import { MAX_LANES } from '@/lib/uploadConcurrency.mjs';
 import { NextResponse } from 'next/server';
 import { validateSavedDescription } from '@/lib/descriptionDocument.mjs';
 import { getSessionUserId, isAdmin, accessError } from '@/lib/access';
@@ -123,7 +124,7 @@ export async function POST(request) {
     const maxPartsBySize = Math.floor(fileSize / MIN_PART_BYTES);
     const effectivePartCount =
       fileSize >= MIN_MULTIPART_FILE_BYTES && requestedParts >= 2
-        ? Math.max(1, Math.min(6, requestedParts, maxPartsBySize))
+        ? Math.max(1, Math.min(MAX_LANES, requestedParts, maxPartsBySize))
         : 1;
 
     let sessionData;

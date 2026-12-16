@@ -1,3 +1,4 @@
+import { retryDelay, uploadPolicy } from './uploadConcurrency.mjs';
 import { classifyResolution } from './videoUtils.js';
 
 /**
@@ -458,12 +459,13 @@ async function queryNextExpectedOffset(uploadUrl) {
 /**
  * High-Throughput Parallel Multi-Part Uploader to Microsoft Graph OneDrive.
  * - Sends Blob slices directly (zero arrayBuffer() RAM copies)
- * - Runs N independent sequential OneDrive Upload Sessions in parallel (2-6x faster on fast uplinks)
+ * - Runs N independent sequential OneDrive Upload Sessions in parallel
  * - Auto-retries transient chunk errors with Graph nextExpectedRanges recovery
  * - Computes smoothed instant speed (4s rolling window), average speed, accurate ETA, elapsed time, and per-lane stats
  */
 export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
   const {
+    auto = false,
     chunkSizeMB = 50,
     onProgress = () => {},
     onLog = () => {},
@@ -477,6 +479,7 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
     throw new Error('ข้อมูล Upload Session ไม่ถูกต้อง');
   }
 
+  const policy = uploadPolicy(parts.length, auto, chunkSizeMB);
   const chunkSizeBytes = resolveUploadChunkBytes(chunkSizeMB);
   const totalBytes = file.size;
   const totalChunks = parts.reduce(
@@ -499,10 +502,36 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
     totalChunks: Math.max(1, Math.ceil(part.size / chunkSizeBytes)),
     percent: 0,
     speedMBs: '0.0',
-    status: 'uploading', // 'uploading' | 'retrying' | 'done' | 'error'
+    status: 'queued',
     lastSampleT: startTimeMs,
     lastSampleBytes: 0,
   }));
+
+  // One pending job per session. Release the slot after every PUT so queued
+  // parts can advance without sending concurrent ranges to the same session.
+  const queue = [];
+  let busy = 0;
+  let pausedUntil = 0;
+  let stopped = false;
+  const pump = () => {
+    if (stopped || isAborted()) {
+      for (const job of queue.splice(0)) job.reject(new Error('UPLOAD_CANCELLED_BY_USER'));
+      return;
+    }
+    if (Date.now() < pausedUntil) return;
+    while (queue.length && busy < policy.limit) {
+      busy++;
+      queue.shift().resolve();
+    }
+  };
+  const acquire = () => new Promise((resolve, reject) => {
+    queue.push({ resolve, reject });
+    pump();
+  });
+  const release = () => {
+    busy--;
+    pump();
+  };
 
   const abortAllActiveXhrs = () => {
     const set = activeXhrsRef?.current;
@@ -516,7 +545,7 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
   };
 
   const emitProgress = (force = false) => {
-    if (isAborted()) return;
+    if (stopped || isAborted()) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (!force && now - lastEmitMs < progressThrottleMs) return;
     lastEmitMs = now;
@@ -530,7 +559,7 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
       ls.percent = ls.totalBytes > 0 ? Math.min(100, Math.round((ls.uploadedBytes / ls.totalBytes) * 100)) : 100;
       uploadedBytes += ls.uploadedBytes;
       completedChunks += ls.completedChunks;
-      if (ls.status === 'uploading' || ls.status === 'retrying') activeLanes += 1;
+      if (ls.status === 'uploading') activeLanes += 1;
     }
 
     // Update 4-second rolling window for responsive instant throughput & smooth ETA
@@ -573,10 +602,12 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
       etaSeconds,
       currentChunk: Math.min(totalChunks, completedChunks + activeLanes),
       completedChunks,
-      totalChunks,
-      parallelLanes: parts.length,
+      totalChunks: auto ? completedChunks + laneStates.reduce((n, l) =>
+        n + Math.ceil((l.totalBytes - l.committedBytes) / resolveUploadChunkBytes(policy.chunkMB)), 0) : totalChunks,
+      auto,
+      parallelLanes: policy.limit,
       activeLanes,
-      chunkSizeMB,
+      chunkSizeMB: policy.chunkMB,
       lanes: laneStates.map((ls) => ({
         index: ls.index,
         name: ls.name,
@@ -594,11 +625,13 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
     let offset = 0;
 
     while (offset < part.size) {
-      if (isAborted()) {
+      if (stopped || isAborted()) {
         throw new Error('UPLOAD_CANCELLED_BY_USER');
       }
 
-      const end = Math.min(offset + chunkSizeBytes, part.size) - 1;
+      lane.status = 'queued';
+      await acquire();
+      const end = Math.min(offset + resolveUploadChunkBytes(policy.chunkMB), part.size) - 1;
       const chunkLen = end - offset + 1;
       const blobSlice = file.slice(part.startByte + offset, part.startByte + end + 1);
       const rangeHeader = `bytes ${offset}-${end}/${part.size}`;
@@ -607,7 +640,11 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         if (isAborted()) throw new Error('UPLOAD_CANCELLED_BY_USER');
 
-        lane.status = attempt > 1 ? 'retrying' : 'uploading';
+        if (attempt > 1) await acquire();
+        if (stopped || isAborted()) throw new Error('UPLOAD_CANCELLED_BY_USER');
+        lane.status = 'uploading';
+        lane.lastSampleT = performance.now();
+        lane.lastSampleBytes = lane.committedBytes;
         lane.inFlightBytes = 0;
 
         try {
@@ -646,6 +683,11 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
               } else {
                 const err = new Error(`Microsoft Graph ส่งคืนสถานะ (${xhr.status}): ${xhr.statusText}`);
                 err.httpStatus = xhr.status;
+                if (xhr.status === 429 || xhr.status === 503) {
+                  err.retryMs = retryDelay(xhr.getResponseHeader('Retry-After')) || 5000;
+                  if (Date.now() >= pausedUntil) policy.throttle(performance.now() - startTimeMs, err.retryMs);
+                  pausedUntil = Math.max(pausedUntil, Date.now() + err.retryMs);
+                }
                 reject(err);
               }
             };
@@ -665,7 +707,7 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
             xhr.timeout = 240000;
             // Send Blob slice directly without copying into a JS ArrayBuffer!
             xhr.send(blobSlice);
-          });
+          }).finally(release);
 
           lane.committedBytes = end + 1;
           lane.inFlightBytes = 0;
@@ -675,7 +717,7 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
           emitProgress(true);
           break;
         } catch (err) {
-          if (err.message === 'UPLOAD_CANCELLED_BY_USER' || isAborted()) {
+          if (stopped || err.message === 'UPLOAD_CANCELLED_BY_USER' || isAborted()) {
             throw new Error('UPLOAD_CANCELLED_BY_USER');
           }
 
@@ -689,17 +731,23 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
 
           lane.status = 'retrying';
           emitProgress(true);
-          const backoffMs = Math.min(6000, 1000 * Math.pow(2, attempt - 1));
+          const backoffMs = Math.max(err.retryMs || 0, Math.min(6000, 1000 * Math.pow(2, attempt - 1)));
           onLog(
             `⚠️ เส้นทาง #${laneIdx + 1} สะดุด (${err.message}) — ลองใหม่ครั้งที่ ${attempt}/${maxRetries - 1} ใน ${backoffMs / 1000} วิ...`
           );
-          await new Promise((r) => setTimeout(r, backoffMs));
+          const retryAt = Date.now() + backoffMs;
+          while (Date.now() < Math.max(retryAt, pausedUntil)) {
+            if (stopped || isAborted()) throw new Error('UPLOAD_CANCELLED_BY_USER');
+            await new Promise(r => setTimeout(r, Math.min(500, Math.max(retryAt, pausedUntil) - Date.now())));
+          }
 
+          if (stopped || isAborted()) throw new Error('UPLOAD_CANCELLED_BY_USER');
           // Check OneDrive session state so already-committed chunks advance cleanly instead of 416
           const expectedNext = await queryNextExpectedOffset(part.uploadUrl);
           if (expectedNext != null && expectedNext > offset) {
             lane.committedBytes = Math.min(part.size, expectedNext);
             offset = expectedNext;
+            lane.completedChunks++;
             chunkDone = true;
             emitProgress(true);
             break;
@@ -723,6 +771,12 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
   // 1-second heartbeat keeps elapsed clock & smoothed throughput live during SharePoint commit pauses
   const heartbeat = setInterval(() => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const before = policy.limit;
+    policy.sample(now - startTimeMs,
+      laneStates.reduce((sum, l) => sum + l.committedBytes + l.inFlightBytes, 0),
+      laneStates.filter(l => l.status !== 'done').length);
+    if (before !== policy.limit) onLog('Auto • ปรับเป็น ' + policy.limit + ' เส้น');
+    pump();
     if (!isAborted() && now - lastEmitMs >= 900) {
       emitProgress(true);
     }
@@ -733,6 +787,8 @@ export async function uploadFileParallelToOneDrive(file, parts, options = {}) {
     await Promise.all(parts.map((part, idx) => uploadSinglePart(part, idx)));
     emitProgress(true);
   } catch (err) {
+    stopped = true;
+    pump();
     abortAllActiveXhrs();
     throw err;
   } finally {

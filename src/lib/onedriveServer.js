@@ -1,3 +1,4 @@
+import { MAX_LANES } from './uploadConcurrency.mjs';
 /**
  * Server-side Microsoft Graph OneDrive Service
  * Authenticates via Azure Client Secret (No User Login Required!)
@@ -295,7 +296,7 @@ export async function createUploadSession(fileName, targetFolder = '/Videos') {
  * while obeying Graph API's sequential-chunk-per-session rule.
  */
 export async function createMultiPartUploadSessions(rawFileName, partCount, targetFolder = '/raw') {
-  const safeCount = Math.max(2, Math.min(6, Math.floor(Number(partCount) || 2)));
+  const safeCount = Math.max(2, Math.min(MAX_LANES, Math.floor(Number(partCount) || 2)));
   let token = await getGraphToken();
   let driveId;
   try {
