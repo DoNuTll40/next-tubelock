@@ -1332,7 +1332,7 @@ function formatTime(sec) {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
-function probeVideo(inputTarget, timeoutMs = 30000) {
+function probeVideo(inputTarget, timeoutMs = 30000, reader = null) {
     return new Promise((resolve) => {
         let settled = false;
         const done = (val) => {
@@ -1351,10 +1351,21 @@ function probeVideo(inputTarget, timeoutMs = 30000) {
             inputTarget,
         ]);
 
-        const timer = setTimeout(() => {
+        // A provider-requested pause is not a stalled ffprobe. Keep the same
+        // active probe timeout and the workflow's outer job timeout.
+        let accounted = reader?.deferredMs || 0;
+        const checkTimeout = () => {
+            const deferred = reader?.deferredMs || 0;
+            if (deferred > accounted) {
+                const extension = Math.min(deferred - accounted, 2 ** 31 - 1);
+                accounted += extension;
+                timer = setTimeout(checkTimeout, extension);
+                return;
+            }
             try { proc.kill('SIGKILL'); } catch (_) { }
             done({});
-        }, timeoutMs);
+        };
+        let timer = setTimeout(checkTimeout, timeoutMs);
 
         let out = '';
         proc.stdout.on('data', (d) => { out += d.toString(); });
@@ -3248,7 +3259,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
         try {
             if (rawSource.isMultipart) reader = await openRangeSource(rawSource, async () =>
                 locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
-            const remoteProbe = await probeVideo(reader?.url || rawSource.downloadUrl, 30000);
+            const remoteProbe = await probeVideo(reader?.url || rawSource.downloadUrl, 30000, reader);
             const remoteMeta = parseProbeMeta(remoteProbe);
             if (remoteMeta.hasDimensions) {
                 srcWidth = remoteMeta.srcWidth;
@@ -3750,11 +3761,16 @@ async function main() {
             try {
                 reader = await openRangeSource(rawSource, async () =>
                     locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
-            } catch {
+            } catch (error) {
+                // A full file transfer would add even more requests during a throttle.
+                if (error.status === 429) throw error;
                 await logger.log('Range unavailable, falling back to full download', { level: 'warn' });
             }
-            remoteProbe = await probeVideo(reader?.url || downloadUrl, 30000);
+            remoteProbe = await probeVideo(reader?.url || downloadUrl, 30000, reader);
             const remoteMeta = parseProbeMeta(remoteProbe);
+            if (!remoteMeta.hasDimensions && reader?.deferredMs) {
+                throw Error('Source probe failed after OneDrive throttling, skipping full download');
+            }
             if (!remoteMeta.hasDimensions || (!ACTIVE_SHARD && remoteMeta.copyTier !== laneTier)) {
                 reader?.close();
                 reader = null;

@@ -1,23 +1,40 @@
 import http from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
+import { retryDelay } from '../src/lib/uploadConcurrency.mjs';
+
+const initialBlock = 4 * 1024 ** 2;
+const sequentialBlock = 16 * 1024 ** 2;
 
 // Present the concatenated OneDrive parts as one seekable file. FFmpeg
 // translates timestamps into byte offsets using the container index.
-export async function openRangeSource(source, refresh) {
+export async function openRangeSource(source, refresh, { now = Date.now, sleep = delay } = {}) {
   const size = source.totalBytes;
   if (!Number.isSafeInteger(size) || size <= 0) throw Error('Unknown source size');
   const partsOf = s => s.isMultipart ? s.parts : [{ ...s, startOffset: 0, size: s.totalBytes }];
   let parts = partsOf(source);
   let bytes = 0;
+  // A seek may open a second connection while the first is still waiting.
+  // Observe the same Retry-After across all reads of this source in the worker.
+  let blockedUntil = 0;
+  let deferredMs = 0;
 
-  async function read(start, end, signal) {
+  async function waitForSource(signal) {
+    let remaining;
+    while ((remaining = blockedUntil - now()) > 0) {
+      await sleep(Math.min(remaining, 2 ** 31 - 1), undefined, { signal });
+    }
+  }
+
+  async function read(start, end, signal, blockSize = initialBlock) {
     const index = parts.findIndex(p => start >= p.startOffset && start < p.startOffset + p.size);
     const part = parts[index];
     const first = start - part.startOffset;
-    const last = Math.min(end - part.startOffset, part.size - 1, first + 4 * 1024 ** 2 - 1);
+    const last = Math.min(end - part.startOffset, part.size - 1, first + blockSize - 1);
     let renew = false;
     for (let attempt = 0; ; attempt++) {
+      await waitForSource(signal);
+      signal.throwIfAborted();
       let status;
       let retryAfter = 0;
       try {
@@ -37,10 +54,16 @@ export async function openRangeSource(source, refresh) {
         status = response.status;
         const expected = `bytes ${first}-${last}/${part.size}`;
         if (response.status !== 206 || response.headers.get('content-range') !== expected) {
-          const header = response.headers.get('retry-after');
-          if (header) retryAfter = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now() || 0;
+          retryAfter = retryDelay(response.headers.get('retry-after'), now());
+          if (status === 429 || (status >= 500 && retryAfter)) {
+            const time = now();
+            const backoff = retryAfter || Math.min(60000, 5000 * 2 ** attempt);
+            const until = time + backoff + Math.floor(Math.random() * 1000);
+            deferredMs += Math.max(0, until - Math.max(time, blockedUntil));
+            blockedUntil = Math.max(blockedUntil, until);
+          }
           await response.body?.cancel();
-          throw Error('Invalid range response: ' + response.status);
+          throw Object.assign(Error('Invalid range response: ' + status), { status });
         }
         const buffer = Buffer.from(await response.arrayBuffer());
         if (buffer.length !== last - first + 1) throw Error('Incomplete range');
@@ -51,12 +74,14 @@ export async function openRangeSource(source, refresh) {
         // Retry only this buffer. Avoid more Graph calls during throttling.
         renew ||= Boolean(refresh && [401, 403, 404, 410].includes(status));
         const transient = !status || status === 206 || status === 408 || status === 429 || status >= 500;
-        const retry = attempt < 6 && retryAfter <= 120000 && (renew || transient)
+        const retry = attempt < 6 && (renew || transient)
           && error.message !== 'Source changed during download';
-        const wait = Math.max(retryAfter, 500 * 2 ** attempt + Math.floor(Math.random() * 500));
-        console.warn(`[Range] part=${index} offset=${first} HTTP=${status ?? '-'} ${error.cause?.code || error.name} attempt=${attempt + 1} ${retry ? 'retry in ' + wait + 'ms' : 'stopped'}`);
+        const throttled = status === 429 || (status >= 500 && retryAfter > 0);
+        const wait = throttled ? Math.max(0, blockedUntil - now())
+          : Math.max(retryAfter, 500 * 2 ** attempt + Math.floor(Math.random() * 500));
+        console.warn(`[Range] part=${index} offset=${first} HTTP=${status ?? '-'} ${error.cause?.code || error.name} attempt=${attempt + 1}/7 retryAfterMs=${retryAfter} ${retry ? 'retry in ' + wait + 'ms' : 'stopped'}`);
         if (!retry) throw error;
-        await delay(wait, undefined, { signal });
+        if (!throttled) await sleep(wait, undefined, { signal });
       }
     }
   }
@@ -79,8 +104,11 @@ export async function openRangeSource(source, refresh) {
     });
     const { signal } = controller;
     try {
+      // Keep probes and seeks small. Reduce OneDrive requests for sustained reads.
+      let blockSize = initialBlock;
       while (req.method !== 'HEAD' && start <= end && !signal.aborted) {
-        const buffer = await read(start, end, signal);
+        const buffer = await read(start, end, signal, blockSize);
+        blockSize = sequentialBlock;
         start += buffer.length;
         if (!res.write(buffer)) await once(res, 'drain', { signal });
       }
@@ -94,6 +122,7 @@ export async function openRangeSource(source, refresh) {
   return {
     url: `http://127.0.0.1:${server.address().port}/source`,
     get bytes() { return bytes; },
+    get deferredMs() { return deferredMs; },
     close() {
       server.close();
       server.closeAllConnections();

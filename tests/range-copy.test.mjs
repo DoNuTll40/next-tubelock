@@ -28,15 +28,16 @@ test('inclusive native AVC and HEVC thresholds, no upper cap or lower-tier copy'
   assert.equal(plan(14435).shardCount, 2);
 });
 
-async function fixture(t, bytes) {
+async function fixture(t, bytes, delays = ['1']) {
   const cut = Math.floor(bytes.length / 2);
   const data = [bytes.subarray(0, cut), bytes.subarray(cut)];
-  let throttled = false;
+  const requests = [];
   const server = http.createServer((req, res) => {
+    requests.push([req.url, req.headers.range]);
     if (req.url === '/busy') {
-      if (!throttled) {
-        throttled = true;
-        return res.writeHead(429, { 'Retry-After': '1' }).end();
+      if (delays.length) {
+        const after = delays.shift();
+        return res.writeHead(429, after ? { 'Retry-After': after } : {}).end();
       }
       req.url = '/1';
     }
@@ -51,10 +52,63 @@ async function fixture(t, bytes) {
   await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
   const base = 'http://127.0.0.1:' + server.address().port + '/';
-  return { base, source: { isMultipart: true, totalBytes: bytes.length, parts: data.map((p, id) => ({
+  return { base, requests, source: { isMultipart: true, totalBytes: bytes.length, parts: data.map((p, id) => ({
     id, size: p.length, startOffset: id ? cut : 0, downloadUrl: base + id,
   })) } };
 }
+
+function clock() {
+  let time = Date.UTC(2026, 0, 1);
+  const waits = [];
+  return {
+    waits,
+    now: () => time,
+    sleep: async ms => { waits.push(ms); time += ms; },
+  };
+}
+
+test('long 429 on attempts 1 and 2 keeps the multipart stream open at the exact offset', async t => {
+  const timer = clock();
+  const until = new Date(timer.now() + 400000).toUTCString();
+  const { source, requests, base } = await fixture(t, Buffer.from('0123456789'), ['129', until]);
+  source.parts[1].downloadUrl = base + 'busy';
+  const reader = await openRangeSource(source, null, timer);
+  t.after(() => reader.close());
+  const res = await fetch(reader.url, { headers: { Range: 'bytes=3-8' } });
+  assert.equal(await res.text(), '345678');
+  assert.equal(reader.bytes, 7); // one probe byte and six requested, no duplicates
+  assert.equal(timer.waits.length, 2);
+  assert.ok(timer.waits[0] >= 129000);
+  assert.ok(reader.deferredMs >= 400000);
+  assert.deepEqual(requests, [
+    ['/0', 'bytes=0-0'], ['/0', 'bytes=3-4'],
+    ['/busy', 'bytes=0-3'], ['/busy', 'bytes=0-3'], ['/busy', 'bytes=0-3'],
+  ]);
+});
+
+test('missing Retry-After backs off and a persistently throttled probe fails explicitly', async t => {
+  const timer = clock();
+  const { source, requests, base } = await fixture(t, Buffer.from('0123456789'), Array(7).fill(null));
+  source.parts[0].downloadUrl = base + 'busy';
+  await assert.rejects(openRangeSource(source, null, timer), { status: 429 });
+  assert.equal(requests.length, 7);
+  assert.equal(timer.waits.length, 6);
+  assert.ok(timer.waits[0] >= 5000 && timer.waits[1] >= 10000);
+});
+
+test('sustained range reads reduce request count without overreading the requested end', async t => {
+  const mb = 1024 ** 2;
+  const { source, requests } = await fixture(t, Buffer.alloc(44 * mb, 42));
+  const reader = await openRangeSource(source);
+  t.after(() => reader.close());
+  const res = await fetch(reader.url, { headers: { Range: 'bytes=100-' + (21 * mb + 99) } });
+  assert.equal((await res.arrayBuffer()).byteLength, 21 * mb);
+  assert.deepEqual(requests.slice(1), [
+    ['/0', 'bytes=100-' + (4 * mb + 99)],
+    ['/0', 'bytes=' + (4 * mb + 100) + '-' + (20 * mb + 99)],
+    ['/0', 'bytes=' + (20 * mb + 100) + '-' + (21 * mb + 99)],
+  ]);
+});
 
 test('resume at the same byte after throttling without calling Graph', async t => {
   const { base, source } = await fixture(t, Buffer.from('0123456789'));

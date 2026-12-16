@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { compileFunction } from 'node:vm';
+import { EventEmitter } from 'node:events';
 import {
   getActiveRenditionTiers,
   getRenditionBitratePlan,
@@ -270,6 +271,29 @@ test('source metadata uses display orientation and recognizes portrait Full HD',
   assert.deepEqual([rotated.srcWidth, rotated.srcHeight, rotated.resolutionLabel], [1080, 1920, '1080p']);
   assert.equal(detectResolutionLabel(1080, 1920), '1080p (Full HD)');
   assert.equal(detectResolutionLabel(1080, 1920, { codec: 'hevc', fileSize: 100 * 1024 * 1024 }), '1080p (Full HD)');
+});
+
+test('ffprobe excludes new Range pauses from its timeout while retaining a stall limit', async () => {
+  const proc = new EventEmitter();
+  proc.stdout = new EventEmitter();
+  let killed = false;
+  proc.kill = () => { killed = true; };
+  let timer;
+  const { probeVideo } = loadWorkerFunctions(['probeVideo'], {
+    spawn: () => proc,
+    setTimeout: (call, ms) => { timer = { call, ms }; return timer; },
+    clearTimeout: () => {},
+  });
+  const reader = { deferredMs: 5000 };
+  const result = probeVideo('source', 30000, reader);
+  assert.equal(timer.ms, 30000);
+  reader.deferredMs += 129000;
+  timer.call();
+  assert.equal(timer.ms, 129000);
+  assert.equal(killed, false);
+  timer.call();
+  assert.equal(killed, true);
+  assert.deepEqual(await result, {});
 });
 
 test('the 2K worker skips portrait Full HD before downloading the source', async (t) => {
