@@ -13,6 +13,7 @@
  */
 
 import { videoPlan, planExtras } from './video-plan.mjs';
+import { driveCooldown } from './drive-cooldown.mjs';
 import { downloadCopySource, openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
 import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
@@ -43,7 +44,6 @@ import {
     ensureWorkerLogsColumn,
     createWorkerLogger,
     downloadFileWithProgress,
-    downloadRawSourceFromOneDrive,
     formatDurationShort,
     locateRawSourceOnOneDrive,
 } from './worker-utils.js';
@@ -222,39 +222,6 @@ function getRunnerSpecs() {
     }
 }
 
-// เลือกใช้ RAM Disk (/dev/shm) เฉพาะเมื่อขนาดไฟล์และผลลัพธ์จะไม่ล้น 12GB แน่นอน
-// นอกนั้นใช้ NVMe SSD ของ Runner ที่เคลียร์พื้นที่ไว้แล้ว (~50GB+) เพื่อป้องกัน ENOSPC สำหรับคลิปยาว/ไฟล์ใหญ่
-function selectOptimalWorkDir(workKey, requiredBytes = 0, lane = 'all') {
-    const shmPath = '/dev/shm';
-    try {
-        if (process.platform === 'linux' && fs.existsSync(shmPath) && fs.statfsSync) {
-            const stats = fs.statfsSync(shmPath);
-            const freeBytes = stats.bavail * stats.bsize;
-            const maxRawForShm =
-                lane === 'fast_sd'
-                    ? 4.0 * 1024 ** 3
-                    : (lane === 'qhd' || lane === 'uhd')
-                        ? 1.5 * 1024 ** 3
-                        : 2.5 * 1024 ** 3;
-            const safetyMultiplier =
-                lane === 'fast_sd'
-                    ? 2.5
-                    : (lane === 'qhd' || lane === 'uhd')
-                        ? 4.0
-                        : 3.0;
-            if (
-                requiredBytes <= maxRawForShm &&
-                freeBytes > Math.max(requiredBytes * safetyMultiplier, 2.5 * 1024 ** 3)
-            ) {
-                console.log(
-                    `🚀 [RAM Disk Enabled] Using /dev/shm (${(freeBytes / (1024 ** 3)).toFixed(1)} GB free) for lane=${lane}`
-                );
-                return path.join(shmPath, 'tubelock_transcode', `${workKey}_${lane}`);
-            }
-        }
-    } catch (_) { }
-    return path.resolve('./temp_transcode', `${workKey}_${lane}`);
-}
 
 // Concurrency Pool Helper สำหรับอัปโหลดไฟล์ขนานกัน
 async function runWithConcurrency(items, concurrency, taskFn) {
@@ -3259,8 +3226,8 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     if (rawSource.downloadUrl) {
         let reader;
         try {
-            if (rawSource.isMultipart) reader = await openRangeSource(rawSource, async () =>
-                locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
+            reader = await openRangeSource(rawSource, async () =>
+                locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME), { cooldown: driveCooldown(sql, driveId) });
             const remoteProbe = await probeVideo(reader?.url || rawSource.downloadUrl, 30000, reader);
             const remoteMeta = parseProbeMeta(remoteProbe);
             if (remoteMeta.hasDimensions) {
@@ -3704,7 +3671,7 @@ async function main() {
             ? `${TRANSCODE_LANE}_s${ACTIVE_SHARD.index}`
             : TRANSCODE_LANE;
     let reader;
-    let tempDir = path.resolve('./temp_transcode', `${streamWorkKey}_${laneWorkTag}`);
+    const tempDir = path.resolve('./temp_transcode', `${streamWorkKey}_${laneWorkTag}`);
 
     try {
         await ensureDbSchemaOnce();
@@ -3754,32 +3721,18 @@ async function main() {
         }
 
         const rawFileSize = rawSource.totalBytes || 0;
-        const downloadUrl = rawSource.downloadUrl;
-
-        // Fast remote ffprobe pre-check for Lane 2 (720p), Lane 3 (1080p), Lane 4 (2K) & Lane 5 (4K):
-        // Avoid downloading multi-GB raw files when source resolution is below this lane's threshold!
-        const laneTier = TRANSCODE_LANE === 'fast_sd' && !ACTIVE_SHARD ? null : LANE_TIERS[TRANSCODE_LANE];
+        const cooldown = driveCooldown(sql, driveId);
+        const refresh = async () => locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME);
+        const laneTier = LANE_TIERS[TRANSCODE_LANE];
         let copyToDisk = process.env.COPY_SOURCE === '1' && !ACTIVE_SHARD && laneTier >= 720;
         let remoteProbe;
-        if (!copyToDisk && laneTier && downloadUrl) {
-            try {
-                reader = await openRangeSource(rawSource, async () =>
-                    locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
-            } catch (error) {
-                // A full file transfer would add even more requests during a throttle.
-                if (error.status === 429) throw error;
-                await logger.log('Range unavailable, falling back to full download', { level: 'warn' });
-            }
-            remoteProbe = await probeVideo(reader?.url || downloadUrl, 30000, reader);
+        if (!copyToDisk && laneTier) {
+            reader = await openRangeSource(rawSource, refresh, {
+                cooldown, cacheDir: path.join(tempDir, 'encode-input'),
+            });
+            remoteProbe = await probeVideo(reader.url, 30000, reader);
             const remoteMeta = parseProbeMeta(remoteProbe);
-            if (!remoteMeta.hasDimensions && reader?.deferredMs) {
-                throw Error('Source probe failed after OneDrive throttling, skipping full download');
-            }
-            copyToDisk = !ACTIVE_SHARD && laneTier >= 720 && remoteMeta.copyTier === laneTier;
-            if (!remoteMeta.hasDimensions || copyToDisk) {
-                reader?.close();
-                reader = null;
-            }
+            if (!remoteMeta.hasDimensions) throw Error('Unable to probe staged source');
             if (TRANSCODE_LANE !== 'fast_sd' && remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
                 await logger.log(
                     `⏭️ ข้าม ${LANE_DISPLAY_LABELS[TRANSCODE_LANE]} โดยไม่ต้องดาวน์โหลด (ต้นฉบับ ${remoteMeta.srcWidth}x${remoteMeta.srcHeight} ต่ำกว่า ${laneTier}p)`
@@ -3787,35 +3740,39 @@ async function main() {
                 await updateLaneProgress({ lane: TRANSCODE_LANE, lanePct: 100, status: 'PROCESSING', stageDetail: null });
                 return;
             }
+            if (!ACTIVE_SHARD && laneTier >= 720 && remoteMeta.copyTier === laneTier) {
+                copyToDisk = true;
+                reader.close();
+                reader = null;
+            }
         }
 
-        // Select work directory (/dev/shm for small files, freed NVMe SSD for large files)
-        if (!copyToDisk) tempDir = selectOptimalWorkDir(streamWorkKey, rawFileSize, TRANSCODE_LANE);
         const rawFilePath = reader?.url || path.join(tempDir, 'raw_' + RAW_FILE_NAME);
         const hlsOutputDir = path.join(tempDir, 'hls');
         fs.mkdirSync(tempDir, { recursive: true });
         fs.mkdirSync(hlsOutputDir, { recursive: true });
         await logger.log(
-            `📂 โฟลเดอร์ทำงาน: ${tempDir.startsWith('/dev/shm') ? '/dev/shm (RAM Disk)' : tempDir} | ขนาดต้นฉบับ ${(rawFileSize / (1024 * 1024)).toFixed(1)} MB${rawSource.isMultipart ? ` (${rawSource.parts.length} ส่วนขนาน)` : ''}`,
+            `📂 โฟลเดอร์ทำงาน: ${tempDir} | ขนาดต้นฉบับ ${(rawFileSize / (1024 * 1024)).toFixed(1)} MB${rawSource.isMultipart ? ` (${rawSource.parts.length} ส่วนต้นฉบับ)` : ''}`,
             { toDb: false }
         );
 
-        if (!reader && laneTier) {
+        if (!reader) {
             const disk = fs.statfsSync(tempDir);
             const required = copyToDisk ? 2 * rawFileSize + 1024 ** 3 : rawFileSize;
             if (disk.bavail * disk.bsize < required) throw Error('Insufficient disk for full source download');
         }
-        if (reader) await logger.log('Reading source via HTTP Range: ' + laneWorkTag);
-        else if (copyToDisk) {
-            await logger.log('Stream Copy: downloading to runner disk (max 2 connections)');
-            await downloadCopySource(rawSource, rawFilePath, async () =>
-                locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
-            await logger.log('Stream Copy: local source ready');
-        } else await downloadRawSourceFromOneDrive(rawSource, rawFilePath, {
-            label: `ไฟล์ต้นฉบับ (${RAW_FILE_NAME})`,
-            logger,
-            stallTimeoutMs: 120000,
-        });
+        if (reader) {
+            const start = ACTIVE_SHARD?.startSec ?? 0;
+            const end = ACTIVE_SHARD?.endSec ?? 'EOF';
+            await logger.log('Encode: staging ' + laneWorkTag + ' on disk (' + start + '–' + end + 's)');
+            await reader.stage(ACTIVE_SHARD ?? {});
+            await logger.log('Encode: local input ready (' + Math.round(reader.bytes / 1048576) + ' MiB)');
+        } else {
+            const mode = copyToDisk ? 'Stream Copy' : 'Full source';
+            await logger.log(mode + ': downloading to runner disk (max 2 connections)');
+            await downloadCopySource(rawSource, rawFilePath, refresh, { cooldown });
+            await logger.log(mode + ': local source ready');
+        }
 
         // Reuse the remote index probe when streaming a shard.
         const [probeData, streamFolderId] = await Promise.all([
@@ -3896,7 +3853,7 @@ async function main() {
         }
         process.exitCode = 1;
     } finally {
-        reader?.close();
+        await reader?.close();
         if (reader) console.log('Range bytes fetched:', reader.bytes);
         try {
             if (fs.existsSync(tempDir)) {

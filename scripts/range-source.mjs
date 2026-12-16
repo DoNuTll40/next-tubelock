@@ -1,6 +1,9 @@
 import http from 'node:http';
-import { open, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retryDelay } from '../src/lib/uploadConcurrency.mjs';
 
@@ -9,7 +12,7 @@ const sequentialBlock = 16 * 1024 ** 2;
 
 // Present the concatenated OneDrive parts as one seekable file. FFmpeg
 // translates timestamps into byte offsets using the container index.
-function rangeReader(source, refresh, { now = Date.now, sleep = delay } = {}) {
+function rangeReader(source, refresh, { now = Date.now, sleep = delay, cooldown } = {}) {
   const size = source.totalBytes;
   if (!Number.isSafeInteger(size) || size <= 0) throw Error('Unknown source size');
   const partsOf = s => s.isMultipart ? s.parts : [{ ...s, startOffset: 0, size: s.totalBytes }];
@@ -21,9 +24,21 @@ function rangeReader(source, refresh, { now = Date.now, sleep = delay } = {}) {
   let deferredMs = 0;
 
   async function waitForSource(signal) {
-    let remaining;
-    while ((remaining = blockedUntil - now()) > 0) {
-      await sleep(Math.min(remaining, 2 ** 31 - 1), undefined, { signal });
+    for (;;) {
+      signal.throwIfAborted();
+      const remaining = blockedUntil - now();
+      if (remaining > 0) {
+        await sleep(Math.min(remaining, 2 ** 31 - 1), undefined, { signal });
+        continue;
+      }
+      if (!cooldown) return;
+      const ms = await cooldown.remaining();
+      if (!ms) return;
+      const time = now();
+      const until = time + ms + Math.floor(Math.random() * 2000);
+      deferredMs += Math.max(0, until - Math.max(time, blockedUntil));
+      blockedUntil = Math.max(blockedUntil, until);
+      console.log('[Range] shared OneDrive cooldown (ms):', ms);
     }
   }
 
@@ -64,6 +79,7 @@ function rangeReader(source, refresh, { now = Date.now, sleep = delay } = {}) {
             blockedUntil = Math.max(blockedUntil, until);
           }
           await response.body?.cancel();
+          if (status === 429 && cooldown) await cooldown.publish(Math.max(1, blockedUntil - now()));
           throw Object.assign(Error('Invalid range response: ' + status), { status });
         }
         const buffer = Buffer.from(await response.arrayBuffer());
@@ -136,9 +152,49 @@ export async function downloadCopySource(source, destination, refresh, options =
 
 export async function openRangeSource(source, refresh, options) {
   const reader = rangeReader(source, refresh, options);
-  const { read } = reader;
   const size = source.totalBytes;
-  await read(0, 0, new AbortController().signal);
+  const dir = options?.cacheDir;
+  const cached = new Set();
+  const loading = new Map();
+  let sealed = false;
+  if (dir) await mkdir(dir, { recursive: true });
+  else await reader.read(0, 0, new AbortController().signal);
+
+  // Cache aligned blocks, including the container index and keyframe preroll.
+  // Preserve original byte offsets and timestamps without remuxing the slice.
+  async function read(start, end, signal, blockSize) {
+    if (!dir) return reader.read(start, end, signal, blockSize);
+    const base = Math.floor(start / sequentialBlock) * sequentialBlock;
+    const file = path.join(dir, String(base));
+    const limit = Math.min(size, base + sequentialBlock);
+    if (!cached.has(base)) {
+      if (sealed) throw Error('Outside staged range');
+      if (!loading.has(base)) {
+        const load = async () => {
+          const disk = await statfs(dir);
+          if (disk.bavail * disk.bsize < limit - base + 1024 ** 3) {
+            throw Error('Insufficient disk for encode input');
+          }
+          const chunks = [];
+          for (let pos = base; pos < limit;) {
+            const chunk = await reader.read(pos, limit - 1, signal, sequentialBlock);
+            chunks.push(chunk);
+            pos += chunk.length;
+          }
+          await writeFile(file, chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
+          cached.add(base);
+          if (cached.size % 32 === 0) console.log('[Encode download] MiB:', Math.round(reader.bytes / 1048576));
+        };
+        loading.set(base, load().finally(() => loading.delete(base)));
+      }
+      try { await loading.get(base); }
+      catch (error) {
+        if (!signal.aborted && error.name === 'AbortError') return read(start, end, signal, blockSize);
+        throw error;
+      }
+    }
+    return (await readFile(file)).subarray(start - base, end + 1 - base);
+  }
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
     res.on('close', () => controller.abort());
@@ -165,19 +221,35 @@ export async function openRangeSource(source, refresh, options) {
         if (!res.write(buffer)) await once(res, 'drain', { signal });
       }
       res.end();
-    } catch {
+    } catch (error) {
+      if (!signal.aborted && !sealed) console.warn('[Range]', error.message);
       res.destroy();
     }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}/source`;
   return {
-    url: `http://127.0.0.1:${server.address().port}/source`,
+    url,
+    async stage({ startSec = 0, endSec } = {}) {
+      if (!dir || sealed) throw Error('Invalid staging state');
+      // Match the encoder input seek. Include decoder reorder/lookahead at
+      // the end, but leave the actual output cut to the original encoder.
+      await promisify(execFile)('ffmpeg', [
+        '-nostdin', '-v', 'error', '-xerror',
+        ...(startSec ? ['-ss', String(startSec)] : []),
+        ...(endSec != null ? ['-t', String(endSec - startSec + 3)] : []),
+        '-i', url, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-',
+      ]);
+      sealed = true;
+      await Promise.allSettled(loading.values());
+    },
     get bytes() { return reader.bytes; },
     get deferredMs() { return reader.deferredMs; },
     close() {
       server.close();
       server.closeAllConnections();
+      return Promise.allSettled(loading.values());
     },
   };
 }

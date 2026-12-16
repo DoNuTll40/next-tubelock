@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { driveCooldown } from '../scripts/drive-cooldown.mjs';
 import { downloadCopySource, openRangeSource } from '../scripts/range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
 import { computeLaneShardPlan, parseHlsShardManifest, mergeHlsShardManifests } from '../src/lib/uhdShards.mjs';
@@ -183,4 +184,49 @@ test('disk copy retries only the throttled range and publishes only a complete f
   delays.push(...Array(7).fill('15'));
   await assert.rejects(downloadCopySource(source, dest + '2', null, timer), /429/);
   assert.deepEqual(fs.readdirSync(dir), ['source.mp4']);
+});
+
+test('429 from one worker delays a different worker on the same drive', async t => {
+  const timer = clock();
+  let deadline = 0;
+  const sql = async (strings, ...values) => {
+    if (strings[0].startsWith('INSERT')) deadline = Math.max(deadline, timer.now() + values[1]);
+    return [{ ms: deadline - timer.now() }];
+  };
+  const first = driveCooldown(sql, 'shared', timer.now);
+  const second = driveCooldown(sql, 'shared', timer.now);
+  const { source, base } = await fixture(t, Buffer.from('0123456789'), ['15']);
+  source.parts[1].downloadUrl = base + 'busy';
+  const reader = await openRangeSource(source, null, { ...timer, cooldown: first, sleep: async ms => {
+    const other = await openRangeSource(source, null, { ...timer, cooldown: second });
+    await other.close();
+    assert.ok(timer.waits[0] >= 15000);
+    assert.ok(ms >= 15000);
+  } });
+  t.after(() => reader.close());
+  const res = await fetch(reader.url, { headers: { Range: 'bytes=5-8' } });
+  assert.equal(await res.text(), '5678');
+  assert.ok(timer.waits[0] >= 15000);
+  assert.equal(await second.remaining(), 0);
+});
+
+test('encode seeks into a multipart file and uses only disk after staging', {
+  skip: spawnSync('ffmpeg', ['-version']).status !== 0,
+}, async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const run = args => promisify(execFile)('ffmpeg', ['-v','error', ...args], { cwd });
+  await run(['-f','lavfi','-i','testsrc2=s=160x90:r=10:d=80','-f','lavfi','-i',
+    'anullsrc=r=96000:cl=7.1:d=80','-c:v','libx264','-g','20','-c:a','pcm_s16le','input.mov']);
+  const { source, requests } = await fixture(t, fs.readFileSync(path.join(cwd, 'input.mov')));
+  const reader = await openRangeSource(source, null, { cacheDir: path.join(cwd, 'cache') });
+  t.after(() => reader.close());
+  await reader.stage({ startSec: 38, endSec: 42 });
+  assert.ok(reader.bytes < source.totalBytes);
+  const count = requests.length;
+  const args = input => ['-xerror','-ss','38','-i',input,'-t','4','-map','0:v','-map','0:a','-f','framemd5','-'];
+  const actual = await run(args(reader.url));
+  const expected = await run(args('input.mov'));
+  assert.equal(actual.stdout, expected.stdout);
+  assert.equal(requests.length, count);
 });

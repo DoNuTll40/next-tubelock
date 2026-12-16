@@ -322,7 +322,7 @@ test('the 2K worker skips portrait Full HD before downloading the source', async
     probeVideo: async () => probe,
     parseProbeMeta,
     updateLaneProgress,
-    selectOptimalWorkDir: () => assert.fail('The worker tried to prepare a source download'),
+    driveCooldown: () => ({}), sql: {},
     recordLaneError: async (error) => assert.fail(error),
   });
 
@@ -337,6 +337,7 @@ test('720p planner selects one native copy or two encodes at the bitrate boundar
   const video = { codec_type: 'video', width: 1280, height: 720, codec_name: 'h264',
     profile: 'High', pix_fmt: 'yuv420p', bit_rate: '5000000' };
   const { runPlanShardedLane } = loadWorkerFunctions(['runPlanShardedLane'], {
+    driveCooldown: () => ({}), sql: {}, openRangeSource: async () => ({ url: 'source', close() {} }),
     LANE_TIERS: laneTiers, SHARDED_LANES: { hd: { number: 2, shortRes: '720p', title: '720p HD' } },
     RAW_FILE_NAME: 'source.mp4', ensureDbSchemaOnce: async () => {}, getGraphToken: async () => '',
     locateRawSourceOnOneDrive: async () => ({ downloadUrl: 'source.mp4' }),
@@ -364,6 +365,7 @@ test('the 1080p planner emits GitHub matrix ranges for long sources and skips sm
   let output;
   const meta = { hasDimensions: true, srcWidth: 3840, srcHeight: 2160, fps: 59.94, duration: 6625 };
   const { runPlanShardedLane } = loadWorkerFunctions(['runPlanShardedLane'], {
+    driveCooldown: () => ({}), sql: {}, openRangeSource: async () => ({ url: 'source', close() {} }),
     LANE_TIERS: laneTiers,
     SHARDED_LANES: { fhd: { number: 3, shortRes: '1080p', title: '1080p FHD' } },
     RAW_FILE_NAME: 'source.mp4',
