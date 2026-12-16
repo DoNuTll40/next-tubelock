@@ -23,7 +23,7 @@ on:
         type: string
         default: ''
       only_lane:
-        description: 'Optional: run specific lanes only, e.g. "fhd" (1080p) or "fhd,qhd,uhd", and merge into existing qualities'
+        description: 'Optional lanes to merge into existing qualities: preview, standard, hd, fhd, qhd, uhd, sd_extras'
         required: false
         type: string
         default: ''
@@ -366,7 +366,9 @@ jobs:
   sd_extras:
     name: "Lane 1/5 Hi-Res and Dolby #${{ inputs.video_id }}"
     needs: [plan, merge_fast_sd]
-    if: needs.plan.outputs.extras == 'true'
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.extras == 'true' &&
+      (needs.merge_fast_sd.result == 'success' || needs.plan.outputs.fast_sd == '')
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:

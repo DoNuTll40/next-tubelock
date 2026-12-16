@@ -374,6 +374,7 @@ function StudioEditorInner() {
       video.subtitleStatus === 'processing' ||
       video.subtitleStatus === 'extracting' ||
       video.audioStatus === 'extracting' ||
+      video.hlsPartial?.active ||
       video.status === 'TRANSCODING' ||
       video.status === 'PROCESSING' ||
       video.status === 'QUEUED')
@@ -420,7 +421,7 @@ function StudioEditorInner() {
         if (latest.ratingCheckStatus !== 'analyzing' && latest.ratingCheckStatus !== 'checking') {
           setIsDispatchingRating(false);
         }
-        if (latest.status !== 'TRANSCODING' && latest.status !== 'PROCESSING' && latest.status !== 'QUEUED') {
+        if (!latest.hlsPartial?.active && !['TRANSCODING', 'PROCESSING', 'QUEUED'].includes(latest.status)) {
           setIsRetranscoding(false);
         }
         if (
@@ -664,7 +665,8 @@ function StudioEditorInner() {
       setVideo((prev) => ({ ...prev, ...optimisticallyUpdate }));
       setSaveFeedback({
         type: 'success',
-        text: 'ส่งคำสั่งไปยัง GitHub Actions Worker แล้ว กำลังอัปเดตสถานะอัตโนมัติ...',
+        text: payload.workflowType === 'repair_hls' ? data.message :
+          'ส่งคำสั่งไปยัง GitHub Actions Worker แล้ว กำลังอัปเดตสถานะอัตโนมัติ...',
       });
       return true;
     } catch (err) {
@@ -695,6 +697,14 @@ function StudioEditorInner() {
       status: 'TRANSCODING',
       transcodeProgress: 5,
     });
+
+  const handleRepairHls = () => {
+    const partial = video.hlsPartial;
+    if (!partial?.onlyLane || partial.active || isRetranscoding) return;
+    return dispatchStudioWorkflow({ workflowType: 'repair_hls', onlyLane: partial.onlyLane }, setIsRetranscoding, {
+      hlsPartial: { ...partial, active: true, onlyLane: null, repairing: partial.failed, failed: [] },
+    });
+  };
 
   const handleDispatchSubtitles = async ({
     sourceLanguage: chosenLang = '',
@@ -1132,6 +1142,7 @@ function StudioEditorInner() {
                   video={video}
                   isRetranscoding={isRetranscoding}
                   onDispatchTranscode={handleDispatchTranscode}
+                  onRepairHls={handleRepairHls}
                 />
               )}
             </AnimatedTabPanel>
@@ -1289,13 +1300,14 @@ function StudioEditorInner() {
 
                 <div className="pt-2.5 border-t border-[#EFECE6] dark:border-white/10 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Cpu className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <Cpu className={`w-4 h-4 shrink-0 ${video.hlsPartial ? 'text-amber-500' : 'text-emerald-500'}`} />
                     <div>
                       <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
                         สถานะ HLS
                       </div>
-                      <div className="font-semibold font-mono">
-                        {video.status} {video.status !== 'READY' ? `(${video.transcodeProgress || 0}%)` : ''}
+                      <div className={video.hlsPartial ? 'font-semibold text-amber-700 dark:text-amber-400' : 'font-semibold font-mono'}>
+                        {video.hlsPartial ? 'พร้อมรับชมบางความละเอียด' :
+                          video.status === 'READY' ? 'READY' : `${video.status} (${video.transcodeProgress || 0}%)`}
                       </div>
                     </div>
                   </div>

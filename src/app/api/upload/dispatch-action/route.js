@@ -4,7 +4,8 @@ import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { appendWorkerLog } from '@/lib/workerLogs';
 import { dispatchSpriteRating, resolveRatingModel } from '@/lib/ratingWorkflow';
-import { markSubtitleDispatchFailed, normalizeSubtitlePrompt, triggerGitHubWorkflow } from '@/lib/subtitleWorkflow';
+import { hasActiveTranscode, markSubtitleDispatchFailed, normalizeSubtitlePrompt, triggerGitHubWorkflow } from '@/lib/subtitleWorkflow';
+import { hlsAvailability } from '@/lib/transcodeRepair.mjs';
 import { normalizeResumeMode } from '@/lib/subtitleCheckpoint.mjs';
 import { getRawUploadMismatch } from '@/lib/uploadVerification';
 import { CONTENT_RATINGS } from '@/lib/videoEditorUtils';
@@ -44,7 +45,8 @@ export async function POST(request) {
 
     const rows = await sql`
       SELECT id, title, raw_file_name, upload_reserved_bytes, content_rating, audio_status, subtitle_status,
-             source_language, thumbnail_status, status, updated_at
+             source_language, thumbnail_status, status, updated_at, transcode_progress,
+             stage_detail, error_message, ready_qualities, lane_progress
       FROM videos
       WHERE id = ${videoId} AND (${admin} OR user_id = ${userId})
       LIMIT 1;
@@ -208,6 +210,52 @@ export async function POST(request) {
       });
     }
 
+    if (workflowType === 'repair_hls') {
+      const partial = hlsAvailability(video);
+      const onlyLane = partial?.onlyLane;
+      if (versionId != null || !onlyLane || body.onlyLane !== onlyLane) {
+        return NextResponse.json({
+          success: false, error: 'รายการที่ซ่อมได้เปลี่ยนไป กรุณาโหลดหน้าใหม่เพื่อตรวจสอบสถานะ',
+        }, { status: 409 });
+      }
+      if (await hasActiveTranscode(video.id)) {
+        return NextResponse.json({ success: false, error: 'วิดีโอนี้มีงาน HLS อยู่ในคิวแล้ว' }, { status: 409 });
+      }
+
+      // Claim the exact finalizer result we inspected. Keep READY and the existing
+      // master playlist live while GitHub queues and processes the missing lanes.
+      const repair = JSON.stringify({ at: Date.now(), lanes: onlyLane.split(',') });
+      const claimed = await sql`
+        UPDATE videos SET lane_progress = COALESCE(lane_progress, '{}'::jsonb) ||
+          jsonb_build_object('repair', ${repair}::jsonb)
+        WHERE id = ${video.id} AND (${admin} OR user_id = ${userId})
+          AND status = 'READY' AND transcode_progress = 100
+          AND raw_file_name = ${effectiveRawName}
+          AND error_message IS NOT DISTINCT FROM ${video.error_message}
+          AND lane_progress IS NOT DISTINCT FROM ${video.lane_progress == null ? null : JSON.stringify(video.lane_progress)}::jsonb
+        RETURNING id;
+      `;
+      if (!claimed.length) {
+        return NextResponse.json({ success: false, error: 'สถานะงานเปลี่ยนไปแล้ว กรุณาโหลดหน้าใหม่' }, { status: 409 });
+      }
+      try {
+        await triggerGitHubWorkflow('transcode.yml', {
+          video_id: String(video.id),
+          raw_file_name: effectiveRawName,
+          only_lane: onlyLane,
+        });
+      } catch (err) {
+        await sql`
+          UPDATE videos SET lane_progress = lane_progress - 'repair'
+          WHERE id = ${video.id} AND lane_progress->'repair' = ${repair}::jsonb;
+        `;
+        throw err;
+      }
+      const message = `ส่งซ่อมเฉพาะ ${partial.failed.join(', ')} แล้ว`;
+      await appendWorkerLog(sql, video.id, { source: 'hls', label: 'HLS Engine', message });
+      return NextResponse.json({ success: true, videoId, workflowType, message });
+    }
+
     if (workflowType === 'transcode') {
       if (parsedVersionId) {
         const verRows = await sql`
@@ -255,7 +303,8 @@ export async function POST(request) {
         });
       }
 
-      if (isRecent && (video.status === 'PROCESSING' || video.status === 'TRANSCODING' || video.status === 'QUEUED')) {
+      if (hlsAvailability(video)?.active ||
+          (isRecent && (video.status === 'PROCESSING' || video.status === 'TRANSCODING' || video.status === 'QUEUED'))) {
         return NextResponse.json({
           success: true,
           videoId,

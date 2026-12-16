@@ -48,6 +48,15 @@ export async function triggerGitHubWorkflow(workflowFile, inputs) {
   });
 }
 
+// Also catch manual runs that haven't reported progress to the DB yet.
+export async function hasActiveTranscode(videoId) {
+  const github = githubClient();
+  const { workflow_runs: runs } = await github('workflows/transcode.yml/runs?per_page=100');
+  const title = `Video #${videoId} · Transcode HLS`;
+  return runs.some(run => run.status !== 'completed' &&
+    (run.display_title === title || run.display_title?.startsWith(title + ' [')));
+}
+
 export function normalizeSubtitlePrompt(prompt) {
   return typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : '';
 }

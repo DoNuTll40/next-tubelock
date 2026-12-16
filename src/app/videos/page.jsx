@@ -39,6 +39,7 @@ import { usePosterPreference } from '@/lib/usePosterPreference';
 import { usePosterReveal } from '@/lib/usePosterReveal';
 import { invalidateClientVideoCache } from '@/lib/playbackResolver';
 import { getActiveVideoUpload } from '@/lib/videoUploadProgress';
+import { hlsAvailability } from '@/lib/transcodeRepair.mjs';
 import {
   encodeVideoSlug,
   formatResolutionBadge,
@@ -74,6 +75,13 @@ function getStatusMeta(video) {
       const versionUpload = getActiveVideoUpload(version.status, version.transcode_progress);
       if (versionUpload) return { upload: versionUpload };
     }
+    if (hlsAvailability(video)) {
+      return {
+        partial: true,
+        label: 'พร้อมรับชมบางความละเอียด',
+        badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/25',
+      };
+    }
     return {
       label: 'พร้อมรับชม',
       badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25',
@@ -89,6 +97,21 @@ function getStatusMeta(video) {
     label: s || 'รอดำเนินการ',
     badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25',
   };
+}
+
+function StudioStatusBadge({ meta, videoId, className }) {
+  if (meta.upload) return null;
+  const badge = <span className={`${className} ${meta.badgeClass}`}>{meta.label}</span>;
+  return meta.partial ? (
+    <Link
+      href={`/videos/${videoId}/edit?tab=tech`}
+      onClick={event => event.stopPropagation()}
+      title="ดูความละเอียดที่พร้อมรับชมและตรวจสอบงานซ่อม"
+      className="relative z-20 hover:underline"
+    >
+      {badge}
+    </Link>
+  ) : badge;
 }
 
 function isStudioProcessing(video, status) {
@@ -330,11 +353,7 @@ function StudioVideoCard({
             {normalizedVideo.author_name} • {formatThaiDate(video.created_at)}
           </span>
           <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-[#8C857B] dark:text-[#888888] mt-0.5">
-            {!statusMeta.upload && (
-              <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${statusMeta.badgeClass}`}>
-                {statusMeta.label}
-              </span>
-            )}
+            <StudioStatusBadge meta={statusMeta} videoId={video.id} className="px-1.5 py-0.2 rounded text-[10px] font-semibold border" />
             {(() => {
               const vis = getVisibilityMeta(video.visibility);
               const VisIcon = vis.id === 'private' ? Lock : vis.id === 'unlisted' ? Link2 : Globe;
@@ -442,11 +461,7 @@ function StudioVideoRow({
         </p>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
-          {!statusMeta.upload && (
-            <span className={`px-2 py-0.5 rounded-md border ${statusMeta.badgeClass}`}>
-              {statusMeta.label}
-            </span>
-          )}
+          <StudioStatusBadge meta={statusMeta} videoId={video.id} className="px-2 py-0.5 rounded-md border" />
           {(() => {
             const vis = getVisibilityMeta(video.visibility);
             const VisIcon = vis.id === 'private' ? Lock : vis.id === 'unlisted' ? Link2 : Globe;

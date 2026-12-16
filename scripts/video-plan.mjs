@@ -26,7 +26,8 @@ export function videoPlan(meta, only) {
   const result = {};
   lanes.forEach((lane, i) => {
     const group = i < 2 ? 'fast_sd' : lane;
-    if (!caps[i] || (selected.length && !selected.includes(group))) return;
+    const target = i === 0 ? 'preview' : i === 1 ? 'standard' : lane;
+    if (!caps[i] || (selected.length && !selected.includes(group) && !selected.includes(target))) return;
     const { shards } = computeLaneShardPlan({
       lane: group, durationSec: duration, fps, isHdr, sourceEdge: Math.max(srcWidth, srcHeight),
       guardJobDuration: true, queueSlices: true, maxShards: copyTier === tiers[i] ? 1 : undefined,
@@ -45,4 +46,10 @@ export function videoPlan(meta, only) {
     spare -= extra;
   }
   return result;
+}
+
+export function planExtras(plans, only, eligible) {
+  const selected = parseOnlyLanes(only);
+  return eligible && (selected.includes('sd_extras') ||
+    Boolean(plans.fast_sd && (!selected.length || selected.includes('fast_sd'))));
 }

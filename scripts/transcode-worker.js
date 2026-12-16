@@ -12,7 +12,7 @@
  * - Legacy (`all`):      Runs all 5 lanes + finalize sequentially in one process (local CLI fallback)
  */
 
-import { videoPlan } from './video-plan.mjs';
+import { videoPlan, planExtras } from './video-plan.mjs';
 import { openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
 import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
@@ -440,7 +440,7 @@ async function updateLaneProgress({
                           )
                         WHEN ${keepExistingRuns}::boolean THEN
                           GREATEST(
-                            COALESCE(transcode_progress, 70),
+                            LEAST(95, COALESCE(transcode_progress, 70)),
                             LEAST(
                               95,
                               10 + ROUND(
@@ -561,7 +561,7 @@ async function updateLaneProgress({
                           )
                         WHEN ${keepExistingRuns}::boolean THEN
                           GREATEST(
-                            COALESCE(transcode_progress, 70),
+                            LEAST(95, COALESCE(transcode_progress, 70)),
                             LEAST(
                               95,
                               10 + ROUND(
@@ -647,7 +647,7 @@ async function updateLaneProgress({
 /**
  * Authoritative Final DB Status Update (used only by finalize / complete failure).
  */
-async function setFinalDbStatus({ status, progress, stageDetail, errorMsg = '', extra = {} }) {
+async function setFinalDbStatus({ status, progress, stageDetail, errorMsg = '', extra = {}, failedJobs = [] }) {
     await ensureDbSchemaOnce();
     const safeProgress = Number.isFinite(Number(progress)) ? Math.max(0, Math.min(100, Math.round(Number(progress)))) : 0;
     const { safeAudioChannels } = sanitizeExtra(extra);
@@ -704,6 +704,8 @@ async function setFinalDbStatus({ status, progress, stageDetail, errorMsg = '', 
                 await sql`
                     UPDATE videos
                     SET
+                      lane_progress = (COALESCE(lane_progress, '{}'::jsonb) - 'repair') ||
+                          jsonb_build_object('failed_jobs', ${JSON.stringify(failedJobs)}::jsonb),
                       status = CAST(${status} AS video_status),
                       transcode_progress = CAST(${safeProgress} AS INTEGER),
                       stage_detail = CAST(${stageDetail} AS TEXT),
@@ -3274,7 +3276,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
                 if (process.env.PLAN_VIDEO === '1') {
                     const plans = videoPlan(remoteMeta, ONLY_LANE);
                     writeGithubOutput({ ...Object.fromEntries(Object.entries(plans).map(([k,v]) => [k, JSON.stringify(v)])),
-                        extras: String(Boolean(plans.fast_sd && extras)) });
+                        extras: String(planExtras(plans, ONLY_LANE, extras)) });
                     return;
                 }
             }
@@ -3570,9 +3572,9 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
         uhd: (process.env.LANE_UHD_RESULT || 'success').trim().toLowerCase(),
         merge_uhd: (process.env.LANE_MERGE_UHD_RESULT || 'success').trim().toLowerCase(),
     };
-    const failedLanes = Object.entries(laneResults)
-        .filter(([, res]) => res !== 'success' && res !== 'skipped')
-        .map(([name, res]) => `${name}(${res})`);
+    const failedJobs = Object.keys(laneResults)
+        .filter(name => !['success', 'skipped'].includes(laneResults[name]));
+    const failedLanes = failedJobs.map(name => `${name}(${laneResults[name]})`);
     const allLanesSucceeded = failedLanes.length === 0;
 
     const dbRows = versionNum
@@ -3684,6 +3686,7 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
             progress: 100,
             stageDetail: `พร้อมรับชมบางความละเอียด (${finalQualitiesText}) • บาง Lane ล้มเหลว (เก็บไฟล์ต้นฉบับไว้ให้ลองใหม่)`,
             errorMsg: partialWarn,
+            failedJobs,
             extra: finalExtra,
         });
         await logger.log(`⚠️ Finalize: พร้อมรับชม (${finalQualitiesText}) แต่ ${partialWarn}`, { level: 'warn' });

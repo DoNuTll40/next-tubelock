@@ -6,6 +6,7 @@ import { getRawUploadSize } from '@/lib/uploadLimits';
 import { reconcileSubtitleWorkflow } from '@/lib/subtitleWorkflow';
 import { decodeVideoSlug, encodeVideoSlug } from '@/lib/videoUtils';
 import { getVideoVersions, formatVersionSummary } from '@/lib/videoVersions';
+import { hlsAvailability } from '@/lib/transcodeRepair.mjs';
 
 /**
  * GET /api/videos/[id]/status
@@ -74,6 +75,8 @@ export async function GET(request, context) {
       SELECT
         id, title, description, tags, category, status, transcode_progress, stage_detail,
         error_message, raw_file_name, master_playlist_path, onedrive_folder_id, duration,
+        d.row_data->'ready_qualities' AS ready_qualities,
+        d.row_data->'lane_progress' AS lane_progress,
         resolution, fps, codec, bitrate, thumbnail_url, file_size_bytes, created_at, updated_at,
         COALESCE(visibility, 'public') AS visibility,
         extras.metadata - ARRAY['subtitle_srt', 'subtitle_vtt', 'subtitle_tracks', 'worker_logs', 'thumbnail_options', 'vision_analysis', 'sprite_preview_url'] AS metadata,
@@ -171,6 +174,7 @@ export async function GET(request, context) {
         category: video.category || 'general',
         slug: encodeVideoSlug(video.id, video.category) || String(video.id),
         status: video.status || 'READY',
+        hlsPartial: hlsAvailability(video),
         transcodeProgress: video.transcode_progress || 0,
         stageDetail: video.stage_detail || '',
         errorMessage: video.error_message || '',

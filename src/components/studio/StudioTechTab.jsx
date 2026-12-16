@@ -8,6 +8,8 @@ import {
   ExternalLink,
   Terminal,
   Loader2,
+  Wrench,
+  CircleAlert,
 } from 'lucide-react';
 import { encodeUploadId } from '@/lib/videoUtils';
 
@@ -15,12 +17,14 @@ export default function StudioTechTab({
   video,
   isRetranscoding = false,
   onDispatchTranscode,
+  onRepairHls,
 }) {
   if (!video) return null;
 
   const fileSizeMb = (Number(video.fileSizeBytes || 0) / (1024 * 1024)).toFixed(2);
   const bitrateKbps = video.bitrate ? `${Math.round(Number(video.bitrate) / 1000)} kbps` : '-';
   const logs = Array.isArray(video.workerLogs) ? video.workerLogs : [];
+  const partial = video.hlsPartial;
 
   return (
     <div className="space-y-6">
@@ -45,7 +49,7 @@ export default function StudioTechTab({
               <span>เปิดหน้า Pipeline อัปโหลด</span>
             </Link>
 
-            {video.rawFileName && onDispatchTranscode && (
+            {!partial && video.rawFileName && onDispatchTranscode && (
               <button
                 type="button"
                 disabled={isRetranscoding}
@@ -63,6 +67,39 @@ export default function StudioTechTab({
           </div>
         </div>
 
+        {partial && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-4">
+            <div role="status" className="space-y-1 text-xs text-[#51463B] dark:text-[#DDD6CF]">
+              <div className="flex items-center gap-2 text-sm font-bold text-amber-800 dark:text-amber-400">
+                {partial.active ? <Loader2 className="size-4 animate-spin" /> : <CircleAlert className="size-4" />}
+                พร้อมรับชมบางความละเอียด
+              </div>
+              {partial.ready.length > 0 && <p>ดูได้แล้ว · {partial.ready.join(' · ')}</p>}
+              {partial.active ? (
+                <p>{partial.repairing.length ? `กำลังซ่อม ${partial.repairing.join(', ')}` : 'กำลังประมวลผลความละเอียดที่เหลือ'}</p>
+              ) : (
+                <>
+                  {partial.failed.length > 0 && <p>ล้มเหลว · {partial.failed.join(' · ')}</p>}
+                  {!partial.onlyLane && <p>{video.rawFileName ? 'ตรวจสอบบันทึกการทำงานก่อนซ่อม' : 'ต้องใช้ไฟล์ต้นฉบับเพื่อซ่อม'}</p>}
+                </>
+              )}
+            </div>
+            {partial.onlyLane && onRepairHls && (
+              <button
+                type="button"
+                disabled={isRetranscoding}
+                onClick={onRepairHls}
+                className="inline-flex items-center gap-2 rounded-xl border brand-action-soft px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isRetranscoding ? <Loader2 className="size-4 animate-spin" /> : <Wrench className="size-4" />}
+                {isRetranscoding ? 'กำลังส่งคำสั่ง...' : partial.failed.length === 1
+                  ? `ซ่อมเฉพาะ ${partial.failed[0]}`
+                  : 'ซ่อมเฉพาะรายการที่ล้มเหลว'}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {[
             { label: 'ความละเอียด', value: video.resolution || '-' },
@@ -70,7 +107,7 @@ export default function StudioTechTab({
             { label: 'Codec ต้นฉบับ', value: (video.codec || '-').toUpperCase() },
             { label: 'บิตเรตต้นฉบับ', value: bitrateKbps },
             { label: 'ขนาดไฟล์', value: `${fileSizeMb} MB` },
-            { label: 'สถานะ HLS', value: `${video.status || 'READY'} (${video.transcodeProgress || 0}%)` },
+            { label: 'สถานะ HLS', value: partial ? 'พร้อมบางส่วน' : `${video.status || 'READY'} (${video.transcodeProgress || 0}%)` },
           ].map((item) => (
             <div
               key={item.label}

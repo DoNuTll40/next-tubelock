@@ -37,6 +37,9 @@ const LANE_SHARD_PROFILES = {
 const ONLY_LANE_ALIASES = {
   fast_sd: 'fast_sd',
   sd: 'fast_sd',
+  preview: 'preview',
+  standard: 'standard',
+  sd_extras: 'sd_extras',
   hd: 'hd',
   '720p': 'hd',
   fhd: 'fhd',
