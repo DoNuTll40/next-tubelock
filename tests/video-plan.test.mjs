@@ -7,10 +7,10 @@ import yaml from 'js-yaml';
 import { videoPlan } from '../scripts/video-plan.mjs';
 
 const meta = { srcWidth: 3840, srcHeight: 2160, duration: 10800, fps: 60 };
-test('repair #957 shares 16 slots by workload and preserves the long-job guard', () => {
+test('repair #957 uses fixed per-lane limits and preserves the long-job guard', () => {
   const plan = videoPlan({ ...meta, duration: 9464, fps: 59.94 }, 'hd,fhd,uhd');
   assert.deepEqual(Object.keys(plan), ['hd', 'fhd', 'uhd']);
-  assert.deepEqual(Object.values(plan).map(p => p.parallel), [3, 4, 9]);
+  assert.deepEqual(Object.values(plan).map(p => p.parallel), [2, 2, 6]);
   for (const p of Object.values(plan)) {
     assert.equal(p.count, p.parallel);
     assert.equal(p.matrix.length, p.count);
@@ -18,11 +18,14 @@ test('repair #957 shares 16 slots by workload and preserves the long-job guard',
     p.matrix.forEach((part, i) => assert.equal(part.startSec, i ? p.matrix[i - 1].endSec : 0));
   }
   const long = videoPlan({ ...meta, duration: 36000 }, 'uhd').uhd;
-  assert.equal(long.parallel, 16);
+  assert.equal(long.parallel, 6);
   assert.ok(long.count > long.parallel);
   const copy = videoPlan({ ...meta, copyTier: 2160 }, 'hd,fhd,uhd');
   assert.equal(copy.uhd.count, 1);
-  assert.equal(Object.values(copy).reduce((n,p) => n + p.parallel, 0), 16);
+  assert.deepEqual(Object.values(copy).map(p => p.parallel), [2, 2, 1]);
+  const all = videoPlan(meta, 'fast_sd,hd,fhd,qhd,uhd');
+  assert.deepEqual(Object.values(all).map(p => p.parallel), [1, 2, 2, 2, 4, 5]);
+  assert.equal(videoPlan(meta, 'uhd').uhd.parallel, 6);
 });
 test('one workflow, six bounded matrices and independent merges', () => {
   const source = fs.readFileSync(new URL('../.github/workflows/transcode.yml', import.meta.url), 'utf8');
@@ -57,7 +60,9 @@ test('fill up to 16 runners without exceeding available work or enabling exclude
           const plan = videoPlan({ ...meta, srcWidth: height * 16 / 9, srcHeight: height, duration, copyTier }, only);
           const jobs = Object.values(plan);
           const count = jobs.reduce((n,p) => n + p.matrix.length, 0);
-          assert.equal(jobs.reduce((n,p) => n + p.parallel, 0), Math.min(16, count));
+          const slots = jobs.reduce((n,p) => n + p.parallel, 0);
+          if (!only) assert.equal(slots, Math.min(16, count));
+          else assert.ok(slots <= Math.min(16, count));
           assert.ok(jobs.every(p => p.parallel >= 1 && p.parallel <= p.count));
           if (only) assert.ok(Object.keys(plan).every(name => only.split(',').includes(name === 'sd' ? 'fast_sd' : name)));
         }
