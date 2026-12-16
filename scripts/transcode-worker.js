@@ -4,8 +4,8 @@
  *
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
  * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p/360p/480p for <=720p, 360p+480p for >=1080p) + Hi-Res FLAC
- * - Lane 2 (`hd`):       Pass 4 (720p HD, up to 2 simultaneous jobs)
- * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, up to 3 simultaneous jobs)
+ * - Lane 2 (`hd`):       Pass 4 (720p HD, priority shards)
+ * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, queued shards)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
  * - Lane 5 (`uhd`):      Pass 7 (2160p 4K dedicated — full 4 Cores / 16GB RAM, skips download if < 2160p)
  * - Finalize (`finalize`): Authoritative master.m3u8 sync + /raw/ cleanup (when AI workers idle) + 100% READY
@@ -3247,7 +3247,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
         return;
     }
 
-    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps, guardJobDuration: true, maxShards: copy ? 1 : undefined });
+    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps, guardJobDuration: true, queueSlices: process.env.TRANSCODE_QUEUE === '1', maxShards: copy ? 1 : undefined });
     const matrix = plan.shards.map((s) => ({
         index: s.index,
         count: s.count,
@@ -3327,11 +3327,14 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
         // Dual-range inputs produce an SDR fMP4 rendition AND a matching HDR
         // rendition. Ordinary SDR inputs use TS and have no HDR shards.
         if (qualityName !== baseQuality && !qualitiesToRegister[0].is_fmp4) break;
-        const fetched = await Promise.all(
-            Array.from({ length: SHARD_COUNT }, (_, idx) =>
-                fetchStreamJsonFile(driveId, streamFolderId, getShardManifestFileName(qualityName, idx))
-            )
-        );
+        const fetched = [];
+        for (let start = 0; start < SHARD_COUNT; start += 6) {
+            fetched.push(...await Promise.all(
+                Array.from({ length: Math.min(6, SHARD_COUNT - start) }, (_, idx) =>
+                    fetchStreamJsonFile(driveId, streamFolderId, getShardManifestFileName(qualityName, start + idx))
+                )
+            ));
+        }
         const manifests = fetched.map((entry, index) => {
             const shard = entry?.data;
             if (!shard || shard.runId !== TRANSCODE_RUN_ID || shard.shardCount !== SHARD_COUNT ||
@@ -3369,14 +3372,14 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
 
     // Best-effort cleanup of temporary shard_*.json manifests on OneDrive
     const token = await getGraphToken();
-    await Promise.all(
-        tempItemIdsToDelete.map((itemId) =>
+    for (let start = 0; start < tempItemIdsToDelete.length; start += 6) {
+        await Promise.all(tempItemIdsToDelete.slice(start, start + 6).map((itemId) =>
             fetchWithRetry(`https://graph.microsoft.com/v1.0/drives/${driveId}/items/${itemId}`, {
                 method: 'DELETE',
                 headers: { Authorization: `Bearer ${token}` },
             }).catch(() => { })
-        )
-    );
+        ));
+    }
 
     const readyNames = merged.map((q) => q.name).join(', ');
     await updateLaneProgress({
@@ -3589,7 +3592,7 @@ async function main() {
                 lane: 'fast_sd',
                 lanePct: 5,
                 status: 'PROCESSING',
-                stageDetail: `GitHub Actions (5x Parallel • Dedicated 4K) พร้อมทำงาน: ${runnerSpecs.cpuModel} (${runnerSpecs.cpuCores} Cores × 5)`,
+                stageDetail: `GitHub Actions (Dynamic Queue) พร้อมทำงาน: ${runnerSpecs.cpuModel} (${runnerSpecs.cpuCores} Cores)`,
                 extra: { runner_specs: runnerSpecs },
             });
         }

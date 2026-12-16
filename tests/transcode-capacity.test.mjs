@@ -1,64 +1,133 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { activeRuns, allocate } from '../scripts/transcode-capacity.mjs';
+import { enqueue, replenish, claim, finish, workerEnv } from '../scripts/transcode-queue.mjs';
 import { computeLaneShardPlan } from '../src/lib/uhdShards.mjs';
 
+const empty = () => ({ clips: [], slots: [] });
+const add = (state, id, only = '') => enqueue(state, {
+  GITHUB_RUN_ID: id, VIDEO_ID: id, RAW_FILE_NAME: id + '.mp4', ONLY_LANE: only,
+});
+const parts = count => Array.from({ length: count }, (_, index) => ({ index, count }));
 const lanes = ['hd', 'fhd', 'qhd', 'uhd'];
-const shards = Array.from({ length: 20 }, (_, index) => ({ index }));
 
-test('queue snapshot includes current run and deduplicates status transitions', async () => {
-  const env = { GITHUB_RUN_ID: '12', GITHUB_API_URL: 'https://example.org' };
-  const runs = await activeRuns(env, async url => ({
-    ok: true,
-    json: async () => ({
-      workflow_runs: new URL(url).searchParams.get('status') === 'queued'
-        ? [{ id: 8 }, { id: 9 }] : [{ id: 9 }, { id: 12 }],
-    }),
-  }));
-  assert.deepEqual(runs, ['8', '9', '12']);
-  const fallback = await activeRuns(env, async () => ({ ok: false, status: 403 }));
-  assert.equal(allocate('uhd', fallback, '12', shards).parallel, 1);
+test('all 20 busy, late upload gets first available workers, then capacity returns to first clip', () => {
+  const state = empty();
+  add(state, '1', 'uhd');
+  const [planner] = replenish(state, 0);
+  claim(state, planner, 0);
+  finish(state, planner, true, parts(50));
+  const pool = replenish(state, 0);
+  assert.equal(pool.length, 20);
+  for (const ticket of pool) assert.equal(claim(state, ticket, 0).clip.video, '1');
+  assert.deepEqual(replenish(state, 0), []);
+  finish(state, pool[0], true);
+  const [reserved] = replenish(state, 1);
+  add(state, '2', 'fast_sd,hd');
+  assert.deepEqual(replenish(state, 1), []);
+  const sd = claim(state, reserved, 1);
+  assert.equal(sd.clip.video, '2');
+  assert.equal(sd.task.lane, 'fast_sd');
+  assert.equal(claim(state, reserved, 1), null);
+  finish(state, pool[1], true);
+  const [plan] = replenish(state, 2);
+  assert.equal(claim(state, plan, 2).task.lane, 'plan_hd');
+  finish(state, plan, true, parts(2));
+  finish(state, pool[2], true);
+  const hd = replenish(state, 3);
+  assert.equal(hd.length, 2);
+  for (const ticket of hd) {
+    const work = claim(state, ticket, 3);
+    assert.equal(work.task.lane, 'hd');
+    assert.equal(work.clip.video, '2');
+    finish(state, ticket, true);
+  }
+  finish(state, reserved, true);
+  for (const lane of ['merge_hd','finalize']) {
+    replenish(state, 4);
+    const slot = state.slots.find(s => !s.task);
+    assert.equal(claim(state, slot.ticket, 4).task.lane, lane);
+    finish(state, slot.ticket, true);
+  }
+  replenish(state, 5);
+  for (const slot of state.slots.filter(s => !s.task)) assert.equal(claim(state, slot.ticket, 5).clip.video, '1');
+  assert.equal(state.slots.length, 20);
+  assert.equal(new Set(state.slots.map(s => s.task.index)).size, 20);
 });
 
-test('each clip gets a smaller parallel budget without losing shards', () => {
-  const budgets = [[2,3,6,8], [1,2,2,4], [1,1,1,2], [1,1,1,1]];
-  for (const count of [1, 2, 3, 4, 5, 6, 8, 10, 30]) {
-    const runs = Array.from({ length: count }, (_, i) => String(i + 1));
-    const slots = new Set();
-    const nextWave = new Set();
-    for (const run of runs) {
-      const plans = lanes.map(lane => allocate(lane, runs, run, shards));
-      assert.deepEqual(plans.map(p => p.parallel), budgets[Math.min(count, 4) - 1]);
-      for (const plan of plans.slice(1)) {
-        for (const shard of plan.shards.slice(plan.parallel, 2 * plan.parallel)) nextWave.add(shard.slot);
-        assert.deepEqual(plan.shards.map(s => s.index), shards.map(s => s.index));
-        for (const { slot } of plan.shards.slice(0, plan.parallel)) {
-          assert.ok(slot >= 0 && slot < 17);
-          if (count <= 4) assert.ok(!slots.has(slot));
-          slots.add(slot);
-        }
+test('staggered clips finish out of order with one merge per tier and one finalize per clip', () => {
+  const state = empty();
+  const seen = new Set();
+  const counts = { plan_hd: 4, plan_fhd: 10, plan_qhd: 0, plan_uhd: 1 };
+  let seed = 31;
+  for (let i = 0; i < 500; i++) {
+    if (i % 11 === 0 && i < 110) add(state, String(i / 11));
+    replenish(state, i);
+    for (const slot of state.slots.filter(s => !s.task)) {
+      const { clip, task } = claim(state, slot.ticket, i);
+      const name = [clip.id, task.lane, task.index ?? 0].join('/');
+      assert.ok(!seen.has(name), name);
+      seen.add(name);
+      if (task.lane === 'finalize') {
+        assert.equal(clip.todo.length, 0);
+        assert.equal(state.slots.filter(s => s.clip === clip.id).length, 1);
       }
     }
-    if (count <= 3) {
-      const primary = count === 1 ? 3 : 2 * count;
-      assert.equal(primary + slots.size, [0, 20, 20, 18][count]);
-    } else {
-      assert.equal(slots.size, Math.max(1, 20 - count * 2));
-      assert.equal(nextWave.size, Math.min(17, count * 3));
-    }
+    assert.ok(state.slots.length <= 20);
+    if (!state.slots.length) break;
+    seed = (seed * 48271) % 2147483647;
+    const s = state.slots[seed % state.slots.length];
+    finish(state, s.ticket, true, parts(counts[s.task.lane] ?? 0));
   }
+  assert.deepEqual(state, empty());
+  assert.equal(seen.size, 10 * (5 + 15 + 2 + 1));
+  for (let i = 0; i < 10; i++) {
+    for (const lane of ['merge_hd', 'merge_fhd', 'finalize']) assert.ok(seen.has(i + '/' + lane + '/0'));
+  }
+});
+
+test('a failed or expired shard prevents merge and signals finalize to keep the raw file', () => {
+  const state = empty();
+  add(state, '1', '1080p');
+  const [plan] = replenish(state, 0);
+  claim(state, plan, 0);
+  finish(state, plan, true, parts(2));
+  const [a, b] = replenish(state, 0);
+  claim(state, a, 0);
+  claim(state, b, 0);
+  finish(state, a, true);
+  const [final] = replenish(state, 366 * 60000);
+  finish(state, b, true);
+  const job = claim(state, final, 366 * 60000);
+  assert.equal(job.task.lane, 'finalize');
+  assert.equal(workerEnv(job).LANE_FHD_RESULT, 'failure');
+  finish(state, final, true);
+  assert.deepEqual(state, empty());
+});
+
+test('replacements wait for old writes and preserve version identity', () => {
+  const state = empty();
+  add(state, '1');
+  const [first, second] = replenish(state, 0);
+  claim(state, first, 0);
+  enqueue(state, { GITHUB_RUN_ID: '2', VIDEO_ID: '1', RAW_FILE_NAME: 'new.mp4' });
+  assert.equal(claim(state, second, 1), null);
+  finish(state, first, true);
+  replenish(state, 2);
+  const job = claim(state, state.slots[0].ticket, 2);
+  assert.equal(workerEnv(job).TRANSCODE_RUN_ID, '2');
+  assert.equal(workerEnv(job).RAW_FILE_NAME, 'new.mp4');
+  assert.equal(state.clips.length, 1);
 });
 
 test('long 60fps HDR encodes run in waves with contiguous 4s cuts, copies stay single', () => {
   for (const lane of lanes) {
-    const opts = { lane, durationSec: 8 * 3600, isHdr: true, fps: 60, guardJobDuration: true };
+    const opts = { lane, durationSec: 8 * 3600, isHdr: true, fps: 60, guardJobDuration: true, queueSlices: true };
     const plan = computeLaneShardPlan(opts);
-    const allocation = allocate(lane, ['1','2','3','4'], '2', plan.shards);
-    assert.equal(allocation.parallel, 1);
+    assert.ok(plan.shardCount <= 96);
     assert.ok(plan.shardCount > 2);
     let start = 0;
-    for (const shard of allocation.shards) {
+    for (const shard of plan.shards) {
       assert.equal(shard.startSec, start);
       assert.equal(start % 4, 0);
       assert.ok(shard.durationSec <= { hd: 4050, fhd: 2700, qhd: 1350, uhd: 810 }[lane] + 4);
@@ -69,23 +138,10 @@ test('long 60fps HDR encodes run in waves with contiguous 4s cuts, copies stay s
   }
 });
 
-test('all tiers plan immediately and start after their own planner without a completion barrier', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/transcode.yml', import.meta.url), 'utf8');
-  for (const lane of lanes) {
-    const plan = workflow.split('  plan-' + lane + ':')[1].split('  lane-' + lane + ':')[0];
-    const encode = workflow.split('  lane-' + lane + ':')[1].split('  merge-' + lane + ':')[0];
-    assert.match(plan, /steps.capacity.outputs.matrix/);
-    assert.match(encode, /max-parallel: .*outputs.parallel/);
-    assert.match(encode, /timeout-minutes: 360/);
-    if (lane === 'hd') {
-      assert.doesNotMatch(plan, /needs:/);
-      assert.doesNotMatch(encode, /transcode-high-slot/);
-    } else {
-      assert.doesNotMatch(plan, /needs:/);
-      assert.ok(encode.includes('needs: [plan-' + lane + ']'));
-      assert.doesNotMatch(encode, /lane-fast-sd|merge-hd|lane-hd/);
-      assert.match(encode, /transcode-high-slot-.*matrix.shard.slot/);
-      assert.match(encode, /queue: max/);
-    }
-  }
+test('queue workers have independent timeouts and an interruption cleanup step', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/transcode-slot.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /max-parallel: 20/);
+  assert.match(workflow, /timeout-minutes: 360/);
+  assert.match(workflow, /timeout-minutes: 345/);
+  assert.match(workflow, /run-transcode-queue.mjs recover/);
 });
