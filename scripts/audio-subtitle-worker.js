@@ -4,7 +4,7 @@
  *
  * Flow:
  * 1. Reuse audio.mp3 or extract audio from the raw video or the lowest HLS rendition
- * 2. Extract lightweight speech-optimized MP3 audio track via FFmpeg (-vn -ac 1 -ar 16000 -b:a 64k)
+ * 2. Prepare a speech-enhanced PCM track for ASR, preserving the original cache level
  * 3. Upload audio.mp3 to OneDrive /streams/stream_vid_{VIDEO_ID}/audio.mp3 & set audio_status = 'ready' in DB
  * 4. Upload audio to Google Gemini File API & generate accurate .SRT / .VTT subtitles
  * 5. Upload subtitles.srt & subtitles.vtt to OneDrive and save into Neon DB (subtitle_status = 'ready')
@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { neon } from '@neondatabase/serverless';
+import { prepareSubtitleAudio, sliceAudioToMp3Chunk } from './asr-audio.mjs';
 import { SUBTITLE_THAI_TRANSLATE_PROMPT } from '../src/lib/subtitlePrompts.js';
 import { getVideoLanguage, normalizeVideoLanguageCode } from '../src/lib/videoLanguages.js';
 import {
@@ -50,7 +51,6 @@ import {
   ensureWorkerLogsColumn,
   formatDurationShort,
   locateRawSourceOnOneDrive,
-  runFFmpegWithProgress,
 } from './worker-utils.js';
 
 const VIDEO_ID = process.env.VIDEO_ID || process.argv[2];
@@ -723,66 +723,16 @@ async function translateCuesToThaiWithGemini(
   return cuesBatch.map((cue, index) => ({ ...cue, text: byId.get(index + 1) }));
 }
 
-async function sliceAudioToMp3Chunk(sourceAudioPath, startSec, lenSec, outPath, { stepLabel = '', logger = null, logIntervalMs = 10000 } = {}) {
-  const isPcmWav = /\.wav$/i.test(String(sourceAudioPath || ''));
-  // PCM WAV supports sample-exact input seeking; for compressed MP3 place -ss after -i to eliminate bitrate-estimate drift
-  const ffArgs = isPcmWav
-    ? [
-        '-y',
-        '-ss', String(startSec),
-        '-t', String(lenSec),
-        '-i', sourceAudioPath,
-        '-ac', '1',
-        '-ar', '16000',
-        '-c:a', 'libmp3lame',
-        '-b:a', '32k',
-        outPath,
-      ]
-    : [
-        '-y',
-        '-i', sourceAudioPath,
-        '-ss', String(startSec),
-        '-t', String(lenSec),
-        '-ac', '1',
-        '-ar', '16000',
-        '-c:a', 'libmp3lame',
-        '-b:a', '32k',
-        outPath,
-      ];
-
-  await runFFmpegWithProgress(ffArgs, {
-    durationSec: lenSec,
-    stepLabel,
-    logger,
-    logIntervalMs,
-  });
-  return outPath;
-}
-
 async function buildAsrAudioChunks(
-  localAudioPath,
   seekAudioPath,
   tempDir,
   audioDurationSec,
   logger,
   { skipChunkIndexes = new Set() } = {}
 ) {
-  if (!audioDurationSec || audioDurationSec <= ASR_CHUNK_SECONDS) {
-    return [
-      {
-        index: 1,
-        total: 1,
-        startSec: 0,
-        endSec: audioDurationSec || 0,
-        path: localAudioPath,
-        skipped: skipChunkIndexes.has(1),
-      },
-    ];
-  }
-
   const totalChunks = Math.ceil(audioDurationSec / ASR_CHUNK_SECONDS);
   const toSliceCount = totalChunks - Array.from(skipChunkIndexes).filter((idx) => idx >= 1 && idx <= totalChunks).length;
-  await logger.log(
+  if (totalChunks > 1) await logger.log(
     toSliceCount < totalChunks
       ? `✂️ คลิปยาว ${formatDurationShort(audioDurationSec)} — เตรียมตัดเฉพาะ ${toSliceCount}/${totalChunks} ช่วงที่เหลือ (ข้าม ${totalChunks - toSliceCount} ช่วงจาก Checkpoint)`
       : `✂️ คลิปยาว ${formatDurationShort(audioDurationSec)} — แบ่งเสียงออกเป็น ${totalChunks} ช่วง (ช่วงละไม่เกิน ${ASR_CHUNK_SECONDS / 60} นาที สำหรับ ${TRANSCRIBE_MODEL} ASR)`,
@@ -1100,13 +1050,13 @@ async function deleteSubtitleCheckpointOnOneDrive(driveId, streamFolderId) {
 }
 
 async function generateSubtitlesWithGemini(
-  localAudioPath,
+  seekAudioPath,
   sourceLangMeta,
   customPrompt,
   tempDir,
   audioDurationSec,
   logger,
-  { seekAudioPath = localAudioPath, driveId = '', streamFolderId = '', vidNum = 0 } = {}
+  { driveId = '', streamFolderId = '', vidNum = 0 } = {}
 ) {
   if (!GEMINI_API_KEY) throw new Error('Missing GEMINI_API_KEY');
   if (!Number.isFinite(audioDurationSec) || audioDurationSec <= 0) throw new Error('Cannot determine audio duration');
@@ -1166,7 +1116,7 @@ async function generateSubtitlesWithGemini(
       .filter((n) => Number.isInteger(n) && n >= 1 && n <= totalChunks)
   );
 
-  const chunks = await buildAsrAudioChunks(localAudioPath, seekAudioPath, tempDir, audioDurationSec, logger, {
+  const chunks = await buildAsrAudioChunks(seekAudioPath, tempDir, audioDurationSec, logger, {
     skipChunkIndexes,
   });
 
@@ -1653,15 +1603,11 @@ async function main() {
         sourceOptions = ['-protocol_whitelist', 'file'];
       }
     }
-    const audioArgs = ['-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', '16000'];
-    await runFFmpegWithProgress(
-      [
-        '-y', ...sourceOptions, '-i', audioSource,
-        ...audioArgs, '-c:a', 'pcm_s16le', seekAudioPath,
-        ...(!existingAudio ? [...audioArgs, '-c:a', 'libmp3lame', '-b:a', '32k', localAudioPath] : []),
-      ],
-      { durationSec: await probeMediaDuration(audioSource, sourceOptions), stepLabel: 'เตรียมเสียงสำหรับถอดซับ', logger }
-    );
+    await prepareSubtitleAudio({
+      source: audioSource, sourceOptions, seekAudioPath,
+      cachePath: existingAudio ? null : localAudioPath,
+      durationSec: await probeMediaDuration(audioSource, sourceOptions), logger,
+    });
     if (audioSource === localVideoPath) await fs.promises.rm(localVideoPath, { force: true });
     if (sourceOptions.length) await fs.promises.rm(path.dirname(audioSource), { recursive: true, force: true });
     const audioDurationSec = await probeMediaDuration(seekAudioPath) || await probeMediaDuration(localAudioPath);
@@ -1683,13 +1629,13 @@ async function main() {
     // 3. Generate AI Subtitles via Gemini (Strict gemini-3.5-transcribe ASR with OneDrive Checkpoint + gemini-4-neon Translation)
     currentPhase = 'asr';
     const subResult = await generateSubtitlesWithGemini(
-      localAudioPath,
+      seekAudioPath,
       sourceLangMeta,
       CUSTOM_PROMPT,
       tempDir,
       audioDurationSec,
       logger,
-      { seekAudioPath, driveId, streamFolderId, vidNum }
+      { driveId, streamFolderId, vidNum }
     );
     currentPhase = 'upload';
     const {
