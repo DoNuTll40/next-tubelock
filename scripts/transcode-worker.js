@@ -14,6 +14,7 @@
 
 import { openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
+import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -52,15 +53,16 @@ const RAW_FILE_NAME = process.env.RAW_FILE_NAME || process.argv[3];
 const VIDEO_TITLE = process.env.VIDEO_TITLE || process.argv[4] || 'Untitled Video';
 const VERSION_ID = (process.env.VERSION_ID || '').trim();
 
-const LANE_TIERS = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
+const LANE_TIERS = { fast_sd: 144, hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
 const SHARDED_LANES = {
+    fast_sd: { number: 1, shortRes: 'SD', title: 'SD + Storyboard' },
     hd: { number: 2, shortRes: '720p', title: '720p HD' },
     fhd: { number: 3, shortRes: '1080p', title: '1080p FHD' },
     qhd: { number: 4, shortRes: '2K', title: '1440p 2K' },
     uhd: { number: 5, shortRes: '4K', title: '2160p 4K' },
 };
 const VALID_LANES = new Set([
-    'all', 'fast_sd', 'finalize',
+    'all', 'sd_extras', 'finalize',
     ...Object.keys(SHARDED_LANES).flatMap((lane) => [lane, `plan_${lane}`, `merge_${lane}`]),
 ]);
 const RAW_LANE = (process.env.TRANSCODE_LANE || 'all').trim().toLowerCase();
@@ -112,7 +114,7 @@ const ACTIVE_SHARD =
 const UPLOAD_CONCURRENCY = ACTIVE_SHARD ? 2 : IS_PARALLEL_LANE ? 3 : 8;
 
 const LANE_DISPLAY_LABELS = {
-    fast_sd: 'HLS Lane 1 (SD + Hi-Res)',
+    sd_extras: 'Hi-Res / Dolby',
     finalize: 'HLS Finalize',
     all: 'HLS Engine',
 };
@@ -2313,6 +2315,111 @@ async function publishAtmosAudio({ driveId, streamFolderId, hlsOutputDir, rawFil
 }
 
 /** Lane 1 publishes SD video and optional source audio and video renditions. */
+async function prepareSdPreview({ rawFilePath, hlsOutputDir, meta }) {
+    const { duration, srcWidth, srcHeight } = meta;
+    const sdToneMapChain = meta.isHdr ? ',' + buildHdrToSdrToneMapChain(meta) : '';
+    // Best-effort Hover Preview Reel (preview.mp4: 8-12 real moving highlight clips across 6% -> 92%)
+    try {
+        const previewPath = path.join(hlsOutputDir, PREVIEW_FILE_NAME);
+        const previewInfo = await generateHoverPreviewReel({
+            rawFilePath,
+            outputPath: previewPath,
+            duration,
+            srcWidth,
+            srcHeight,
+            sdToneMapChain,
+        });
+        if (previewInfo) {
+            const kb = (previewInfo.bytes / 1024).toFixed(0);
+            await logger.log(
+                `🎞️ สร้าง Hover Preview Reel (${PREVIEW_FILE_NAME}) สำเร็จ: ${previewInfo.clipCount} ช่วง × ${previewInfo.clipDurationSec}s = ${previewInfo.totalDurationSec}s (${previewInfo.width}×${previewInfo.height} • ${kb} KB ใน ${previewInfo.elapsedSec}s)`,
+                { level: 'success', toDb: true }
+            );
+        }
+    } catch (previewErr) {
+        await logger.log(`⚠️ สร้าง ${PREVIEW_FILE_NAME} ไม่สำเร็จ (ข้ามได้ไม่กระทบ HLS): ${previewErr.message}`, { level: 'warn', toDb: false });
+    }
+}
+
+async function finishSdExtras({ driveId, streamFolderId, streamFolderName, masterPlaylistPath, rawFilePath, hlsOutputDir, meta }) {
+    const { srcWidth, srcHeight, isHdr, audioChannels, audioLayout } = meta;
+    const hasSourceRendition = Boolean(meta.dolbyVision?.supported || meta.hasAtmos);
+    const afterAudio = hasSourceRendition ? 'กำลังเตรียม Dolby' : 'Lane 1 เสร็จสมบูรณ์';
+    const size144 = getRenditionDimensions(srcWidth, srcHeight, 144);
+    const plan144 = getRenditionBitratePlan({ width: srcWidth, height: srcHeight, sourceVideoBitrateBps: meta.videoBitrate ?? meta.bitrate }, 144);
+    // SMART HI-RES LOSSLESS AUDIO EXPORT (Runs after SD passes so 144p instant READY is never delayed!)
+    if (meta.hiResEligible) {
+        const hiResInfo = await exportAndUploadHiResAudio({
+            driveId,
+            streamFolderId,
+            hlsOutputDir,
+            rawFilePath,
+            meta,
+        });
+        if (hiResInfo) {
+            const mergedWithHiRes = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
+                {
+                    name: '144p',
+                    ...size144,
+                    tier: 144,
+                    bitrate: plan144.manifestBitrate,
+                    is_hdr: false,
+                    is_fmp4: isHdr,
+                    hdr_type: null,
+                    audio_channels: audioChannels,
+                    audio_layout: audioLayout,
+                    hires_audio: hiResInfo,
+                },
+            ]);
+            const readyNames = mergedWithHiRes.map((q) => q.name).join(', ');
+            await updateLaneProgress({
+                lane: 'fast_sd',
+                lanePct: hasSourceRendition ? 97 : 100,
+                status: 'READY',
+                stageDetail: `⚡ พร้อมรับชม (${readyNames}) + 🎧 Hi-Res ${hiResInfo.format.toUpperCase()} • ${afterAudio}`,
+                invalidateCache: true,
+            });
+        } else {
+            await updateLaneProgress({
+                lane: 'fast_sd',
+                lanePct: hasSourceRendition ? 97 : 100,
+                status: 'READY',
+                stageDetail: `⚡ พร้อมรับชม • ${afterAudio}`,
+            });
+        }
+    }
+    await publishDolbyVisionRendition({ driveId, streamFolderId, hlsOutputDir, rawFilePath, meta });
+    await publishAtmosAudio({ driveId, streamFolderId, hlsOutputDir, rawFilePath, meta });
+}
+
+async function runSdSlice(ctx, shard) {
+    const { meta, rawFilePath, hlsOutputDir, driveId, streamFolderId } = ctx;
+    const plan = sdSliceArgs({
+        input: rawFilePath, meta, shard, audio: buildAudioEncodeArgs(meta),
+        keyframes: buildHlsKeyframeArgs(meta, true),
+        toneMap: meta.isHdr ? ',' + buildHdrToSdrToneMapChain(meta) : '',
+    });
+    const label = 'SD + Storyboard ' + shard.label;
+    await logger.log(label + ' • ' + formatTime(shard.startSec) + '–' + formatTime(shard.startSec + plan.seconds));
+    let lastUpdate = 0;
+    const completed = Number(process.env.SD_COMPLETED || 0);
+    await runFFmpeg(plan.args, sec => {
+        if (Date.now() - lastUpdate < 15000) return;
+        lastUpdate = Date.now();
+        const fraction = Math.min(1, sec / plan.seconds);
+        updateLaneProgress({
+            lane: 'fast_sd', lanePct: 15 + Math.floor(80 * (completed + fraction) / shard.count),
+            status: 'TRANSCODING', stageDetail: label + ' • ช่วงนี้ ' + Math.floor(fraction * 100) + '%',
+        }).catch(error => console.warn(error.message));
+    }, label, plan.seconds, { cwd: hlsOutputDir });
+    const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID);
+    if (shard.index === 0) {
+        await prepareSdPreview(ctx);
+        if (fs.existsSync(path.join(hlsOutputDir, PREVIEW_FILE_NAME))) files.push(PREVIEW_FILE_NAME);
+    }
+    await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, files, true, label);
+}
+
 async function runLaneFastSd({
     driveId,
     streamFolderId,
@@ -2322,6 +2429,7 @@ async function runLaneFastSd({
     hlsOutputDir,
     meta,
     runnerSpecs,
+    shard = null,
 }) {
     const {
         srcWidth,
@@ -2424,7 +2532,7 @@ async function runLaneFastSd({
             lane: 'fast_sd',
             lanePct: 15,
             status: 'PROCESSING',
-            stageDetail: `วิเคราะห์สเปกสำเร็จ: ${srcWidth}x${srcHeight} (${resolutionLabel}), ${duration}s, ${fps}fps • เริ่มหั่นขนาน 5 เครื่อง`,
+            stageDetail: `วิเคราะห์สเปกสำเร็จ: ${srcWidth}x${srcHeight} (${resolutionLabel}), ${duration}s, ${fps}fps • เริ่มหั่นตามคิว`,
             invalidateCache: shouldPromotePosterUrl,
             extra: {
                 duration,
@@ -2440,6 +2548,10 @@ async function runLaneFastSd({
             },
         }),
     ]);
+
+    if (shard) {
+        return runSdSlice({ meta, rawFilePath, hlsOutputDir, driveId, streamFolderId }, shard);
+    }
 
     // PASS 1: Single-Pass (144p H.264 SDR + Two-Tier Storyboards SD & HD Simultaneously!)
     // On HDR sources, 144p/360p/480p/720p are Hable tone-mapped H.264 SDR in fMP4 so 144p unlocks in ~30s and SDR displays have zero lag!
@@ -2593,27 +2705,7 @@ async function runLaneFastSd({
         );
     }
 
-    // Best-effort Hover Preview Reel (preview.mp4: 8-12 real moving highlight clips across 6% -> 92%)
-    try {
-        const previewPath = path.join(hlsOutputDir, PREVIEW_FILE_NAME);
-        const previewInfo = await generateHoverPreviewReel({
-            rawFilePath,
-            outputPath: previewPath,
-            duration,
-            srcWidth,
-            srcHeight,
-            sdToneMapChain,
-        });
-        if (previewInfo) {
-            const kb = (previewInfo.bytes / 1024).toFixed(0);
-            await logger.log(
-                `🎞️ สร้าง Hover Preview Reel (${PREVIEW_FILE_NAME}) สำเร็จ: ${previewInfo.clipCount} ช่วง × ${previewInfo.clipDurationSec}s = ${previewInfo.totalDurationSec}s (${previewInfo.width}×${previewInfo.height} • ${kb} KB ใน ${previewInfo.elapsedSec}s)`,
-                { level: 'success', toDb: true }
-            );
-        }
-    } catch (previewErr) {
-        await logger.log(`⚠️ สร้าง ${PREVIEW_FILE_NAME} ไม่สำเร็จ (ข้ามได้ไม่กระทบ HLS): ${previewErr.message}`, { level: 'warn', toDb: false });
-    }
+    await prepareSdPreview({ rawFilePath, hlsOutputDir, meta });
 
     const pass1Files = fs.readdirSync(hlsOutputDir).filter(
         (f) => f !== 'master.m3u8' && (f.includes('144p') || f.includes('thumbnails') || f.startsWith('sprite_') || f === PREVIEW_FILE_NAME)
@@ -2807,49 +2899,7 @@ async function runLaneFastSd({
         });
     }
 
-    // SMART HI-RES LOSSLESS AUDIO EXPORT (Runs after SD passes so 144p instant READY is never delayed!)
-    if (meta.hiResEligible) {
-        const hiResInfo = await exportAndUploadHiResAudio({
-            driveId,
-            streamFolderId,
-            hlsOutputDir,
-            rawFilePath,
-            meta,
-        });
-        if (hiResInfo) {
-            const mergedWithHiRes = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
-                {
-                    name: '144p',
-                    ...size144,
-                    tier: 144,
-                    bitrate: plan144.manifestBitrate,
-                    is_hdr: false,
-                    is_fmp4: isHdr,
-                    hdr_type: null,
-                    audio_channels: audioChannels,
-                    audio_layout: audioLayout,
-                    hires_audio: hiResInfo,
-                },
-            ]);
-            const readyNames = mergedWithHiRes.map((q) => q.name).join(', ');
-            await updateLaneProgress({
-                lane: 'fast_sd',
-                lanePct: hasSourceRendition ? 97 : 100,
-                status: 'READY',
-                stageDetail: `⚡ พร้อมรับชม (${readyNames}) + 🎧 Hi-Res ${hiResInfo.format.toUpperCase()} • ${afterAudio}`,
-                invalidateCache: true,
-            });
-        } else {
-            await updateLaneProgress({
-                lane: 'fast_sd',
-                lanePct: hasSourceRendition ? 97 : 100,
-                status: 'READY',
-                stageDetail: `⚡ พร้อมรับชม • ${afterAudio}`,
-            });
-        }
-    }
-    await publishDolbyVisionRendition({ driveId, streamFolderId, hlsOutputDir, rawFilePath, meta });
-    await publishAtmosAudio({ driveId, streamFolderId, hlsOutputDir, rawFilePath, meta });
+    await finishSdExtras({ driveId, streamFolderId, streamFolderName, masterPlaylistPath, rawFilePath, hlsOutputDir, meta });
 }
 
 /**
@@ -3160,6 +3210,8 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     let isHdr = false;
     let resolvedVia = '';
 
+    let extras = false;
+    let sourceCodec = 'unknown';
     let copy = false;
     // Probe the complete virtual file, including indexes stored in the final part.
     if (rawSource.downloadUrl) {
@@ -3176,6 +3228,8 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
                 fps = Number(remoteMeta.fps) || 30;
                 isHdr = Boolean(remoteMeta.isHdr);
                 copy = remoteMeta.copyTier === tier;
+                sourceCodec = remoteMeta.sourceCodec;
+                extras = Boolean(remoteMeta.hiResEligible || remoteMeta.hasAtmos || remoteMeta.dolbyVision?.supported);
                 resolvedVia = 'remote-ffprobe';
             }
         } catch (_) { } finally { reader?.close(); }
@@ -3190,7 +3244,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
 
     // 2. Multi-part upload (or remote probe missed): inspect DB probe_meta or existing metadata (e.g. re-run)
     const needsDuration = !durationSec && supportsRendition(srcWidth, srcHeight, tier);
-    if (!srcWidth || !srcHeight || needsDuration) {
+    if (targetLane !== 'fast_sd' && (!srcWidth || !srcHeight || needsDuration)) {
         const maxWaitMs = ONLY_LANE ? 10_000 : 10 * 60 * 1000;
         const deadline = Date.now() + maxWaitMs;
         while (Date.now() <= deadline) {
@@ -3230,7 +3284,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     }
 
     // Without a trustworthy duration, use one runner instead of guessing cuts.
-    if (srcWidth && srcHeight && !supportsRendition(srcWidth, srcHeight, tier)) {
+    if (targetLane !== 'fast_sd' && srcWidth && srcHeight && !supportsRendition(srcWidth, srcHeight, tier)) {
         await logger.log(
             `⏭️ [${shortRes} Planner] ข้าม ${laneTitle} เนื่องจากต้นฉบับ ${srcWidth}x${srcHeight} ต่ำกว่า ${tier}p (${resolvedVia})`
         );
@@ -3247,14 +3301,20 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
         return;
     }
 
-    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps, guardJobDuration: true, queueSlices: process.env.TRANSCODE_QUEUE === '1', maxShards: copy ? 1 : undefined });
+    const sourceEdge = Math.max(srcWidth, srcHeight);
+    const rateKey = [targetLane, sourceCodec, getSourceResolutionLabel(srcWidth, srcHeight), fps >= 48 ? 60 : 30, isHdr ? 'HDR' : 'SDR'].join(':');
+    const measuredSpeed = Number(JSON.parse(process.env.TRANSCODE_RATES || '{}')[rateKey]) || 0;
+    const plan = computeLaneShardPlan({
+        lane: targetLane, durationSec, isHdr, fps, sourceEdge, measuredSpeed, guardJobDuration: true,
+        queueSlices: process.env.TRANSCODE_QUEUE === '1', maxShards: copy ? 1 : undefined,
+    });
     const matrix = plan.shards.map((s) => ({
         index: s.index,
         count: s.count,
         label: s.label,
         startSec: s.startSec,
         endSecStr: s.endSec != null ? String(s.endSec) : '',
-        durationSec: s.durationSec,
+        durationSec: s.durationSec, rateKey, extras: targetLane === 'fast_sd' && extras,
     }));
 
     const fpsTag = Math.round(fps || 30) > 0 ? ` ${Math.round(fps)}fps` : '';
@@ -3300,7 +3360,8 @@ async function fetchStreamJsonFile(driveId, streamFolderId, fileName) {
  */
 async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane = 'uhd' }) {
     const baseQuality = `${LANE_TIERS[targetLane]}p`;
-    const candidateQualities = [baseQuality, `${baseQuality}_hdr`];
+    const sd = targetLane === 'fast_sd';
+    const candidateQualities = sd ? [baseQuality] : [baseQuality, `${baseQuality}_hdr`];
     const { shortRes, title: displayRes } = SHARDED_LANES[targetLane];
 
     await ensureDbSchemaOnce();
@@ -3326,7 +3387,7 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
     for (const qualityName of candidateQualities) {
         // Dual-range inputs produce an SDR fMP4 rendition AND a matching HDR
         // rendition. Ordinary SDR inputs use TS and have no HDR shards.
-        if (qualityName !== baseQuality && !qualitiesToRegister[0].is_fmp4) break;
+        if (!sd && qualityName !== baseQuality && !qualitiesToRegister[0].is_fmp4) break;
         const fetched = [];
         for (let start = 0; start < SHARD_COUNT; start += 6) {
             fetched.push(...await Promise.all(
@@ -3343,6 +3404,21 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
             }
             return shard;
         });
+        if (sd) {
+            const { sdTiers, videoMeta } = manifests[0];
+            let next = 0;
+            for (const manifest of manifests) {
+                if (manifest.startSec !== next || manifest.startSec % 500 ||
+                    JSON.stringify(manifest.sdTiers) !== JSON.stringify(sdTiers)) {
+                    throw Error('Inconsistent SD shard boundaries or renditions');
+                }
+                next += manifest.seconds;
+            }
+            if (next !== videoMeta.duration) throw Error('Incomplete storyboard coverage');
+            if (qualityName === baseQuality) {
+                candidateQualities.push(...sdTiers.slice(1).map(t => t + 'p'));
+            }
+        }
         const mergedPlaylist = mergeHlsShardManifests(manifests);
         const outPlaylistName = `${qualityName}.m3u8`;
         const outPlaylistPath = path.join(hlsOutputDir, outPlaylistName);
@@ -3358,6 +3434,17 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
     }
 
     // Validate every required shard before replacing any published playlist.
+    if (sd) {
+        for (const [suffix, grid, width] of [['_sd', 10, 160], ['_hd', 5, 320], ['', 10, 160]]) {
+            const name = 'thumbnails' + suffix + '.vtt';
+            const file = path.join(hlsOutputDir, name);
+            fs.writeFileSync(file, generateWebVTT({
+                duration: latestVideoMeta.duration, cols: grid, rows: grid,
+                width, height: width * 9 / 16, prefix: 'sprite' + suffix + '_',
+            }));
+            await uploadFileToOneDrive(driveId, streamFolderId, name, file);
+        }
+    }
     for (const quality of qualitiesToRegister) {
         const name = `${quality.name}.m3u8`;
         await uploadFileToOneDrive(driveId, streamFolderId, name, path.join(hlsOutputDir, name));
@@ -3393,6 +3480,7 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
             hls_folder_path: `/streams/${streamFolderName}`,
             master_playlist_path: masterPlaylistPath,
             ...(latestVideoMeta || {}),
+            ...(sd ? { storyboard_vtt_path: `/streams/${streamFolderName}/thumbnails.vtt` } : {}),
         },
     });
     await logger.log(
@@ -3411,6 +3499,9 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
     await ensureDbSchemaOnce();
 
     const laneResults = {
+        plan_fast_sd: process.env.LANE_PLAN_FAST_SD_RESULT || 'success',
+        merge_fast_sd: process.env.LANE_MERGE_FAST_SD_RESULT || 'success',
+        sd_extras: process.env.LANE_SD_EXTRAS_RESULT || 'success',
         fast_sd: (process.env.LANE_FAST_SD_RESULT || 'success').trim().toLowerCase(),
         hd: (process.env.LANE_HD_RESULT || 'success').trim().toLowerCase(),
         plan_hd: process.env.LANE_PLAN_HD_RESULT || 'success',
@@ -3587,7 +3678,7 @@ async function main() {
             `🎬 เริ่ม ${LANE_DISPLAY_LABELS[TRANSCODE_LANE]} #${vidNum}${versionNum ? ` (Version #${versionNum})` : ''} บน ${runnerSpecs.cpuModel} (${runnerSpecs.cpuCores} Cores, Disk ${runnerSpecs.diskSpace})`
         );
 
-        if (TRANSCODE_LANE === 'fast_sd' || TRANSCODE_LANE === 'all') {
+        if ((TRANSCODE_LANE === 'fast_sd' && !SHARD_INDEX) || TRANSCODE_LANE === 'all') {
             await updateLaneProgress({
                 lane: 'fast_sd',
                 lanePct: 5,
@@ -3610,7 +3701,7 @@ async function main() {
 
         // Fast remote ffprobe pre-check for Lane 2 (720p), Lane 3 (1080p), Lane 4 (2K) & Lane 5 (4K):
         // Avoid downloading multi-GB raw files when source resolution is below this lane's threshold!
-        const laneTier = LANE_TIERS[TRANSCODE_LANE];
+        const laneTier = TRANSCODE_LANE === 'fast_sd' && !ACTIVE_SHARD ? null : LANE_TIERS[TRANSCODE_LANE];
         let remoteProbe;
         if (laneTier && downloadUrl) {
             try {
@@ -3625,7 +3716,7 @@ async function main() {
                 reader?.close();
                 reader = null;
             }
-            if (remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
+            if (TRANSCODE_LANE !== 'fast_sd' && remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
                 await logger.log(
                     `⏭️ ข้าม ${LANE_DISPLAY_LABELS[TRANSCODE_LANE]} โดยไม่ต้องดาวน์โหลด (ต้นฉบับ ${remoteMeta.srcWidth}x${remoteMeta.srcHeight} ต่ำกว่า ${laneTier}p)`
                 );
@@ -3697,8 +3788,11 @@ async function main() {
             runnerSpecs,
         };
 
-        if (TRANSCODE_LANE === 'fast_sd') {
-            await runLaneFastSd(laneCtx);
+        if (TRANSCODE_LANE === 'sd_extras') {
+            await finishSdExtras(laneCtx);
+        } else if (TRANSCODE_LANE === 'fast_sd') {
+            if (ACTIVE_SHARD?.index) await runSdSlice(laneCtx, ACTIVE_SHARD);
+            else await runLaneFastSd({ ...laneCtx, shard: ACTIVE_SHARD });
         } else if (TRANSCODE_LANE === 'hd') {
             await runLaneHd(laneCtx);
         } else if (TRANSCODE_LANE === 'fhd') {

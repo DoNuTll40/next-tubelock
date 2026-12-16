@@ -110,7 +110,7 @@ if (mode === 'enqueue') {
       success = true;
     } finally {
       await dispatch(await change((state, now) => {
-        finish(state, ticket, success, shards);
+        finish(state, ticket, success, shards, now);
         return replenish(state, now);
       }));
     }

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { parseOnlyLanes } from '../src/lib/uhdShards.mjs';
 
-export const capacity = 20;
-const tiers = ['hd', 'fhd', 'qhd', 'uhd'];
+// Leave four of the 20 hosted runners available for non-transcode jobs.
+export const capacity = 16;
+const tiers = ['fast_sd', 'hd', 'fhd', 'qhd', 'uhd'];
 const minute = 60000;
 
 export function enqueue(state, env) {
@@ -16,15 +17,15 @@ export function enqueue(state, env) {
     c.superseded = true;
     c.todo = [];
   }
-  const todo = ['fast_sd', ...tiers].filter(l => !lanes.length || lanes.includes(l))
-    .map(l => ({ lane: l === 'fast_sd' ? l : 'plan_' + l }));
+  const todo = tiers.filter(l => !lanes.length || lanes.includes(l))
+    .map(l => ({ lane: 'plan_' + l }));
   state.clips.push({ id, key, video: env.VIDEO_ID, version: env.VERSION_ID || '',
     raw: env.RAW_FILE_NAME, only: env.ONLY_LANE || '', todo, failures: [] });
 }
 
 function priority(lane) {
-  if (lane === 'fast_sd' || lane === 'plan_hd' || lane === 'merge_hd') return 0;
-  if (lane === 'hd') return 1;
+  if (['plan_fast_sd', 'plan_hd', 'merge_fast_sd', 'merge_hd'].includes(lane)) return 0;
+  if (lane === 'fast_sd' || lane === 'hd') return 1;
   if (lane === 'finalize' || lane.startsWith('merge_')) return 2;
   if (lane.startsWith('plan_')) return 3;
   return 4;
@@ -39,15 +40,20 @@ function running(state, clip) {
 export function claim(state, ticket, now, owner) {
   const slot = state.slots.find(s => s.ticket === ticket);
   if (!slot || slot.task) return null;
+  // Drain tickets issued by the old 20-slot scheduler without killing jobs.
+  if (state.slots.filter(s => s.task).length >= capacity) {
+    state.slots.splice(state.slots.indexOf(slot), 1);
+    return null;
+  }
   let best;
   for (const clip of state.clips) {
     if (!clip.todo.length || state.clips.some(c => c.key === clip.key && c.superseded)) continue;
     const live = running(state, clip);
     for (const task of clip.todo) {
       const laneCount = live.filter(s => s.task.lane === task.lane).length;
-      // A new clip gets both initial 720p slices before high tiers. Extra
-      // slices for very long inputs share spare capacity with the other tiers.
-      const rank = task.lane === 'hd' && laneCount >= 2 ? 4 : priority(task.lane);
+      // Prefer the first three SD and two HD slices, then share idle slots.
+      const preferred = task.lane === 'fast_sd' ? 3 : task.lane === 'hd' ? 2 : Infinity;
+      const rank = laneCount >= preferred ? 4 : priority(task.lane);
       const score = rank * 10000 + live.length * 100 + laneCount;
       if (!best || score < best.score) best = { clip, task, score };
     }
@@ -58,18 +64,27 @@ export function claim(state, ticket, now, owner) {
   }
   const { clip, task } = best;
   clip.todo.splice(clip.todo.indexOf(task), 1);
-  Object.assign(slot, { clip: clip.id, task, owner, expires: now + 365 * minute });
-  return { clip, task };
+  Object.assign(slot, { clip: clip.id, task, owner, started: now, expires: now + 365 * minute });
+  return { clip, task, rates: state.rates };
 }
 
-export function finish(state, ticket, success, shards = []) {
+export function finish(state, ticket, success, shards = [], now) {
   const slot = state.slots.find(s => s.ticket === ticket);
   if (!slot?.task) return;
   state.slots.splice(state.slots.indexOf(slot), 1);
   const clip = state.clips.find(c => c.id === slot.clip);
   if (clip.superseded) return;
   const { lane, count } = slot.task;
+  const { rateKey, durationSec, index } = slot.task;
+  // Measure the full slice including downloads and uploads, excluding the
+  // short tail and unrelated setup work. Never train on copies or failures.
+  if (success && rateKey && count > 1 && index < count - 1 && now > slot.started && durationSec > 0) {
+    const speed = durationSec * 1000 / (now - slot.started);
+    state.rates ??= {};
+    state.rates[rateKey] = (state.rates[rateKey] ?? speed) * 0.75 + speed * 0.25;
+  }
   if (!success) clip.failures.push(lane);
+  if (lane === 'fast_sd' && count > 1 && success) clip.sdCompleted = (clip.sdCompleted || 0) + 1;
   if (lane === 'finalize') {
     state.clips.splice(state.clips.indexOf(clip), 1);
     return;
@@ -80,8 +95,9 @@ export function finish(state, ticket, success, shards = []) {
   const live = running(state, clip);
   if (tiers.includes(lane) && count > 1 && !clip.failures.includes(lane) &&
       !clip.todo.some(t => t.lane === lane) && !live.some(s => s.task.lane === lane)) {
-    clip.todo.push({ lane: 'merge_' + lane, count });
+    clip.todo.push({ lane: 'merge_' + lane, count, extras: slot.task.extras });
   }
+  if (success && lane === 'merge_fast_sd' && slot.task.extras) clip.todo.push({ lane: 'sd_extras' });
   if (!clip.todo.length && !live.length) clip.todo.push({ lane: 'finalize' });
 }
 
@@ -104,9 +120,11 @@ export function replenish(state, now) {
   return tickets;
 }
 
-export function workerEnv({ clip, task }) {
+export function workerEnv({ clip, task, rates }) {
   return {
+    TRANSCODE_RATES: task.lane.startsWith('plan_') ? JSON.stringify(rates || {}) : '{}',
     TRANSCODE_QUEUE: '1', VIDEO_ID: clip.video, VERSION_ID: clip.version, RAW_FILE_NAME: clip.raw,
+    SD_COMPLETED: String(clip.sdCompleted || 0),
     ONLY_LANE: clip.only, TRANSCODE_RUN_ID: clip.id, TRANSCODE_LANE: task.lane,
     SHARD_INDEX: String(task.index ?? 0), SHARD_COUNT: String(task.count ?? 1),
     SHARD_START: String(task.startSec ?? 0), SHARD_END: task.endSecStr || '',

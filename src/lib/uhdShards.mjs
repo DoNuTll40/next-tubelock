@@ -9,6 +9,7 @@ export const DEFAULT_MAX_QHD_SHARDS = 6;
 export const DEFAULT_MAX_UHD_SHARDS = 8;
 
 const LANE_SHARD_PROFILES = {
+  fast_sd: { defaultMaxShards: 96 },
   hd: { defaultMaxShards: 2 },
   fhd: {
     defaultMaxShards: DEFAULT_MAX_FHD_SHARDS,
@@ -78,6 +79,8 @@ export function computeLaneShardPlan({
   maxShards,
   guardJobDuration = false,
   queueSlices = false,
+  measuredSpeed = 0,
+  sourceEdge = 0,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
 } = {}) {
   const requestedLane = String(lane).trim().toLowerCase();
@@ -88,6 +91,24 @@ export function computeLaneShardPlan({
   const limit = normalizedLane === 'hd' ? 2 : normalizedLane === 'fhd' ? DEFAULT_MAX_FHD_SHARDS : 12;
   const cap = Math.max(1, Math.min(limit, Math.floor(Number(maxShards) || profile.defaultMaxShards)));
   const isHighFps = Number(fps) >= 48;
+  // 22 minutes of work at the observed source seconds / wall second.
+  // Limit calibration to plausible spans and retain the long-job guard.
+  const learned = measuredSpeed > 0 ? Math.min(5400, Math.max(120, measuredSpeed * 1320)) : 0;
+  if (normalizedLane === 'fast_sd') {
+    // Each SD sheet covers 100 * 5s, four HD sheets and 125 HLS segments.
+    const initial = sourceEdge >= 3840 ? 1000 : sourceEdge >= 2560 ? 1500 : 2500;
+    const seconds = learned || initial / (isHighFps ? 2 : 1) / (isHdr ? 2 : 1);
+    const span = Math.max(500, Math.round(seconds / 500) * 500, Math.ceil(duration / 96 / 500) * 500);
+    // Fold a tiny final slice into its predecessor, keeping all cuts aligned.
+    const count = Math.max(1, Math.ceil((duration - Math.min(120, span / 5)) / span));
+    const shards = Array.from({ length: count }, (_, index) => {
+      const startSec = index * span;
+      const endSec = index + 1 === count ? null : startSec + span;
+      return { index, count, startSec, endSec, durationSec: (endSec ?? duration) - startSec,
+        label: `${index + 1}/${count}` };
+    });
+    return { lane: normalizedLane, shardCount: count, isSharded: count > 1, isHighFps, shards };
+  }
 
   const timing = normalizedLane === 'hd'
     ? { singleThresholdSec: 0, targetPerShardSec: Math.max(1, duration / 2) }
@@ -99,7 +120,7 @@ export function computeLaneShardPlan({
   // Leave frequent hand-off points for new uploads. Preserve stream copy
   // (one job), unknown durations and the existing minimum segment lengths.
   const sliceMinutes = { hd: 30, fhd: 18, qhd: 12, uhd: 8 }[normalizedLane];
-  const span = sliceMinutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
+  const span = learned || sliceMinutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
   const queued = queueSlices ? Math.min(96, Math.ceil(duration / span)) : 1;
   if (duration <= 0 || (duration <= singleThresholdSec && queued <= 1) || cap === 1) {
     return {
@@ -126,7 +147,8 @@ export function computeLaneShardPlan({
   const minutes = { hd: 180, fhd: 120, qhd: 60, uhd: 36 }[normalizedLane];
   const safeSpan = minutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
   const guardCount = guardJobDuration ? Math.min(64, Math.ceil(duration / safeSpan)) : 1;
-  const desiredCount = Math.max(queued, guardCount, Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
+  const desiredCount = Math.max(queued, guardCount, queueSlices && learned ? 2 :
+    Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
   const rawSpan = duration / desiredCount;
   const align = (sec) => Math.max(segDur, Math.round(sec / segDur) * segDur);
 

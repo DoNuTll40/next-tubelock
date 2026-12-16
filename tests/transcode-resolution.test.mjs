@@ -139,7 +139,7 @@ test('the fast SD worker includes 240p for <=720p sources after unlocking 144p',
       const topSdTier = expectedSdTiers[expectedSdTiers.length - 1];
       const name = `${topSdTier}p`;
       const worker = loadWorkerFunctions([
-        'runLaneFastSd', 'normalizeQualitiesList', 'readRunQualitiesFromDb',
+        'runLaneFastSd', 'prepareSdPreview', 'finishSdExtras', 'normalizeQualitiesList', 'readRunQualitiesFromDb',
         'registerQualitiesAndPublishMaster', 'buildMasterM3U8', 'buildHlsKeyframeArgs',
       ], {
         path,
@@ -317,7 +317,7 @@ test('720p planner selects one native copy or two encodes at the bitrate boundar
     RAW_FILE_NAME: 'source.mp4', ensureDbSchemaOnce: async () => {}, getGraphToken: async () => '',
     locateRawSourceOnOneDrive: async () => ({ downloadUrl: 'source.mp4' }),
     probeVideo: async () => ({ streams: [video], format: { duration: '14435' } }),
-    parseProbeMeta, supportsRendition, computeLaneShardPlan, formatTime: String,
+    parseProbeMeta, supportsRendition, getSourceResolutionLabel, computeLaneShardPlan, formatTime: String,
     logger: { log: async () => {} }, writeGithubOutput: data => { output = data; },
   });
   await runPlanShardedLane({ targetLane: 'hd' });
@@ -349,7 +349,7 @@ test('the 1080p planner emits GitHub matrix ranges for long sources and skips sm
     probeVideo: async () => meta,
     parseProbeMeta: (probe) => probe,
     supportsRendition,
-    computeLaneShardPlan,
+    getSourceResolutionLabel, computeLaneShardPlan,
     formatTime: String,
     logger: { log: async () => {} },
     updateLaneProgress: async () => {},
