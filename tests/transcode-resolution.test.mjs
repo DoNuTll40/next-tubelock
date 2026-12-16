@@ -1,4 +1,6 @@
-import { copyTier } from '../scripts/copy-hls.mjs';
+import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
+import { formatHevcCodec, readHevcConfiguration } from '../scripts/dolby-vision.mjs';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -41,6 +43,39 @@ const { parseProbeMeta } = loadWorkerFunctions(['parseProbeMeta'], {
   getDolbyVisionSource: () => null,
   resolveAudioProfile: () => ({}),
   extractHdr10Metadata: () => ({}),
+});
+
+test('HEVC native copy publishes decodable hvc1 fMP4 and retains codec after normalization', {
+  skip: !spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx265'),
+}, async t => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'hevc-copy-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const run = args => execFileSync('ffmpeg', ['-v', 'error', ...args], { cwd, encoding: 'utf8' });
+  run(['-f','lavfi','-i','testsrc2=s=1280x720:r=12:d=6','-f','lavfi','-i','sine=d=6',
+    '-c:v','libx265','-preset','ultrafast','-x265-params','log-level=error:pools=2',
+    '-g','24','-c:a','aac','input.mkv']);
+  let published;
+  const worker = loadWorkerFunctions(['runHighQualityPass', 'normalizeQualitiesList', 'buildMasterM3U8'], {
+    fs, path, getRenditionDimensions, copyHlsArgs, checkCopyPlaylist, formatHevcCodec, readHevcConfiguration,
+    buildAudioEncodeArgs: () => ['-c:a', 'aac'], buildHlsKeyframeArgs: () => [],
+    logger: { log: async () => {} }, updateLaneProgress: async () => {},
+    runFFmpeg: async args => {
+      assert.equal(args[args.indexOf('-c:v') + 1], 'copy');
+      run(args);
+    },
+    uploadBatchFilesAndCleanup: async () => {},
+    registerQualitiesAndPublishMaster: async (_drive, _folder, _dir, list) => (published = list),
+  });
+  await worker.runHighQualityPass({
+    lane: 'hd', tier: 720, qualityName: '720p', rawFilePath: 'input.mkv', hlsOutputDir: cwd,
+    meta: { srcWidth: 1280, srcHeight: 720, sourceCodec: 'hevc', copyTier: 720, duration: 6, audioChannels: 1 },
+  });
+  const qualities = worker.normalizeQualitiesList(published);
+  assert.equal(qualities[0].is_fmp4, true);
+  const master = worker.buildMasterM3U8(qualities);
+  assert.match(master, /CODECS="hvc1\.1\.[^"]+,mp4a\.40\.2",VIDEO-RANGE=SDR/);
+  fs.writeFileSync(path.join(cwd, 'master.m3u8'), master);
+  assert.match(run(['-i','master.m3u8','-map','0:v','-map','0:a','-progress','pipe:1','-f','null','-']), /frame=72\b/);
 });
 
 test('portrait sources qualify for the same HLS tiers as their landscape equivalents', () => {

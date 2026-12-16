@@ -759,6 +759,7 @@ function normalizeQualitiesList(rawList) {
             is_hdr: Boolean(item.is_hdr),
             is_fmp4: Boolean(item.is_fmp4 || item.is_hdr),
             hdr_type: item.hdr_type || null,
+            ...(item.hevc_codec ? { hevc_codec: item.hevc_codec } : {}),
             ...(item.hdr_codec ? { hdr_codec: item.hdr_codec } : {}),
             ...(item.dolby_vision ? { dolby_vision: item.dolby_vision } : {}),
             ...(item.atmos_audio ? { atmos_audio: item.atmos_audio } : {}),
@@ -794,6 +795,7 @@ async function registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOut
         is_hdr: Boolean(q.is_hdr),
         is_fmp4: Boolean(q.is_fmp4 || q.is_hdr),
         hdr_type: q.hdr_type || null,
+        ...(q.hevc_codec ? { hevc_codec: q.hevc_codec } : {}),
         ...(q.hdr_codec ? { hdr_codec: q.hdr_codec } : {}),
         ...(q.dolby_vision ? { dolby_vision: q.dolby_vision } : {}),
         ...(q.atmos_audio ? { atmos_audio: q.atmos_audio } : {}),
@@ -1790,6 +1792,9 @@ function buildMasterM3U8(qualities) {
             lines.push(
                 `#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate},AVERAGE-BANDWIDTH=${averageBandwidth},${resolution},FRAME-RATE=${fps.toFixed(3)},CODECS="${codecs}",SUPPLEMENTAL-CODECS="${supplementalCodecs}",VIDEO-RANGE=${videoRange}`
             );
+        } else if (q.hevc_codec) {
+            const codecs = q.audio_channels > 0 ? q.hevc_codec + ',mp4a.40.2' : q.hevc_codec;
+            lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate},${resolution},CODECS="${codecs}",VIDEO-RANGE=SDR`);
         } else if (q.is_hdr) {
             const videoRange = q.hdr_type === 'HLG' ? 'HLG' : 'PQ';
             if (q.hdr_codec === 'av01') {
@@ -1966,8 +1971,10 @@ async function runHighQualityPass({
         : '';
 
     const copy = !isShardedPass && !needsScale && !isHdr && meta.copyTier === tier;
+    const hevcInit = copy && meta.sourceCodec === 'hevc' ? initFileName : null;
+    let hevcCodec;
     await logger.log(
-        copy ? effectivePassLabel + ' • H.264 stream copy' : encodeAsHdr
+        copy ? effectivePassLabel + ' • ' + meta.sourceCodec + ' stream copy' : encodeAsHdr
             ? `⚡ ${effectivePassLabel}: กำลังหั่น ${qualityName} True HDR (${hdrType} • HEVC 10-bit hvc1 preset ${hevcPreset} + ${bitrateK}k • เสียง ${audioLabel}${shardInfoSuffix})...`
             : isHdr
                 ? `⚡ ${effectivePassLabel}: กำลังหั่น ${qualityName} SDR (H.264 fMP4 + Hable HDR→SDR Tone-Map + ${bitrateK}k • เสียง ${audioLabel}${shardInfoSuffix})...`
@@ -2058,12 +2065,17 @@ async function runHighQualityPass({
 
     if (copy) {
         try {
-            await execute(copyHlsArgs(rawFilePath, audioArgs, segmentPrefix, playlistFileName));
+            await execute(copyHlsArgs(rawFilePath, audioArgs, segmentPrefix, playlistFileName, hevcInit));
+            if (hevcInit) {
+                const init = fs.readFileSync(path.join(hlsOutputDir, hevcInit));
+                hevcCodec = formatHevcCodec(readHevcConfiguration(init));
+            }
             manifestBitrate = checkCopyPlaylist(hlsOutputDir, playlistFileName, duration);
         } catch (error) {
+            hevcCodec = null;
             await logger.log('Copy failed, encoding instead: ' + error.message, { level: 'warn' });
             for (const name of fs.readdirSync(hlsOutputDir)) {
-                if (name === playlistFileName || (name.startsWith(segmentPrefix) && name.endsWith('.ts'))) {
+                if (name === playlistFileName || name === hevcInit || (name.startsWith(segmentPrefix) && /\.(ts|m4s)$/.test(name))) {
                     fs.unlinkSync(path.join(hlsOutputDir, name));
                 }
             }
@@ -2156,7 +2168,8 @@ async function runHighQualityPass({
             tier,
             bitrate: manifestBitrate,
             is_hdr: encodeAsHdr,
-            is_fmp4: useFmp4,
+            is_fmp4: useFmp4 || Boolean(hevcCodec),
+            ...(hevcCodec ? { hevc_codec: hevcCodec } : {}),
             hdr_type: encodeAsHdr ? hdrType : null,
             hdr_codec: encodeAsHdr ? 'hevc' : null,
             audio_channels: audioChannels,

@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getRenditionDimensions, supportsRendition } from '../src/lib/transcodeResolution.mjs';
 
-const thresholds = { 720: 5, 1080: 10, 1440: 15, 2160: 25 };
+const thresholds = { 720: 5, 1080: 10, 1440: 15, 2160: 20 };
 
 export function copyTier(video, bps) {
-  if (video.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p' ||
-      !['Constrained Baseline', 'Baseline', 'Main', 'High'].includes(video.profile) ||
+  const avc = video.codec_name === 'h264' && video.pix_fmt === 'yuv420p' &&
+    ['Constrained Baseline', 'Baseline', 'Main', 'High'].includes(video.profile);
+  const hevc = video.codec_name === 'hevc' && ['Main', 'Main 10'].includes(video.profile) &&
+    ['yuv420p', 'yuv420p10le'].includes(video.pix_fmt);
+  if ((!avc && !hevc) ||
       !['progressive', 'unknown', undefined].includes(video.field_order) ||
       !['1:1', 'N/A', undefined].includes(video.sample_aspect_ratio)) return null;
   const { width, height } = video;
@@ -19,15 +22,16 @@ export function copyTier(video, bps) {
   return null;
 }
 
-export function copyHlsArgs(input, audioArgs, prefix, playlist) {
+export function copyHlsArgs(input, audioArgs, prefix, playlist, hevcInit = null) {
   return ['-y', '-xerror', '-i', input, '-map', '0:v:0', '-map', '0:a:0?',
-    '-c:v', 'copy', ...audioArgs, '-f', 'hls', '-hls_time', '4',
-    '-hls_playlist_type', 'vod', '-hls_segment_type', 'mpegts',
-    '-hls_flags', 'independent_segments', '-hls_segment_filename', prefix + '%03d.ts', playlist];
+    '-c:v', 'copy', ...(hevcInit ? ['-tag:v', 'hvc1'] : []), ...audioArgs, '-f', 'hls', '-hls_time', '4',
+    '-hls_playlist_type', 'vod', '-hls_segment_type', hevcInit ? 'fmp4' : 'mpegts',
+    ...(hevcInit ? ['-hls_fmp4_init_filename', hevcInit] : []),
+    '-hls_flags', 'independent_segments', '-hls_segment_filename', prefix + (hevcInit ? '%03d.m4s' : '%03d.ts'), playlist];
 }
 
 // The HLS muxer cuts on keyframes. Reject long GOPs and truncated output
-// before publishing. Declare measured TS bandwidth including audio and overhead.
+// before publishing. Declare measured segment bandwidth including audio and overhead.
 export function checkCopyPlaylist(dir, playlist, duration) {
   const text = fs.readFileSync(path.join(dir, playlist), 'utf8');
   let total = 0;
