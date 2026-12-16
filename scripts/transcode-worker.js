@@ -13,7 +13,7 @@
  */
 
 import { videoPlan, planExtras } from './video-plan.mjs';
-import { openRangeSource } from './range-source.mjs';
+import { downloadCopySource, openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
 import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
 import fs from 'node:fs';
@@ -3759,8 +3759,9 @@ async function main() {
         // Fast remote ffprobe pre-check for Lane 2 (720p), Lane 3 (1080p), Lane 4 (2K) & Lane 5 (4K):
         // Avoid downloading multi-GB raw files when source resolution is below this lane's threshold!
         const laneTier = TRANSCODE_LANE === 'fast_sd' && !ACTIVE_SHARD ? null : LANE_TIERS[TRANSCODE_LANE];
+        let copyToDisk = process.env.COPY_SOURCE === '1' && !ACTIVE_SHARD && laneTier >= 720;
         let remoteProbe;
-        if (laneTier && downloadUrl) {
+        if (!copyToDisk && laneTier && downloadUrl) {
             try {
                 reader = await openRangeSource(rawSource, async () =>
                     locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
@@ -3774,7 +3775,8 @@ async function main() {
             if (!remoteMeta.hasDimensions && reader?.deferredMs) {
                 throw Error('Source probe failed after OneDrive throttling, skipping full download');
             }
-            if (!remoteMeta.hasDimensions || (!ACTIVE_SHARD && remoteMeta.copyTier !== laneTier)) {
+            copyToDisk = !ACTIVE_SHARD && laneTier >= 720 && remoteMeta.copyTier === laneTier;
+            if (!remoteMeta.hasDimensions || copyToDisk) {
                 reader?.close();
                 reader = null;
             }
@@ -3788,7 +3790,7 @@ async function main() {
         }
 
         // Select work directory (/dev/shm for small files, freed NVMe SSD for large files)
-        tempDir = selectOptimalWorkDir(streamWorkKey, rawFileSize, TRANSCODE_LANE);
+        if (!copyToDisk) tempDir = selectOptimalWorkDir(streamWorkKey, rawFileSize, TRANSCODE_LANE);
         const rawFilePath = reader?.url || path.join(tempDir, 'raw_' + RAW_FILE_NAME);
         const hlsOutputDir = path.join(tempDir, 'hls');
         fs.mkdirSync(tempDir, { recursive: true });
@@ -3800,10 +3802,16 @@ async function main() {
 
         if (!reader && laneTier) {
             const disk = fs.statfsSync(tempDir);
-            if (disk.bavail * disk.bsize < rawFileSize) throw Error('Insufficient disk for full source download');
+            const required = copyToDisk ? 2 * rawFileSize + 1024 ** 3 : rawFileSize;
+            if (disk.bavail * disk.bsize < required) throw Error('Insufficient disk for full source download');
         }
         if (reader) await logger.log('Reading source via HTTP Range: ' + laneWorkTag);
-        else await downloadRawSourceFromOneDrive(rawSource, rawFilePath, {
+        else if (copyToDisk) {
+            await logger.log('Stream Copy: downloading to runner disk (max 2 connections)');
+            await downloadCopySource(rawSource, rawFilePath, async () =>
+                locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
+            await logger.log('Stream Copy: local source ready');
+        } else await downloadRawSourceFromOneDrive(rawSource, rawFilePath, {
             label: `ไฟล์ต้นฉบับ (${RAW_FILE_NAME})`,
             logger,
             stallTimeoutMs: 120000,

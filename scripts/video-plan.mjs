@@ -37,7 +37,7 @@ export function videoPlan(meta, only) {
       maxShards: copyTier === tiers[i] ? 1 : undefined,
     });
     result[lane] = { parallel: Math.min(slots, shards.length), count: shards.length,
-      matrix: shards.map(({ index, startSec, endSec, label }) => ({ index, startSec, endSec: endSec ?? '', label })) };
+      matrix: shards.map(({ index, startSec, endSec, label }) => ({ index, startSec, endSec: endSec ?? '', label, copy: copyTier === tiers[i] })) };
     available -= result[lane].parallel;
   });
   return result;

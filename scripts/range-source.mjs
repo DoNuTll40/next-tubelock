@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { open, rename, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retryDelay } from '../src/lib/uploadConcurrency.mjs';
@@ -8,7 +9,7 @@ const sequentialBlock = 16 * 1024 ** 2;
 
 // Present the concatenated OneDrive parts as one seekable file. FFmpeg
 // translates timestamps into byte offsets using the container index.
-export async function openRangeSource(source, refresh, { now = Date.now, sleep = delay } = {}) {
+function rangeReader(source, refresh, { now = Date.now, sleep = delay } = {}) {
   const size = source.totalBytes;
   if (!Number.isSafeInteger(size) || size <= 0) throw Error('Unknown source size');
   const partsOf = s => s.isMultipart ? s.parts : [{ ...s, startOffset: 0, size: s.totalBytes }];
@@ -86,6 +87,57 @@ export async function openRangeSource(source, refresh, { now = Date.now, sleep =
     }
   }
 
+  return { read, get bytes() { return bytes; }, get deferredMs() { return deferredMs; } };
+}
+
+// Copy consumes the whole source. Two bounded readers share the same
+// Retry-After deadline and write disjoint offsets, regardless of part count.
+export async function downloadCopySource(source, destination, refresh, options = {}) {
+  const reader = rangeReader(source, refresh, options);
+  const size = source.totalBytes;
+  const partial = destination + '.part';
+  const file = await open(partial, 'w');
+  const controller = new AbortController();
+  let completed = 0;
+  let reported = 0;
+  async function transfer(start, end) {
+    while (start < end) {
+      const block = await reader.read(start, end - 1, controller.signal, sequentialBlock);
+      let written = 0;
+      while (written < block.length) {
+        const { bytesWritten } = await file.write(block, written, block.length - written, start + written);
+        if (!bytesWritten) throw Error('Short disk write');
+        written += bytesWritten;
+      }
+      start += written;
+      completed += written;
+      const percent = Math.floor(completed * 100 / size);
+      if (percent >= reported + 5 || percent === 100) {
+        reported = percent;
+        console.log('[Copy download] ' + percent + '% (' + completed + '/' + size + ' bytes)');
+      }
+    }
+  }
+  const mid = Math.ceil(size / 2);
+  const tasks = [transfer(0, mid), transfer(mid, size)];
+  try {
+    await Promise.all(tasks);
+    if (completed !== size || (await file.stat()).size !== size) throw Error('Incomplete copy source');
+    await file.close();
+    await rename(partial, destination);
+  } catch (error) {
+    controller.abort();
+    await Promise.allSettled(tasks);
+    await file.close();
+    await rm(partial, { force: true });
+    throw error;
+  }
+}
+
+export async function openRangeSource(source, refresh, options) {
+  const reader = rangeReader(source, refresh, options);
+  const { read } = reader;
+  const size = source.totalBytes;
   await read(0, 0, new AbortController().signal);
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
@@ -121,8 +173,8 @@ export async function openRangeSource(source, refresh, { now = Date.now, sleep =
   await once(server, 'listening');
   return {
     url: `http://127.0.0.1:${server.address().port}/source`,
-    get bytes() { return bytes; },
-    get deferredMs() { return deferredMs; },
+    get bytes() { return reader.bytes; },
+    get deferredMs() { return reader.deferredMs; },
     close() {
       server.close();
       server.closeAllConnections();

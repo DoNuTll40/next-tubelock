@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openRangeSource } from '../scripts/range-source.mjs';
+import { downloadCopySource, openRangeSource } from '../scripts/range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
 import { computeLaneShardPlan, parseHlsShardManifest, mergeHlsShardManifests } from '../src/lib/uhdShards.mjs';
 
@@ -164,4 +164,23 @@ test('FFmpeg copies AVC and seeks two HLS shards over multipart HTTP', {
     const { stdout } = await run(['-i',file,'-map','0:v','-map','0:a','-progress','pipe:1','-f','null','-']);
     assert.match(stdout, /frame=480\b/);
   }
+});
+
+test('disk copy retries only the throttled range and publishes only a complete file', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copy-source-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'source.mp4');
+  const bytes = Buffer.from('0123456789');
+  const timer = clock();
+  const delays = ['15'];
+  const { base, source, requests } = await fixture(t, bytes, delays);
+  source.parts[1].downloadUrl = base + 'busy';
+  await downloadCopySource(source, dest, null, timer);
+  assert.deepEqual(fs.readFileSync(dest), bytes);
+  assert.ok(timer.waits[0] >= 15000);
+  assert.equal(requests.filter(([url]) => url === '/0').length, 1);
+  assert.deepEqual(requests.filter(([url]) => url === '/busy'), Array(2).fill(['/busy', 'bytes=0-4']));
+  delays.push(...Array(7).fill('15'));
+  await assert.rejects(downloadCopySource(source, dest + '2', null, timer), /429/);
+  assert.deepEqual(fs.readdirSync(dir), ['source.mp4']);
 });

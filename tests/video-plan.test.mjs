@@ -22,6 +22,7 @@ test('repair #957 uses fixed per-lane limits and preserves the long-job guard', 
   assert.ok(long.count > long.parallel);
   const copy = videoPlan({ ...meta, copyTier: 2160 }, 'hd,fhd,uhd');
   assert.equal(copy.uhd.count, 1);
+  assert.deepEqual(Object.values(copy).map(p => p.matrix[0].copy), [false, false, true]);
   assert.deepEqual(Object.values(copy).map(p => p.parallel), [2, 2, 1]);
   const all = videoPlan(meta, 'fast_sd,hd,fhd,qhd,uhd');
   assert.deepEqual(Object.values(all).map(p => p.parallel), [1, 2, 2, 2, 4, 5]);
