@@ -19,11 +19,11 @@ test('SD slices produce continuous HLS and numbered storyboard sheets at the 500
     '-c:v','libx264','-preset','ultrafast','-g','8','-c:a','aac',input]);
   const meta = { duration: 508, srcWidth: 854, srcHeight: 480, videoBitrate: 1000000,
     hasAudio: true, audioChannels: 2, isHdr: false };
-  for (const index of [1, 0]) {
-    const dir = path.join(root, String(index));
+  for (const group of ['preview', 'standard']) for (const index of [1, 0]) {
+    const dir = path.join(root, group + index);
     fs.mkdirSync(dir);
     const shard = { count: 2, index, startSec: index * 500, endSec: index ? null : 500 };
-    const plan = sdSliceArgs({ input, meta, shard, toneMap: '', audio: ['-c:a','aac'], keyframes: ['-g','8'] });
+    const plan = sdSliceArgs({ group, input, meta, shard, toneMap: '', audio: ['-c:a','aac'], keyframes: ['-g','8'] });
     run(dir, plan.args);
     for (const file of stageSdSlice(dir, plan, shard, meta, 'run')) {
       fs.copyFileSync(path.join(dir, file), path.join(root, file), fs.constants.COPYFILE_EXCL);
@@ -42,7 +42,7 @@ test('SD slices produce continuous HLS and numbered storyboard sheets at the 500
     getGraphToken() {}, updateLaneProgress() {}, logger: { log() {} }, formatTime: String,
   };
   const merge = compileFunction(functions.join('\n') + '\nreturn runMergeShardedLane;', Object.keys(deps))(...Object.values(deps));
-  await merge({ targetLane: 'fast_sd', tempDir: root });
+  for (const group of ['preview','standard']) await merge({ sdGroup: group, targetLane: 'fast_sd', tempDir: root });
   for (const suffix of ['', '_sd', '_hd']) {
     const cues = fs.readFileSync(path.join(root, 'thumbnails' + suffix + '.vtt'), 'utf8');
     assert.equal((cues.match(/-->/g) || []).length, 102);

@@ -1,0 +1,19 @@
+name: HLS setup
+description: Install worker dependencies on a hosted Linux runner
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - shell: bash
+      run: |
+        npm install --prefix scripts --ignore-scripts --no-audit --no-fund --no-save @neondatabase/serverless@1.1.0
+        if ! command -v ffmpeg || ! command -v ffprobe; then
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+        fi
+        if [[ "$TRANSCODE_LANE" != merge_* && "$TRANSCODE_LANE" != finalize && "$TRANSCODE_LANE" != plan_* ]]; then
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          sudo mount -o remount,size=12G /dev/shm || true
+        fi

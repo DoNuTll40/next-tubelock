@@ -56,3 +56,18 @@ test('legacy counts live jobs only, with unknown distinguished from zero', () =>
   assert.ok(result.eta > 0);
   assert.equal(describeClip(row, state, now, legacyWorkers(jobs.slice(1), 958)).workers, 0);
 });
+
+test('single workflow counts split SD jobs and completed slices', () => {
+  const jobs = [
+    { name: 'Plan video #958', status: 'completed', conclusion: 'success' },
+    { name: 'Lane 1/5 (144p + Storyboard SD Shard 1/2) #958', status: 'completed', conclusion: 'success' },
+    { name: 'Lane 1/5 (144p + Storyboard SD Shard 2/2) #958', status: 'queued' },
+    { name: 'Lane 1/5 (240p–480p + Storyboard HD Shard 1/1) #958', status: 'in_progress' },
+  ];
+  const result = describeClip({ ...row, lane_progress: { run_id: '1', samples: {
+    sd_0: { ticket: '1', percent: 50 },
+  } } }, { clips: [] }, now, legacyWorkers(jobs, 958));
+  assert.equal(result.percent, 50);
+  assert.equal(result.workers, 1);
+  assert.equal(result.pending, 1);
+});

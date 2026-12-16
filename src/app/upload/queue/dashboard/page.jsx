@@ -26,7 +26,7 @@ function Clip({ clip }) {
             <strong>#{clip.id}</strong>
             {clip.versionId && <span>{clip.versionLabel || 'เวอร์ชัน ' + clip.versionId}</span>}
             <span data-phase={clip.failed ? 'failed' : clip.phase}>{phases[clip.phase]}</span>
-            {clip.legacy && <span>ระบบเดิม</span>}
+            {clip.legacy && <span>Workflow ต่อคลิป</span>}
             {clip.pending > 0 && <span>รออีก {clip.pending} งาน</span>}
             {clip.failed && <span data-phase="failed">บางงานล้มเหลว</span>}
           </div>
@@ -98,7 +98,6 @@ export default function TranscodeDashboard() {
 
   const clips = snapshot?.clips || [];
   const used = clips.reduce((n, c) => n + (c.workers ?? 0), 0);
-  const pooled = clips.filter(c => !c.legacy).reduce((n, c) => n + (c.workers ?? 0), 0);
   const visible = clips.filter(c => ('#' + c.id + ' ' + c.title).toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <div className={styles.page}>
@@ -115,10 +114,10 @@ export default function TranscodeDashboard() {
       {snapshot ? <>
         <section className={styles.summary} aria-label="ภาพรวมคิว">
           <div>
-            <small><Cpu size={17} /> {snapshot.admin ? 'เครื่องในคิวกลาง' : 'เครื่องที่งานของคุณใช้'}</small>
-            <strong>{snapshot.admin ? pooled : used}{snapshot.admin && <em> / 16 เครื่อง</em>}</strong>
+            <small><Cpu size={17} /> {snapshot.admin ? 'เครื่องที่กำลังทำงาน' : 'เครื่องที่งานของคุณใช้'}</small>
+            <strong>{used}<em> เครื่อง</em></strong>
             {snapshot.admin && <div className={styles.slots} aria-hidden="true">
-              {Array.from({ length: 16 }, (_, i) => <i key={i} data-used={i < pooled} />)}
+              {Array.from({ length: 20 }, (_, i) => <i key={i} data-used={i < used} />)}
             </div>}
           </div>
           <div><small><Film size={17} /> กำลังทำงาน</small><strong>{clips.filter(c => c.workers > 0).length}<em> คลิป</em></strong></div>
@@ -133,7 +132,7 @@ export default function TranscodeDashboard() {
         {!visible.length && <div className={styles.empty}><CheckCircle2 size={26} />
           {query ? 'ไม่พบคลิปที่ค้นหา' : 'ไม่มีคลิปที่รอหรือกำลังหั่น'}</div>}
         <footer>อัปเดตทุก 5 วินาที · เวลาที่เหลือเป็นค่าประมาณตามความเร็วและจำนวนเครื่องปัจจุบัน</footer>
-        {clips.some(c => c.legacy) && <footer>ระบบเดิมใช้ {used - pooled} เครื่อง ตรวจจาก GitHub ทุก 30 วินาที แยกจากตัวเลขคิวกลางและใช้โควตา GitHub ร่วมกัน</footer>}
+        {clips.some(c => c.legacy) && <footer>ตรวจจำนวนเครื่องจาก GitHub ทุก 30 วินาที · หั่นพร้อมกันสูงสุด 16 เครื่องต่อคลิป</footer>}
       </> : !error && <p role="status" className={styles.empty}>กำลังโหลดสถานะเครื่อง…</p>}
     </div>
   );

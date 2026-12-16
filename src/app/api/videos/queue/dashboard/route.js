@@ -14,9 +14,17 @@ async function legacy(row, repo) {
   if (!token || !/^\d+$/.test(id || '')) return null;
   const cached = cache.get(id);
   if (cached && cached.until > Date.now()) return cached.data;
-  const data = fetch(`https://api.github.com/repos/${repo}/actions/runs/${id}/jobs?per_page=100`, {
+  const page = number => fetch(`https://api.github.com/repos/${repo}/actions/runs/${id}/jobs?per_page=100&page=${number}`, {
     headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: AbortSignal.timeout(3500),
-  }).then(async res => res.ok ? legacyWorkers((await res.json()).jobs, row.id) : null).catch(() => null);
+  }).then(res => {
+    if (!res.ok) throw Error('Cannot read workflow jobs');
+    return res.json();
+  });
+  const data = page(1).then(async first => {
+    const rest = await Promise.all(Array.from({ length: Math.ceil(first.total_count / 100) - 1 },
+      (_, i) => page(i + 2)));
+    return legacyWorkers([first, ...rest].flatMap(p => p.jobs), row.id);
+  }).catch(() => null);
   if (cache.size > 100) cache.clear();
   cache.set(id, { until: Date.now() + 30000, data });
   return data;

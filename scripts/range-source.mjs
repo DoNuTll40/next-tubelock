@@ -16,14 +16,29 @@ export async function openRangeSource(source, refresh) {
     const part = parts[index];
     const first = start - part.startOffset;
     const last = Math.min(end - part.startOffset, part.size - 1, first + 4 * 1024 ** 2 - 1);
+    let renew = false;
     for (let attempt = 0; ; attempt++) {
+      let status;
+      let retryAfter = 0;
       try {
+        if (renew) {
+          const updated = partsOf(await refresh());
+          if (updated.length !== parts.length || updated.some((p, i) =>
+            p.id !== parts[i].id || p.size !== parts[i].size || p.startOffset !== parts[i].startOffset
+          )) throw Error('Source changed during download');
+          parts = updated;
+          renew = false;
+          signal.throwIfAborted();
+        }
         const response = await fetch(parts[index].downloadUrl, {
           headers: { Range: `bytes=${first}-${last}`, 'Accept-Encoding': 'identity' },
           signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
         });
+        status = response.status;
         const expected = `bytes ${first}-${last}/${part.size}`;
         if (response.status !== 206 || response.headers.get('content-range') !== expected) {
+          const header = response.headers.get('retry-after');
+          if (header) retryAfter = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now() || 0;
           await response.body?.cancel();
           throw Error('Invalid range response: ' + response.status);
         }
@@ -32,13 +47,16 @@ export async function openRangeSource(source, refresh) {
         bytes += buffer.length;
         return buffer;
       } catch (error) {
-        if (signal.aborted || attempt >= 2 || !refresh) throw error;
-        await delay(500 * 2 ** attempt, undefined, { signal });
-        const updated = partsOf(await refresh());
-        if (updated.length !== parts.length || updated.some((p, i) =>
-          p.id !== parts[i].id || p.size !== parts[i].size || p.startOffset !== parts[i].startOffset
-        )) throw Error('Source changed during download');
-        parts = updated;
+        if (signal.aborted) throw error;
+        // Retry only this buffer. Avoid more Graph calls during throttling.
+        renew ||= Boolean(refresh && [401, 403, 404, 410].includes(status));
+        const transient = !status || status === 206 || status === 408 || status === 429 || status >= 500;
+        const retry = attempt < 6 && retryAfter <= 120000 && (renew || transient)
+          && error.message !== 'Source changed during download';
+        const wait = Math.max(retryAfter, 500 * 2 ** attempt + Math.floor(Math.random() * 500));
+        console.warn(`[Range] part=${index} offset=${first} HTTP=${status ?? '-'} ${error.cause?.code || error.name} attempt=${attempt + 1} ${retry ? 'retry in ' + wait + 'ms' : 'stopped'}`);
+        if (!retry) throw error;
+        await delay(wait, undefined, { signal });
       }
     }
   }

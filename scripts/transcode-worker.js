@@ -12,6 +12,7 @@
  * - Legacy (`all`):      Runs all 5 lanes + finalize sequentially in one process (local CLI fallback)
  */
 
+import { videoPlan } from './video-plan.mjs';
 import { openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
 import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
@@ -99,8 +100,9 @@ const SHARD_END =
     RAW_SHARD_END !== undefined && RAW_SHARD_END !== ''
         ? Number(RAW_SHARD_END)
         : null;
+const SD_GROUP = process.env.SD_GROUP;
 const ACTIVE_SHARD =
-    Object.hasOwn(SHARDED_LANES, TRANSCODE_LANE) && SHARD_COUNT > 1
+    Object.hasOwn(SHARDED_LANES, TRANSCODE_LANE) && (SHARD_COUNT > 1 || (TRANSCODE_LANE === 'fast_sd' && SD_GROUP))
         ? {
             index: SHARD_INDEX,
             count: SHARD_COUNT,
@@ -365,7 +367,7 @@ async function updateLaneProgress({
     await ensureDbSchemaOnce();
     // Keep the most recent reading per shard in the same atomic update.
     // Ticket matching prevents a previous run's samples from leaking into a retry.
-    const ticket = process.env.QUEUE_TICKET;
+    const ticket = process.env.QUEUE_TICKET || process.env.GITHUB_RUN_ID;
     const sample = ticket && slicePct != null ? {
         ticket, percent: Math.max(0, Math.min(99, Math.round(slicePct))), at: Date.now(),
     } : null;
@@ -387,7 +389,7 @@ async function updateLaneProgress({
                         CASE WHEN ${Boolean(sample)}::boolean THEN jsonb_build_object(
                           'samples', (CASE WHEN lane_progress->>'run_id' = ${TRANSCODE_RUN_ID}
                             THEN COALESCE(lane_progress->'samples', '{}'::jsonb) ELSE '{}'::jsonb END)
-                            || jsonb_build_object(${laneKey + '_' + SHARD_INDEX}::text, ${JSON.stringify(sample)}::jsonb)
+                            || jsonb_build_object(${(process.env.SD_GROUP === 'standard' ? 'sd' : laneKey) + '_' + SHARD_INDEX}::text, ${JSON.stringify(sample)}::jsonb)
                         ) ELSE '{}'::jsonb END || jsonb_build_object(
                         'run_id', CAST(${TRANSCODE_RUN_ID} AS TEXT),
                         'lanes',
@@ -508,7 +510,7 @@ async function updateLaneProgress({
                         CASE WHEN ${Boolean(sample)}::boolean THEN jsonb_build_object(
                           'samples', (CASE WHEN lane_progress->>'run_id' = ${TRANSCODE_RUN_ID}
                             THEN COALESCE(lane_progress->'samples', '{}'::jsonb) ELSE '{}'::jsonb END)
-                            || jsonb_build_object(${laneKey + '_' + SHARD_INDEX}::text, ${JSON.stringify(sample)}::jsonb)
+                            || jsonb_build_object(${(process.env.SD_GROUP === 'standard' ? 'sd' : laneKey) + '_' + SHARD_INDEX}::text, ${JSON.stringify(sample)}::jsonb)
                         ) ELSE '{}'::jsonb END || jsonb_build_object(
                         'run_id', CAST(${TRANSCODE_RUN_ID} AS TEXT),
                         'lanes',
@@ -1742,8 +1744,15 @@ function runFFmpeg(args, onProgress, stepLabel = '', durationSec = 0, options = 
         const spawnOpts = options?.cwd ? { cwd: options.cwd } : undefined;
         const proc = spawn('ffmpeg', args, spawnOpts);
         let stderr = '';
+        const diagnostics = [];
         proc.stderr.on('data', (d) => {
             const str = d.toString();
+            for (const line of str.split(/[\r\n]+/)) {
+                if (/error|corrupt|premature|invalid|failed|input\/output|no space|ended prematurely|timed out/i.test(line)) {
+                    diagnostics.push(line.replace(/https?:\/\/\S+/gi, '[URL]').slice(0, 400));
+                    if (diagnostics.length > 8) diagnostics.shift();
+                }
+            }
             stderr += str;
             if (stderr.length > 10000) stderr = stderr.slice(-5000);
             const timeMatch = str.match(/time=(\d+):(\d+):(\d+\.\d+)/);
@@ -1767,7 +1776,9 @@ function runFFmpeg(args, onProgress, stepLabel = '', durationSec = 0, options = 
                 if (stepLabel) console.log(`✅ [FFmpeg Done] ${stepLabel} (${elapsedSec}s)`);
                 resolve();
             } else {
-                reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-500)}`));
+                const details = diagnostics.join('\n');
+                const reason = (details || stderr.slice(-500)).replace(/https?:\/\/\S+/gi, '[URL]');
+                reject(new Error(`FFmpeg exited with code ${code}: ${reason.slice(0, 1200)}`));
             }
         });
         proc.on('error', reject);
@@ -2413,7 +2424,7 @@ async function finishSdExtras({ driveId, streamFolderId, streamFolderName, maste
 async function runSdSlice(ctx, shard) {
     const { meta, rawFilePath, hlsOutputDir, driveId, streamFolderId } = ctx;
     const plan = sdSliceArgs({
-        input: rawFilePath, meta, shard, audio: buildAudioEncodeArgs(meta),
+        input: rawFilePath, meta, shard, group: SD_GROUP, audio: buildAudioEncodeArgs(meta),
         keyframes: buildHlsKeyframeArgs(meta, true),
         toneMap: meta.isHdr ? ',' + buildHdrToSdrToneMapChain(meta) : '',
     });
@@ -2431,7 +2442,7 @@ async function runSdSlice(ctx, shard) {
         }).catch(error => console.warn(error.message));
     }, label, plan.seconds, { cwd: hlsOutputDir });
     const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID);
-    if (shard.index === 0) {
+    if (shard.index === 0 && SD_GROUP !== 'standard') {
         await prepareSdPreview(ctx);
         if (fs.existsSync(path.join(hlsOutputDir, PREVIEW_FILE_NAME))) files.push(PREVIEW_FILE_NAME);
     }
@@ -3249,8 +3260,19 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
                 sourceCodec = remoteMeta.sourceCodec;
                 extras = Boolean(remoteMeta.hiResEligible || remoteMeta.hasAtmos || remoteMeta.dolbyVision?.supported);
                 resolvedVia = 'remote-ffprobe';
+                if (process.env.PLAN_VIDEO === '1') {
+                    const plans = videoPlan(remoteMeta, ONLY_LANE);
+                    writeGithubOutput({ ...Object.fromEntries(Object.entries(plans).map(([k,v]) => [k, JSON.stringify(v)])),
+                        extras: String(Boolean(plans.fast_sd && extras)) });
+                    return;
+                }
             }
-        } catch (_) { } finally { reader?.close(); }
+        } catch (error) {
+            if (process.env.PLAN_VIDEO === '1') throw error;
+        } finally { reader?.close(); }
+    }
+    if (process.env.PLAN_VIDEO === '1') {
+        throw Error('Source probe failed before planning');
     }
 
     const readDbHints = async () => {
@@ -3376,14 +3398,14 @@ async function fetchStreamJsonFile(driveId, streamFolderId, fileName) {
  * Stitches `shard_{tier}_s0.json ... shard_{tier}_s{N-1}.json` (and `_hdr` if HDR) into
  * seamless VOD `.m3u8`, updates `master.m3u8`, and deletes temp shard JSONs.
  */
-async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane = 'uhd' }) {
-    const baseQuality = `${LANE_TIERS[targetLane]}p`;
+async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, streamFolderName, masterPlaylistPath, tempDir, targetLane = 'uhd' }) {
+    const baseQuality = sdGroup === 'standard' ? '240p' : `${LANE_TIERS[targetLane]}p`;
     const sd = targetLane === 'fast_sd';
     const candidateQualities = sd ? [baseQuality] : [baseQuality, `${baseQuality}_hdr`];
     const { shortRes, title: displayRes } = SHARDED_LANES[targetLane];
 
     await ensureDbSchemaOnce();
-    if (SHARD_COUNT <= 1) {
+    if (SHARD_COUNT <= 1 && !sdGroup) {
         await logger.log(`ℹ️ [${shortRes} Merger] รันแบบ 1 เครื่องเดียว (เผยแพร่ ${baseQuality}.m3u8 ไปแล้ว) — ข้ามขั้นตอนรวม Shard`);
         return;
     }
@@ -3454,6 +3476,7 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
     // Validate every required shard before replacing any published playlist.
     if (sd) {
         for (const [suffix, grid, width] of [['_sd', 10, 160], ['_hd', 5, 320], ['', 10, 160]]) {
+            if (sdGroup && (suffix === '_hd') !== (sdGroup === 'standard')) continue;
             const name = 'thumbnails' + suffix + '.vtt';
             const file = path.join(hlsOutputDir, name);
             fs.writeFileSync(file, generateWebVTT({
@@ -3498,7 +3521,7 @@ async function runMergeShardedLane({ driveId, streamFolderName, masterPlaylistPa
             hls_folder_path: `/streams/${streamFolderName}`,
             master_playlist_path: masterPlaylistPath,
             ...(latestVideoMeta || {}),
-            ...(sd ? { storyboard_vtt_path: `/streams/${streamFolderName}/thumbnails.vtt` } : {}),
+            ...(sd && sdGroup !== 'standard' ? { storyboard_vtt_path: `/streams/${streamFolderName}/thumbnails.vtt` } : {}),
         },
     });
     await logger.log(
@@ -3517,6 +3540,8 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
     await ensureDbSchemaOnce();
 
     const laneResults = {
+        sd: process.env.LANE_SD_RESULT || 'success',
+        merge_sd: process.env.LANE_MERGE_SD_RESULT || 'success',
         plan_fast_sd: process.env.LANE_PLAN_FAST_SD_RESULT || 'success',
         merge_fast_sd: process.env.LANE_MERGE_FAST_SD_RESULT || 'success',
         sd_extras: process.env.LANE_SD_EXTRAS_RESULT || 'success',
@@ -3570,7 +3595,7 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
     const finalQualitiesText = readyQualities.map((q) => q.name).join(', ');
     await logger.log(`📋 Finalize: อัปโหลด master.m3u8 ฉบับสมบูรณ์ (${finalQualitiesText}) เรียบร้อยแล้ว`);
 
-    if (allLanesSucceeded && RAW_FILE_NAME) {
+    if (allLanesSucceeded && !ONLY_LANE && RAW_FILE_NAME) {
         try {
             const checkRows = versionNum
                 ? await sql`
@@ -3809,7 +3834,7 @@ async function main() {
         if (TRANSCODE_LANE === 'sd_extras') {
             await finishSdExtras(laneCtx);
         } else if (TRANSCODE_LANE === 'fast_sd') {
-            if (ACTIVE_SHARD?.index) await runSdSlice(laneCtx, ACTIVE_SHARD);
+            if (ACTIVE_SHARD?.index || SD_GROUP === 'standard') await runSdSlice(laneCtx, ACTIVE_SHARD);
             else await runLaneFastSd({ ...laneCtx, shard: ACTIVE_SHARD });
         } else if (TRANSCODE_LANE === 'hd') {
             await runLaneHd(laneCtx);
@@ -3831,7 +3856,7 @@ async function main() {
     } catch (err) {
         console.error(`❌ [Transcode Worker Error - ${TRANSCODE_LANE}]:`, err);
         await logger.log(`❌ การแปลง HLS (${TRANSCODE_LANE}) ล้มเหลว: ${err.message}`, { level: 'error' }).catch(() => { });
-        if (IS_PARALLEL_LANE) {
+        if (IS_PARALLEL_LANE && (ONLY_LANE || process.env.FINAL_PROBE !== '1')) {
             // In parallel mode, record error without downgrading READY status; finalize decides final status!
             await recordLaneError(`[${TRANSCODE_LANE}] ${err.message}`);
         } else {
@@ -3842,7 +3867,7 @@ async function main() {
                 errorMsg: err.message,
             });
         }
-        process.exit(1);
+        process.exitCode = 1;
     } finally {
         reader?.close();
         if (reader) console.log('Range bytes fetched:', reader.bytes);

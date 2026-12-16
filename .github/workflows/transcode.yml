@@ -1,4 +1,4 @@
-name: "Transcode HLS queue"
+name: "Transcode HLS Parallel Lanes"
 run-name: "Video #${{ inputs.video_id }}${{ inputs.version_id != '' && format(' v{0}', inputs.version_id) || '' }} · Transcode HLS${{ inputs.only_lane != '' && format(' [{0}]', inputs.only_lane) || '' }}"
 
 on:
@@ -30,28 +30,378 @@ on:
 
 permissions:
   contents: read
-  actions: write
+
+concurrency:
+  group: hls-${{ inputs.video_id }}-${{ inputs.version_id }}
+  cancel-in-progress: false
+
+env:
+  VIDEO_ID: ${{ inputs.video_id }}
+  VERSION_ID: ${{ inputs.version_id }}
+  VIDEO_TITLE: ${{ inputs.title }}
+  RAW_FILE_NAME: ${{ inputs.raw_file_name }}
+  ONLY_LANE: ${{ inputs.only_lane }}
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+  ONEDRIVE_USER_ID: ${{ secrets.ONEDRIVE_USER_ID }}
 
 jobs:
-  enqueue:
+  plan:
+    name: "Plan video #${{ inputs.video_id }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      fast_sd: ${{ steps.probe.outputs.fast_sd }}
+      sd: ${{ steps.probe.outputs.sd }}
+      hd: ${{ steps.probe.outputs.hd }}
+      fhd: ${{ steps.probe.outputs.fhd }}
+      qhd: ${{ steps.probe.outputs.qhd }}
+      uhd: ${{ steps.probe.outputs.uhd }}
+      extras: ${{ steps.probe.outputs.extras }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Install queue dependency
-        timeout-minutes: 3
-        run: npm install --prefix scripts --ignore-scripts --no-audit --no-fund --no-save @neondatabase/serverless@1.1.0
-      - name: Enqueue clip and wake available runners
+      - uses: ./.github/actions/hls-setup
+      - id: probe
         env:
-          GH_TOKEN: ${{ github.token }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          VIDEO_ID: ${{ inputs.video_id }}
-          VERSION_ID: ${{ inputs.version_id }}
-          RAW_FILE_NAME: ${{ inputs.raw_file_name }}
-          ONLY_LANE: ${{ inputs.only_lane }}
-        run: node scripts/run-transcode-queue.mjs enqueue
+          TRANSCODE_LANE: plan_fast_sd
+          PLAN_VIDEO: '1'
+        run: node scripts/transcode-worker.js || (sleep 10 && FINAL_PROBE=1 node scripts/transcode-worker.js)
+
+  fast_sd:
+    name: "Lane 1/5 (144p + Storyboard SD Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
+    needs: plan
+    if: needs.plan.outputs.fast_sd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.fast_sd).parallel }}
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.fast_sd).matrix }}
+    env:
+      SD_GROUP: preview
+      TRANSCODE_LANE: fast_sd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.fast_sd).count }}
+      SHARD_INDEX: ${{ matrix.slice.index }}
+      SHARD_START: ${{ matrix.slice.startSec }}
+      SHARD_END: ${{ matrix.slice.endSec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - name: Encode slice with bounded retry
+        timeout-minutes: 345
+        run: |
+          started=$SECONDS
+          if ! node scripts/transcode-worker.js; then
+            if (( SECONDS - started > 9600 )); then exit 1; fi
+            sleep $((15 + RANDOM % 30))
+            node scripts/transcode-worker.js
+          fi
+
+  merge_fast_sd:
+    name: "Merge 144p + Storyboard SD #${{ inputs.video_id }}"
+    needs: [plan, fast_sd]
+    if: needs.fast_sd.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SD_GROUP: preview
+      TRANSCODE_LANE: merge_fast_sd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.fast_sd).count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  sd:
+    name: "Lane 1/5 (240p–480p + Storyboard HD Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
+    needs: plan
+    if: needs.plan.outputs.sd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.sd).parallel }}
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.sd).matrix }}
+    env:
+      SD_GROUP: standard
+      TRANSCODE_LANE: fast_sd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.sd).count }}
+      SHARD_INDEX: ${{ matrix.slice.index }}
+      SHARD_START: ${{ matrix.slice.startSec }}
+      SHARD_END: ${{ matrix.slice.endSec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - name: Encode slice with bounded retry
+        timeout-minutes: 345
+        run: |
+          started=$SECONDS
+          if ! node scripts/transcode-worker.js; then
+            if (( SECONDS - started > 9600 )); then exit 1; fi
+            sleep $((15 + RANDOM % 30))
+            node scripts/transcode-worker.js
+          fi
+
+  merge_sd:
+    name: "Merge 240p–480p + Storyboard HD #${{ inputs.video_id }}"
+    needs: [plan, sd]
+    if: needs.sd.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SD_GROUP: standard
+      TRANSCODE_LANE: merge_fast_sd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.sd).count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  hd:
+    name: "Lane 2/5 (720p Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
+    needs: plan
+    if: needs.plan.outputs.hd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.hd).parallel }}
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.hd).matrix }}
+    env:
+      TRANSCODE_LANE: hd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.hd).count }}
+      SHARD_INDEX: ${{ matrix.slice.index }}
+      SHARD_START: ${{ matrix.slice.startSec }}
+      SHARD_END: ${{ matrix.slice.endSec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - name: Encode slice with bounded retry
+        timeout-minutes: 345
+        run: |
+          started=$SECONDS
+          if ! node scripts/transcode-worker.js; then
+            if (( SECONDS - started > 9600 )); then exit 1; fi
+            sleep $((15 + RANDOM % 30))
+            node scripts/transcode-worker.js
+          fi
+
+  merge_hd:
+    name: "Merge 720p #${{ inputs.video_id }}"
+    needs: [plan, hd]
+    if: needs.hd.result == 'success' && fromJSON(needs.plan.outputs.hd).count > 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRANSCODE_LANE: merge_hd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.hd).count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  fhd:
+    name: "Lane 3/5 (1080p Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
+    needs: plan
+    if: needs.plan.outputs.fhd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.fhd).parallel }}
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.fhd).matrix }}
+    env:
+      TRANSCODE_LANE: fhd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.fhd).count }}
+      SHARD_INDEX: ${{ matrix.slice.index }}
+      SHARD_START: ${{ matrix.slice.startSec }}
+      SHARD_END: ${{ matrix.slice.endSec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - name: Encode slice with bounded retry
+        timeout-minutes: 345
+        run: |
+          started=$SECONDS
+          if ! node scripts/transcode-worker.js; then
+            if (( SECONDS - started > 9600 )); then exit 1; fi
+            sleep $((15 + RANDOM % 30))
+            node scripts/transcode-worker.js
+          fi
+
+  merge_fhd:
+    name: "Merge 1080p #${{ inputs.video_id }}"
+    needs: [plan, fhd]
+    if: needs.fhd.result == 'success' && fromJSON(needs.plan.outputs.fhd).count > 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRANSCODE_LANE: merge_fhd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.fhd).count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  qhd:
+    name: "Lane 4/5 (2K Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
+    needs: plan
+    if: needs.plan.outputs.qhd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.qhd).parallel }}
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.qhd).matrix }}
+    env:
+      TRANSCODE_LANE: qhd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.qhd).count }}
+      SHARD_INDEX: ${{ matrix.slice.index }}
+      SHARD_START: ${{ matrix.slice.startSec }}
+      SHARD_END: ${{ matrix.slice.endSec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - name: Encode slice with bounded retry
+        timeout-minutes: 345
+        run: |
+          started=$SECONDS
+          if ! node scripts/transcode-worker.js; then
+            if (( SECONDS - started > 9600 )); then exit 1; fi
+            sleep $((15 + RANDOM % 30))
+            node scripts/transcode-worker.js
+          fi
+
+  merge_qhd:
+    name: "Merge 2K #${{ inputs.video_id }}"
+    needs: [plan, qhd]
+    if: needs.qhd.result == 'success' && fromJSON(needs.plan.outputs.qhd).count > 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRANSCODE_LANE: merge_qhd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.qhd).count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  uhd:
+    name: "Lane 5/5 (4K Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
+    needs: plan
+    if: needs.plan.outputs.uhd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.uhd).parallel }}
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.uhd).matrix }}
+    env:
+      TRANSCODE_LANE: uhd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.uhd).count }}
+      SHARD_INDEX: ${{ matrix.slice.index }}
+      SHARD_START: ${{ matrix.slice.startSec }}
+      SHARD_END: ${{ matrix.slice.endSec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - name: Encode slice with bounded retry
+        timeout-minutes: 345
+        run: |
+          started=$SECONDS
+          if ! node scripts/transcode-worker.js; then
+            if (( SECONDS - started > 9600 )); then exit 1; fi
+            sleep $((15 + RANDOM % 30))
+            node scripts/transcode-worker.js
+          fi
+
+  merge_uhd:
+    name: "Merge 4K #${{ inputs.video_id }}"
+    needs: [plan, uhd]
+    if: needs.uhd.result == 'success' && fromJSON(needs.plan.outputs.uhd).count > 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRANSCODE_LANE: merge_uhd
+      SHARD_COUNT: ${{ fromJSON(needs.plan.outputs.uhd).count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  sd_extras:
+    name: "Lane 1/5 Hi-Res and Dolby #${{ inputs.video_id }}"
+    needs: [plan, merge_fast_sd]
+    if: needs.plan.outputs.extras == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      TRANSCODE_LANE: sd_extras
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js
+
+  finalize:
+    name: "Finalize #${{ inputs.video_id }}"
+    needs: [plan, fast_sd, merge_fast_sd, sd, merge_sd, hd, merge_hd, fhd, merge_fhd, qhd, merge_qhd, uhd, merge_uhd, sd_extras]
+    if: always() && !cancelled() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRANSCODE_LANE: finalize
+      LANE_FAST_SD_RESULT: ${{ needs.fast_sd.result }}
+      LANE_MERGE_FAST_SD_RESULT: ${{ needs.merge_fast_sd.result }}
+      LANE_SD_RESULT: ${{ needs.sd.result }}
+      LANE_MERGE_SD_RESULT: ${{ needs.merge_sd.result }}
+      LANE_HD_RESULT: ${{ needs.hd.result }}
+      LANE_MERGE_HD_RESULT: ${{ needs.merge_hd.result }}
+      LANE_FHD_RESULT: ${{ needs.fhd.result }}
+      LANE_MERGE_FHD_RESULT: ${{ needs.merge_fhd.result }}
+      LANE_QHD_RESULT: ${{ needs.qhd.result }}
+      LANE_MERGE_QHD_RESULT: ${{ needs.merge_qhd.result }}
+      LANE_UHD_RESULT: ${{ needs.uhd.result }}
+      LANE_MERGE_UHD_RESULT: ${{ needs.merge_uhd.result }}
+      LANE_SD_EXTRAS_RESULT: ${{ needs.sd_extras.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hls-setup
+      - run: node scripts/transcode-worker.js

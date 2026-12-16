@@ -31,7 +31,15 @@ test('inclusive native AVC and HEVC thresholds, no upper cap or lower-tier copy'
 async function fixture(t, bytes) {
   const cut = Math.floor(bytes.length / 2);
   const data = [bytes.subarray(0, cut), bytes.subarray(cut)];
+  let throttled = false;
   const server = http.createServer((req, res) => {
+    if (req.url === '/busy') {
+      if (!throttled) {
+        throttled = true;
+        return res.writeHead(429, { 'Retry-After': '1' }).end();
+      }
+      req.url = '/1';
+    }
     if (req.url === '/expired') return res.writeHead(403).end();
     if (req.url === '/ignored') return res.writeHead(200).end();
     const part = data[Number(req.url.slice(1))];
@@ -47,6 +55,19 @@ async function fixture(t, bytes) {
     id, size: p.length, startOffset: id ? cut : 0, downloadUrl: base + id,
   })) } };
 }
+
+test('resume at the same byte after throttling without calling Graph', async t => {
+  const { base, source } = await fixture(t, Buffer.from('0123456789'));
+  source.parts[1].downloadUrl = base + 'busy';
+  let refreshes = 0;
+  const reader = await openRangeSource(source, async () => { refreshes++; return source; });
+  t.after(() => reader.close());
+  const start = Date.now();
+  const res = await fetch(reader.url, { headers: { Range: 'bytes=3-8' } });
+  assert.equal(await res.text(), '345678');
+  assert.ok(Date.now() - start >= 990);
+  assert.equal(refreshes, 0);
+});
 
 test('reject ignored ranges, refresh expired URL and read across parts', async t => {
   const { base, source } = await fixture(t, Buffer.from('0123456789'));

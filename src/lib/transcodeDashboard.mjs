@@ -8,13 +8,27 @@ export function legacyWorkers(jobs, videoId) {
   const matching = jobs.filter(j => j.name.match(/#(\d+)\b/)?.[1] === String(videoId) &&
     /^(Lane [1-5]\/5|Plan |Merge |Finalize )/.test(j.name));
   if (!matching.length) return null;
-  return matching.filter(j => j.status === 'in_progress').map(j => {
+  const matrix = matching.some(j => j.name.startsWith('Plan video '));
+  const plans = {}, todo = [], failures = [];
+  const running = [];
+  for (const j of matching) {
     const number = j.name.match(/^Lane (\d)/)?.[1];
     const resolution = j.name.match(/720p|1080p|2K|4K/)?.[0];
     const lane = number ? tiers[number - 1] : j.name.startsWith('Finalize') ? 'finalize'
-      : (j.name.startsWith('Plan') ? 'plan_' : 'merge_') + tiers[labels.indexOf(resolution)];
-    return { task: { lane }, started: Date.parse(j.started_at) };
-  });
+      : (j.name.startsWith('Plan') ? 'plan_' : 'merge_') + (tiers[labels.indexOf(resolution)] || 'fast_sd');
+    const shard = j.name.match(/Shard (\d+)\/(\d+)/);
+    const task = { lane, index: Number(shard?.[1] || 1) - 1,
+      key: j.name.includes('Storyboard HD') ? 'sd' : lane };
+    if (matrix && shard) {
+      const plan = plans[lane] ??= { count: 0, done: 0 };
+      plan.count++;
+      if (j.conclusion === 'success') plan.done++;
+      if (j.status !== 'completed' && j.status !== 'in_progress') todo.push(task);
+    }
+    if (j.conclusion === 'failure') failures.push(lane);
+    if (j.status === 'in_progress') running.push({ task, started: Date.parse(j.started_at) });
+  }
+  return matrix ? { running, plans, todo, failures } : running;
 }
 
 function projection(now, start, progress) {
@@ -28,14 +42,15 @@ function projection(now, start, progress) {
 export function describeClip(row, state, now, legacy = null) {
   const clip = state.clips.find(c => !c.superseded && c.video === String(row.id) &&
     (c.version || '') === String(row.version_id ?? ''));
-  const active = clip ? state.slots.filter(s => s.clip === clip.id && s.task && s.expires > now) : legacy;
+  const workflow = legacy?.running ? legacy : null;
+  const active = clip ? state.slots.filter(s => s.clip === clip.id && s.task && s.expires > now) : workflow?.running ?? legacy;
   const workers = active || [];
-  const todo = clip?.todo || [];
+  const todo = clip?.todo || workflow?.todo || [];
   const meta = row.lane_progress || {};
   const current = !clip || String(meta.run_id) === clip.id;
   const lanes = current ? meta.lanes || {} : {};
   const tasks = workers.map(s => s.task);
-  const failures = clip?.failures || [];
+  const failures = clip?.failures || workflow?.failures || [];
   const list = [];
   let measured = 0;
   let weight = 0;
@@ -45,14 +60,14 @@ export function describeClip(row, state, now, legacy = null) {
   for (const [i, lane] of tiers.entries()) {
     const running = workers.filter(s => tierOf(s.task.lane) === lane);
     const pending = todo.filter(t => tierOf(t.lane) === lane);
-    const plan = clip?.plans?.[lane];
+    const plan = clip?.plans?.[lane] || workflow?.plans[lane];
     const failed = failures.some(name => tierOf(name) === lane);
     const planning = [...pending, ...running.map(s => s.task)].some(t => t.lane.startsWith('plan_'));
     const merging = [...pending, ...running.map(s => s.task)].some(t => t.lane.startsWith('merge_'));
     if (!failed && (plan?.count === 0 || (!plan && !running.length && !pending.length && lanes[lane] == null))) continue;
     const samples = running.map(s => {
-      const value = meta.samples?.[lane + '_' + (s.task.index ?? 0)];
-      return current && value && value.ticket === s.ticket ? value.percent : null;
+      const value = meta.samples?.[(s.task.key || lane) + '_' + (s.task.index ?? 0)];
+      return current && value && value.ticket === (workflow ? String(meta.run_id) : s.ticket) ? value.percent : null;
     });
     let percent = pct(lanes[lane]);
     if (plan?.count) {
@@ -87,7 +102,7 @@ export function describeClip(row, state, now, legacy = null) {
   }
   const finishing = tasks.some(t => t.lane === 'finalize');
   const planning = [...tasks, ...todo].some(t => t.lane.startsWith('plan_'));
-  const calculated = clip?.plans && !planning && weight > 0;
+  const calculated = (clip?.plans || workflow) && !planning && weight > 0;
   const percent = calculated ? Math.min(99, pct(measured / weight)) : current ? pct(row.transcode_progress) : 0;
   const starts = workers.map(s => s.started || (s.expires - 365 * 60000)).filter(Number.isFinite);
   const start = clip?.started || (starts.length ? Math.min(...starts) : null);

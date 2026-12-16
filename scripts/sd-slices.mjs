@@ -1,22 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  getRenditionBitratePlan, getRenditionDimensions, getSdEncodeProfile, getSdRenditionTiers,
+  getRenditionBitratePlan, getRenditionDimensions, supportsRendition, getSdEncodeProfile, getSdRenditionTiers,
 } from '../src/lib/transcodeResolution.mjs';
 import {
   getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix, parseHlsShardManifest,
 } from '../src/lib/uhdShards.mjs';
 
-export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap }) {
+export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, group }) {
   const { srcWidth: width, srcHeight: height, isHdr } = meta;
   const { startSec, endSec, index } = shard;
   const seconds = (endSec ?? meta.duration) - startSec;
   if (startSec % 500 || (endSec != null && endSec % 500) || seconds <= 0) {
     throw Error('Invalid SD sheet boundary');
   }
-  const tiers = [144, ...getSdRenditionTiers(width, height)];
+  const tiers = group === 'preview' ? [144] : group === 'standard'
+    ? [240, 360, 480].filter(t => supportsRendition(width, height, t))
+    : [144, ...getSdRenditionTiers(width, height)];
+  const sheets = [['sd','160:90',10,3], ['hd','320:180',5,2]]
+    .filter(([label]) => !group || label === (group === 'preview' ? 'sd' : 'hd'));
   const outputs = [];
-  const filters = ['[0:v]split=' + (tiers.length + 2) + tiers.map(t => '[v' + t + ']').join('') + '[sd][hd]'];
+  const filters = ['[0:v]split=' + (tiers.length + sheets.length) + tiers.map(t => '[v' + t + ']').join('') + sheets.map(([label]) => '[' + label + ']').join('')];
   const qualities = tiers.map(tier => {
     const name = tier + 'p';
     const dims = getRenditionDimensions(width, height, tier);
@@ -40,7 +44,7 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap }) {
       audio_channels: meta.audioChannels, audio_layout: meta.audioLayout };
   });
   const sprites = [];
-  for (const [label, size, grid, quality] of [['sd','160:90',10,3], ['hd','320:180',5,2]]) {
+  for (const [label, size, grid, quality] of sheets) {
     const span = grid * grid * 5;
     const first = 1 + startSec / span;
     const count = Math.ceil(seconds / span);
