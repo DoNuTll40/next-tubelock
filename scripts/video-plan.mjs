@@ -2,6 +2,7 @@ import { computeLaneShardPlan, parseOnlyLanes } from '../src/lib/uhdShards.mjs';
 import { supportsRendition } from '../src/lib/transcodeResolution.mjs';
 
 const lanes = ['fast_sd', 'sd', 'hd', 'fhd', 'qhd', 'uhd'];
+const runnerBudget = 16;
 const tiers = [144, 240, 720, 1080, 1440, 2160];
 const limits = [
   [1,2,0,0,0,0], [1,2,0,0,0,0], [1,5,10,0,0,0],
@@ -33,5 +34,15 @@ export function videoPlan(meta, only) {
     result[lane] = { parallel: Math.min(caps[i], shards.length), count: shards.length,
       matrix: shards.map(({ index, startSec, endSec, label }) => ({ index, startSec, endSec: endSec ?? '', label })) };
   });
+  // Reclaim unused capacity after copy allocation, shard caps and lane filtering.
+  // The lane order gives 144p + Storyboard SD first claim on spare runners.
+  const planned = Object.values(result);
+  let spare = runnerBudget - planned.reduce((sum, lane) => sum + lane.parallel, 0);
+  for (const lane of planned) {
+    if (spare <= 0) break;
+    const extra = Math.min(spare, lane.count - lane.parallel);
+    lane.parallel += extra;
+    spare -= extra;
+  }
   return result;
 }

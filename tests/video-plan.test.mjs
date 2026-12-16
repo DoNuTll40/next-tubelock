@@ -26,6 +26,29 @@ test('one workflow, six bounded matrices and independent merges', () => {
     }
   }
 });
+test('1080p copy like #959 gives all three unused runners to 144p first', () => {
+  const plan = videoPlan({ srcWidth: 1920, srcHeight: 1080, duration: 7515, fps: 60, copyTier: 1080 });
+  assert.deepEqual(Object.values(plan).map(p => p.count), [5,5,6,1]);
+  assert.deepEqual(Object.values(plan).map(p => p.parallel), [4,5,6,1]);
+});
+
+test('fill up to 16 runners without exceeding available work or enabling excluded lanes', () => {
+  for (const height of [480,720,1080,1440,2160]) {
+    for (const duration of [60, 1800, 7515, 14400]) {
+      for (const copyTier of [null, height]) {
+        for (const only of ['', 'fast_sd', 'hd,fhd', 'uhd']) {
+          const plan = videoPlan({ ...meta, srcWidth: height * 16 / 9, srcHeight: height, duration, copyTier }, only);
+          const jobs = Object.values(plan);
+          const count = jobs.reduce((n,p) => n + p.matrix.length, 0);
+          assert.equal(jobs.reduce((n,p) => n + p.parallel, 0), Math.min(16, count));
+          assert.ok(jobs.every(p => p.parallel >= 1 && p.parallel <= p.count));
+          if (only) assert.ok(Object.keys(plan).every(name => only.split(',').includes(name === 'sd' ? 'fast_sd' : name)));
+        }
+      }
+    }
+  }
+});
+
 test('copy, partial retry and missing duration', () => {
   const plan = videoPlan({ ...meta, copyTier: 2160 });
   assert.equal(plan.uhd.count, 1);
