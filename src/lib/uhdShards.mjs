@@ -82,7 +82,8 @@ export function computeLaneShardPlan({
   maxShards,
   guardJobDuration = false,
   queueSlices = false,
-  repairSlots = 0,
+  runnerSlots = 0,
+  uploadSD = false,
   measuredSpeed = 0,
   sourceEdge = 0,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
@@ -102,7 +103,12 @@ export function computeLaneShardPlan({
     // Each SD sheet covers 100 * 5s, four HD sheets and 125 HLS segments.
     const initial = sourceEdge >= 3840 ? 1000 : sourceEdge >= 2560 ? 1500 : 2500;
     const seconds = learned || initial / (isHighFps ? 2 : 1) / (isHdr ? 2 : 1);
-    const span = Math.max(500, Math.round(seconds / 500) * 500, Math.ceil(duration / 96 / 500) * 500);
+    const baseSpan = Math.max(500, Math.round(seconds / 500) * 500, Math.ceil(duration / 96 / 500) * 500);
+    // Combine short SD slices on new uploads, keeping sheet boundaries and
+    // limiting each job to six original slices to leave time for retries.
+    const span = uploadSD && runnerSlots > 0
+      ? Math.min(baseSpan * 6, Math.ceil(duration / runnerSlots / 500) * 500 || 500)
+      : baseSpan;
     // Fold a tiny final slice into its predecessor, keeping all cuts aligned.
     const count = Math.max(1, Math.ceil((duration - Math.min(120, span / 5)) / span));
     const shards = Array.from({ length: count }, (_, index) => {
@@ -151,9 +157,9 @@ export function computeLaneShardPlan({
   const minutes = { hd: 180, fhd: 120, qhd: 60, uhd: 36 }[normalizedLane];
   const safeSpan = minutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
   const guardCount = guardJobDuration ? Math.min(64, Math.ceil(duration / safeSpan)) : 1;
-  // Repairs can use one balanced slice per runner unless the time guard
+  // Uploads and repairs can use one balanced slice per runner unless the time guard
   // requires additional waves. SD keeps its fixed storyboard boundaries.
-  const desiredCount = repairSlots > 0 ? Math.max(guardCount, repairSlots) :
+  const desiredCount = runnerSlots > 0 ? Math.max(guardCount, runnerSlots) :
     Math.max(queued, guardCount, queueSlices && learned ? 2 :
       Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
   const rawSpan = duration / desiredCount;

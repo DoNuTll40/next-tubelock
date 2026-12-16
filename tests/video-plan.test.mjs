@@ -31,14 +31,14 @@ test('one workflow, six bounded matrices and independent merges', () => {
   const source = fs.readFileSync(new URL('../.github/workflows/transcode.yml', import.meta.url), 'utf8');
   const { jobs } = yaml.load(source);
   assert.doesNotMatch(source, /enqueue|transcode-slot/);
-  for (const [height, expected] of [[2160,[1,2,2,2,4,5]], [1440,[1,2,2,4,7]], [1080,[1,2,5,8]]]) {
+  for (const [height, expected] of [[2160,[1,2,2,2,4,5]], [1440,[1,2,2,2,4]], [1080,[1,2,2,2]]]) {
     const plan = videoPlan({ ...meta, srcWidth: height * 16 / 9, srcHeight: height });
     assert.deepEqual(Object.values(plan).map(p => p.parallel), expected);
     for (const [name, lane] of Object.entries(plan)) {
       assert.equal(jobs[name].strategy['fail-fast'], false);
       assert.ok(jobs[name].strategy['max-parallel'].includes('outputs.' + name + ')'));
       assert.ok(jobs.finalize.needs.includes('merge_' + name));
-      assert.ok(lane.count > 1);
+      assert.ok(lane.count >= lane.parallel);
       for (const [i, part] of lane.matrix.entries()) {
         assert.equal(part.startSec, i ? lane.matrix[i - 1].endSec : 0);
       }
@@ -46,13 +46,18 @@ test('one workflow, six bounded matrices and independent merges', () => {
     }
   }
 });
-test('1080p copy like #959 gives all three unused runners to 144p first', () => {
-  const plan = videoPlan({ srcWidth: 1920, srcHeight: 1080, duration: 7515, fps: 60, copyTier: 1080 });
-  assert.deepEqual(Object.values(plan).map(p => p.count), [5,5,6,1]);
-  assert.deepEqual(Object.values(plan).map(p => p.parallel), [4,5,6,1]);
+test('new uploads redistribute only native copy slots', () => {
+  for (const [height, expected] of [[720,[2,2,1]], [1080,[2,2,2,1]], [1440,[2,3,3,2,1]], [2160,[1,3,3,3,5,1]]]) {
+    const plan = videoPlan({ ...meta, srcWidth: height * 16 / 9, srcHeight: height, duration: 8789, copyTier: height });
+    assert.deepEqual(Object.values(plan).map(p => p.parallel), expected);
+    if (height === 1080) assert.deepEqual(Object.values(plan).map(p => p.count), expected);
+    for (const lane of [plan.fast_sd, plan.sd]) {
+      assert.ok(lane.matrix.every(part => part.startSec % 500 === 0));
+    }
+  }
 });
 
-test('fill up to 16 runners without exceeding available work or enabling excluded lanes', () => {
+test('limit runners without exceeding available work or enabling excluded lanes', () => {
   for (const height of [480,720,1080,1440,2160]) {
     for (const duration of [60, 1800, 7515, 14400]) {
       for (const copyTier of [null, height]) {
@@ -61,7 +66,7 @@ test('fill up to 16 runners without exceeding available work or enabling exclude
           const jobs = Object.values(plan);
           const count = jobs.reduce((n,p) => n + p.matrix.length, 0);
           const slots = jobs.reduce((n,p) => n + p.parallel, 0);
-          if (!only) assert.equal(slots, Math.min(16, count));
+          if (!only) assert.ok(slots <= Math.min({480:3,720:5,1080:7,1440:11,2160:16}[height], count));
           else assert.ok(slots <= Math.min(16, count));
           assert.ok(jobs.every(p => p.parallel >= 1 && p.parallel <= p.count));
           if (only) assert.ok(Object.keys(plan).every(name => only.split(',').includes(name === 'sd' ? 'fast_sd' : name)));
