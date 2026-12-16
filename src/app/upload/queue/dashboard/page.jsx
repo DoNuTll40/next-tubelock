@@ -25,7 +25,7 @@ function Clip({ clip }) {
           <div className={styles.tags}>
             <strong>#{clip.id}</strong>
             {clip.versionId && <span>{clip.versionLabel || 'เวอร์ชัน ' + clip.versionId}</span>}
-            <span data-phase={clip.failed ? 'failed' : clip.phase}>{phases[clip.phase]}</span>
+            <span data-phase={clip.phase}>{phases[clip.phase]}</span>
             {clip.legacy && <span>Workflow ต่อคลิป</span>}
             {clip.pending > 0 && <span>รออีก {clip.pending} งาน</span>}
             {clip.failed && <span data-phase="failed">บางงานล้มเหลว</span>}
@@ -43,8 +43,16 @@ function Clip({ clip }) {
         <div className={styles.table}>
           {clip.lanes.map(lane => (
             <div className={styles.row} key={lane.label} data-phase={lane.phase}>
-              <div><b>{lane.label}</b>{lane.total > 1 && <small>เสร็จ {lane.done}/{lane.total} ช่วง</small>}</div>
-              <span className={styles.status}>{phases[lane.phase]}</span>
+              <div>
+                <b>{lane.label}</b>
+                {lane.total > 1 && <small>
+                  เสร็จ {lane.done}/{lane.total} ช่วง{lane.pending > 0 && ` · รออีก ${lane.pending} ช่วง`}
+                </small>}
+                {lane.failedShards?.length > 0 && (
+                  <small className={styles.failedShards}>ล้มเหลวช่วง {lane.failedShards.join(', ')}</small>
+                )}
+              </div>
+              <span className={styles.status}>{lane.mergeFailed ? 'รวมไฟล์ไม่สำเร็จ' : phases[lane.phase]}</span>
               <span className={styles.machines}>{lane.workers ? lane.workers + ' เครื่อง' : '—'}</span>
               <progress aria-label={lane.label} max="100" value={lane.percent} />
               <b className={styles.percent}>{lane.percent}%</b>

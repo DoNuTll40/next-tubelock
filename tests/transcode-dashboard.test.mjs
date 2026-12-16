@@ -70,4 +70,66 @@ test('single workflow counts split SD jobs and completed slices', () => {
   assert.equal(result.percent, 50);
   assert.equal(result.workers, 1);
   assert.equal(result.pending, 1);
+  assert.deepEqual(result.lanes.map(l => [l.label, l.phase, l.workers, l.pending, l.percent]), [
+    ['144p + Storyboard SD', 'waiting', 0, 1, 50],
+    ['240p–480p + Storyboard HD', 'working', 1, 0, 50],
+  ]);
+});
+
+function matrixClip(jobs, samples = {}) {
+  const data = [{ name: 'Plan video #959', status: 'completed', conclusion: 'success' },
+    ...jobs.map(([name, state]) => ({
+      name: name + ' #959', status: ['in_progress', 'queued'].includes(state) ? state : 'completed',
+      conclusion: ['in_progress', 'queued'].includes(state) ? null : state,
+    }))];
+  const video = { id: 959, lane_progress: { run_id: '123', lanes: { fast_sd: 100 }, samples } };
+  return describeClip(video, { clips: [] }, now, legacyWorkers(data, 959));
+}
+
+test('#959 shows 4/5 preview and 5/5 standard separately with the original combined weight', () => {
+  const jobs = [];
+  for (let i = 1; i <= 5; i++) {
+    jobs.push([`Lane 1/5 (144p + Storyboard SD Shard ${i}/5)`, i === 5 ? 'in_progress' : 'success']);
+    jobs.push([`Lane 1/5 (240p–480p + Storyboard HD Shard ${i}/5)`, 'success']);
+  }
+  for (let i = 6; i >= 1; i--) {
+    jobs.push([`Lane 2/5 (720p Shard ${i}/6)`, i > 4 ? 'failure' : 'success']);
+  }
+  jobs.push(['Merge 240p–480p + Storyboard HD', 'success'], ['Lane 3/5 (1080p Shard 1/1)', 'in_progress']);
+  const clip = matrixClip(jobs, { fhd_0: { ticket: '123', percent: 99 } });
+  assert.equal(clip.percent, 86);
+  assert.equal(clip.workers, 2);
+  assert.deepEqual(clip.lanes.map(l => [l.label, l.done, l.total, l.percent, l.workers, l.phase]), [
+    ['144p + Storyboard SD', 4, 5, 80, 1, 'working'],
+    ['240p–480p + Storyboard HD', 5, 5, 100, 0, 'done'],
+    ['720p', 4, 6, 67, 0, 'failed'],
+    ['1080p', 0, 1, 99, 1, 'working'],
+  ]);
+  assert.deepEqual(clip.lanes[2].failedShards, [5, 6]);
+});
+
+test('matching shard indexes, failures and merges stay in their own storyboard group', () => {
+  const jobs = [
+    ['Lane 1/5 (144p + Storyboard SD Shard 1/1)', 'in_progress'],
+    ['Lane 1/5 (240p–480p + Storyboard HD Shard 1/1)', 'in_progress'],
+  ];
+  const samples = { fast_sd_0: { ticket: '123', percent: 23 }, sd_0: { ticket: '123', percent: 85 } };
+  assert.deepEqual(matrixClip(jobs, samples).lanes.map(l => l.percent), [23, 85]);
+  jobs[1][1] = 'success';
+  const merge = 'Merge 240p–480p + Storyboard HD';
+  const clip = matrixClip([...jobs, [merge, 'in_progress']], samples);
+  assert.deepEqual(clip.lanes.map(l => [l.phase, l.percent, l.workers]), [['working', 23, 1], ['merging', 99, 1]]);
+  const failed = matrixClip([...jobs, [merge, 'failure']], samples);
+  assert.deepEqual(failed.lanes.map(l => l.mergeFailed), [false, true]);
+  assert.equal(failed.lanes[1].phase, 'failed');
+  assert.deepEqual(matrixClip([jobs[1]]).lanes.map(l => l.label), ['240p–480p + Storyboard HD']);
+});
+
+test('old workflows and pooled workers retain one combined SD row', () => {
+  const old = legacyWorkers([{ name: 'Lane 1/5 (Fast 144p + Storyboard + 240p/360p/480p + Hi-Res) #958',
+    status: 'in_progress' }], 958);
+  const video = { ...row, lane_progress: { run_id: 'run1', lanes: { fast_sd: 83 } } };
+  assert.deepEqual(describeClip(video, { clips: [] }, now, old).lanes.map(l => l.label), ['SD + Storyboard']);
+  const state = { clips: [{ video: '958', id: 'run1', plans: { fast_sd: { count: 2, done: 1 } } }], slots: [] };
+  assert.deepEqual(describeClip(video, state, now).lanes.map(l => l.label), ['SD + Storyboard']);
 });

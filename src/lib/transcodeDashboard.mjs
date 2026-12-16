@@ -1,31 +1,46 @@
-const tiers = ['fast_sd', 'hd', 'fhd', 'qhd', 'uhd'];
-const weights = [25, 15, 15, 15, 15];
-const labels = ['SD + Storyboard', '720p', '1080p', '2K', '4K'];
+// GitHub calls both storyboard matrices Lane 1/5. Older runs have a single SD lane.
+const numberedLanes = ['fast_sd', 'hd', 'fhd', 'qhd', 'uhd'];
+const splitLanes = ['fast_sd', 'sd', ...numberedLanes.slice(1), 'sd_extras'];
+const labels = {
+  fast_sd: '144p + Storyboard SD', sd: '240p–480p + Storyboard HD',
+  hd: '720p', fhd: '1080p', qhd: '2K', uhd: '4K', sd_extras: 'Hi-Res / Dolby',
+};
 const pct = n => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
 const tierOf = lane => lane.replace(/^(plan_|merge_)/, '');
+
+function jobLane(name) {
+  if (name.startsWith('Finalize')) return 'finalize';
+  if (name.startsWith('Lane 1/5 Hi-Res and Dolby')) return 'sd_extras';
+  const number = name.match(/^Lane (\d)/)?.[1];
+  const prefix = number ? '' : name.startsWith('Merge ') ? 'merge_' : 'plan_';
+  if (name.includes('Storyboard HD')) return prefix + 'sd';
+  if (number) return numberedLanes[number - 1];
+  const resolution = name.match(/720p|1080p|2K|4K/)?.[0];
+  return prefix + (numberedLanes.find(lane => labels[lane] === resolution) || 'fast_sd');
+}
 
 export function legacyWorkers(jobs, videoId) {
   const matching = jobs.filter(j => j.name.match(/#(\d+)\b/)?.[1] === String(videoId) &&
     /^(Lane [1-5]\/5|Plan |Merge |Finalize )/.test(j.name));
   if (!matching.length) return null;
-  const matrix = matching.some(j => j.name.startsWith('Plan video '));
+  const matrix = matching.some(j => /^(Plan video |Lane 1\/5 .*Storyboard (SD|HD) )/.test(j.name));
   const plans = {}, todo = [], failures = [];
   const running = [];
   for (const j of matching) {
-    const number = j.name.match(/^Lane (\d)/)?.[1];
-    const resolution = j.name.match(/720p|1080p|2K|4K/)?.[0];
-    const lane = number ? tiers[number - 1] : j.name.startsWith('Finalize') ? 'finalize'
-      : (j.name.startsWith('Plan') ? 'plan_' : 'merge_') + (tiers[labels.indexOf(resolution)] || 'fast_sd');
+    if (j.conclusion === 'skipped') continue;
+    const lane = jobLane(j.name);
     const shard = j.name.match(/Shard (\d+)\/(\d+)/);
-    const task = { lane, index: Number(shard?.[1] || 1) - 1,
-      key: j.name.includes('Storyboard HD') ? 'sd' : lane };
-    if (matrix && shard) {
-      const plan = plans[lane] ??= { count: 0, done: 0 };
-      plan.count++;
+    const task = { lane, index: Number(shard?.[1] || 1) - 1 };
+    const failed = ['failure', 'timed_out', 'cancelled'].includes(j.conclusion);
+    if (matrix && (shard || lane === 'sd_extras')) {
+      const plan = plans[lane] ??= { count: Number(shard?.[2] || 1), done: 0, failedShards: [] };
       if (j.conclusion === 'success') plan.done++;
+      if (failed && shard) plan.failedShards.push(task.index + 1);
+    }
+    if (matrix && (shard || lane === 'sd_extras' || lane.startsWith('merge_'))) {
       if (j.status !== 'completed' && j.status !== 'in_progress') todo.push(task);
     }
-    if (j.conclusion === 'failure') failures.push(lane);
+    if (failed) failures.push(lane);
     if (j.status === 'in_progress') running.push({ task, started: Date.parse(j.started_at) });
   }
   return matrix ? { running, plans, todo, failures } : running;
@@ -51,27 +66,33 @@ export function describeClip(row, state, now, legacy = null) {
   const lanes = current ? meta.lanes || {} : {};
   const tasks = workers.map(s => s.task);
   const failures = clip?.failures || workflow?.failures || [];
+  const tiers = workflow ? splitLanes : numberedLanes;
+  const sdCount = (workflow?.plans.fast_sd?.count || 0) + (workflow?.plans.sd?.count || 0);
   const list = [];
   let measured = 0;
   let weight = 0;
   let remaining = 0;
   let slowest = 0;
   let hasEstimate = true;
-  for (const [i, lane] of tiers.entries()) {
+  for (const lane of tiers) {
     const running = workers.filter(s => tierOf(s.task.lane) === lane);
     const pending = todo.filter(t => tierOf(t.lane) === lane);
     const plan = clip?.plans?.[lane] || workflow?.plans[lane];
     const failed = failures.some(name => tierOf(name) === lane);
     const planning = [...pending, ...running.map(s => s.task)].some(t => t.lane.startsWith('plan_'));
     const merging = [...pending, ...running.map(s => s.task)].some(t => t.lane.startsWith('merge_'));
-    if (!failed && (plan?.count === 0 || (!plan && !running.length && !pending.length && lanes[lane] == null))) continue;
+    // The database's fast_sd field is shared. Only the workflow can attribute it
+    // to a specific group, including when running just one rendition again.
+    if (!failed && (plan?.count === 0 || (!plan && !running.length && !pending.length && (workflow || lanes[lane] == null)))) continue;
     const samples = running.map(s => {
-      const value = meta.samples?.[(s.task.key || lane) + '_' + (s.task.index ?? 0)];
+      if (s.task.lane !== lane) return null;
+      const value = meta.samples?.[lane + '_' + (s.task.index ?? 0)];
       return current && value && value.ticket === (workflow ? String(meta.run_id) : s.ticket) ? value.percent : null;
     });
-    let percent = pct(lanes[lane]);
+    let percent = workflow ? 0 : pct(lanes[lane]);
     if (plan?.count) {
-      percent = Math.min(merging ? 99 : 100, pct((plan.done * 100 + samples.reduce((a, b) => a + (b || 0), 0)) / plan.count));
+      const complete = plan.done === plan.count && !merging && !failed;
+      percent = Math.min(complete ? 100 : 99, pct((plan.done * 100 + samples.reduce((a, b) => a + (b || 0), 0)) / plan.count));
     }
     const phase = failed ? 'failed' : !running.length && pending.length ? 'waiting'
       : planning ? 'planning' : merging ? 'merging' : running.length ? 'working'
@@ -95,9 +116,16 @@ export function describeClip(row, state, now, legacy = null) {
       if (!seconds) hasEstimate = false;
       else { remaining += seconds; slowest = Math.max(slowest, seconds); }
     }
-    measured += weights[i] * percent;
-    weight += weights[i];
-    list.push({ label: labels[i], percent, phase, workers: running.length, pending: queued.length,
+    // Splitting the display must not double SD's 25-point share of the clip.
+    const isSd = lane === 'fast_sd' || lane === 'sd';
+    const laneWeight = isSd ? (sdCount ? 25 * (plan?.count || 0) / sdCount : 25)
+      : lane === 'sd_extras' ? 0 : 15;
+    measured += laneWeight * percent;
+    weight += laneWeight;
+    const label = !workflow && lane === 'fast_sd' ? 'SD + Storyboard' : labels[lane];
+    list.push({ label, percent, phase, workers: running.length, pending: queued.length,
+      failedShards: [...(plan?.failedShards || [])].sort((a, b) => a - b),
+      mergeFailed: failures.includes('merge_' + lane),
       done: plan?.done ?? null, total: plan?.count ?? null });
   }
   const finishing = tasks.some(t => t.lane === 'finalize');
