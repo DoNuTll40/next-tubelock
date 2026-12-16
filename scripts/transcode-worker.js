@@ -4,7 +4,7 @@
  *
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
  * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p/360p/480p for <=720p, 360p+480p for >=1080p) + Hi-Res FLAC
- * - Lane 2 (`hd`):       Pass 4 (720p HD dedicated)
+ * - Lane 2 (`hd`):       Pass 4 (720p HD, up to 2 parallel shards)
  * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, up to 3 parallel shards)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
  * - Lane 5 (`uhd`):      Pass 7 (2160p 4K dedicated — full 4 Cores / 16GB RAM, skips download if < 2160p)
@@ -12,6 +12,8 @@
  * - Legacy (`all`):      Runs all 5 lanes + finalize sequentially in one process (local CLI fallback)
  */
 
+import { openRangeSource } from './range-source.mjs';
+import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -52,12 +54,13 @@ const VERSION_ID = (process.env.VERSION_ID || '').trim();
 
 const LANE_TIERS = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
 const SHARDED_LANES = {
+    hd: { number: 2, shortRes: '720p', title: '720p HD' },
     fhd: { number: 3, shortRes: '1080p', title: '1080p FHD' },
     qhd: { number: 4, shortRes: '2K', title: '1440p 2K' },
     uhd: { number: 5, shortRes: '4K', title: '2160p 4K' },
 };
 const VALID_LANES = new Set([
-    'all', 'fast_sd', 'hd', 'finalize',
+    'all', 'fast_sd', 'finalize',
     ...Object.keys(SHARDED_LANES).flatMap((lane) => [lane, `plan_${lane}`, `merge_${lane}`]),
 ]);
 const RAW_LANE = (process.env.TRANSCODE_LANE || 'all').trim().toLowerCase();
@@ -73,7 +76,7 @@ const MERGE_EXISTING_QUALITIES =
     String(process.env.MERGE_EXISTING_QUALITIES || '').trim().toLowerCase() === 'true' ||
     Boolean(ONLY_LANE);
 
-// Optional 1080p/2K/4K coordinates from the GitHub Actions matrix.
+// Optional 720p/1080p/2K/4K coordinates from the GitHub Actions matrix.
 const RAW_SHARD_INDEX = process.env.SHARD_INDEX ?? process.env.UHD_SHARD_INDEX;
 const RAW_SHARD_COUNT = process.env.SHARD_COUNT ?? process.env.UHD_SHARD_COUNT;
 const RAW_SHARD_START = process.env.SHARD_START ?? process.env.UHD_SHARD_START;
@@ -110,7 +113,6 @@ const UPLOAD_CONCURRENCY = ACTIVE_SHARD ? 2 : IS_PARALLEL_LANE ? 3 : 8;
 
 const LANE_DISPLAY_LABELS = {
     fast_sd: 'HLS Lane 1 (SD + Hi-Res)',
-    hd: 'HLS Lane 2 (720p HD)',
     finalize: 'HLS Finalize',
     all: 'HLS Engine',
 };
@@ -1688,6 +1690,8 @@ function parseProbeMeta(probeData) {
         fps,
         codec,
         sourceCodec,
+        copyTier: isHdr || dolbyVision || rotation || streams.filter(s => s.codec_type === 'video').length !== 1
+            ? null : copyTier(vStream, videoBitrate),
         bitrate,
         videoBitrate,
         resolutionLabel,
@@ -1954,15 +1958,16 @@ async function runHighQualityPass({
         isShardedPass && shardEndSec != null ? ['-t', String(shardEndSec - shardStartSec)] : [];
     // Avoid adding the B-frame reorder delay again at each 1080p fMP4
     // discontinuity. Keep both the tone-mapped and HDR tracks on the same clock.
-    const shardTimestampArgs = isShardedPass && lane === 'fhd' && useFmp4
+    const shardTimestampArgs = isShardedPass && ['hd', 'fhd'].includes(lane) && useFmp4
         ? ['-avoid_negative_ts', 'disabled', '-hls_segment_options', 'movflags=+negative_cts_offsets']
         : [];
     const shardInfoSuffix = isShardedPass
         ? ` • Shard ${shardIdx + 1}/${shardCount} (${formatTime(shardStartSec)}–${shardEndSec != null ? formatTime(shardEndSec) : formatTime(duration)})`
         : '';
 
+    const copy = !isShardedPass && !needsScale && !isHdr && meta.copyTier === tier;
     await logger.log(
-        encodeAsHdr
+        copy ? effectivePassLabel + ' • H.264 stream copy' : encodeAsHdr
             ? `⚡ ${effectivePassLabel}: กำลังหั่น ${qualityName} True HDR (${hdrType} • HEVC 10-bit hvc1 preset ${hevcPreset} + ${bitrateK}k • เสียง ${audioLabel}${shardInfoSuffix})...`
             : isHdr
                 ? `⚡ ${effectivePassLabel}: กำลังหั่น ${qualityName} SDR (H.264 fMP4 + Hable HDR→SDR Tone-Map + ${bitrateK}k • เสียง ${audioLabel}${shardInfoSuffix})...`
@@ -2025,8 +2030,8 @@ async function runHighQualityPass({
 
     let lastProgressUpdate = 0;
     let progressInFlight = false;
-    await runFFmpeg(
-        ffmpegArgs,
+    const execute = args => runFFmpeg(
+        isShardedPass && String(rawFilePath).startsWith('http://127.0.0.1:') ? ['-xerror', ...args] : args,
         (sec) => {
             if (!progressInFlight && Date.now() - lastProgressUpdate > 4000 && shardTargetDuration > 0) {
                 lastProgressUpdate = Date.now();
@@ -2051,6 +2056,23 @@ async function runHighQualityPass({
         { cwd: hlsOutputDir }
     );
 
+    if (copy) {
+        try {
+            await execute(copyHlsArgs(rawFilePath, audioArgs, segmentPrefix, playlistFileName));
+            manifestBitrate = checkCopyPlaylist(hlsOutputDir, playlistFileName, duration);
+        } catch (error) {
+            await logger.log('Copy failed, encoding instead: ' + error.message, { level: 'warn' });
+            for (const name of fs.readdirSync(hlsOutputDir)) {
+                if (name === playlistFileName || (name.startsWith(segmentPrefix) && name.endsWith('.ts'))) {
+                    fs.unlinkSync(path.join(hlsOutputDir, name));
+                }
+            }
+            await execute(ffmpegArgs);
+        }
+    } else {
+        await execute(ffmpegArgs);
+    }
+
     if (isShardedPass) {
         const localM3u8Path = path.join(hlsOutputDir, playlistFileName);
         const m3u8Text = fs.readFileSync(localM3u8Path, 'utf8');
@@ -2060,6 +2082,9 @@ async function runHighQualityPass({
             qualityName,
             isFmp4: useFmp4,
         });
+        if (shardTargetDuration > 0 && Math.abs(parsedShard.totalDurationSec - shardTargetDuration) > 2) {
+            throw Error('Unexpected shard duration: ' + parsedShard.totalDurationSec);
+        }
         const manifestJsonName = getShardManifestFileName(qualityName, shardIdx);
         const manifestPayload = {
             ...parsedShard,
@@ -2847,6 +2872,7 @@ async function runLaneHd({
 
     await runDualRangeLanePass({
         lane: 'hd',
+        shard: typeof ACTIVE_SHARD !== 'undefined' && TRANSCODE_LANE === 'hd' ? ACTIVE_SHARD : null,
         passLabel: 'Pass 4: 720p HD',
         qualityName: '720p',
         tier,
@@ -3065,6 +3091,7 @@ async function saveProbeMetaToDb(meta) {
             run_id: TRANSCODE_RUN_ID,
             srcWidth: meta.srcWidth,
             srcHeight: meta.srcHeight,
+            copyTier: meta.copyTier,
             duration: meta.duration,
             fps: Number(meta.fps) || 0,
             isHdr: Boolean(meta.isHdr),
@@ -3120,10 +3147,14 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     let isHdr = false;
     let resolvedVia = '';
 
-    // 1. Single-file upload: fast 2-second remote ffprobe over OneDrive tempauth URL
+    let copy = false;
+    // Probe the complete virtual file, including indexes stored in the final part.
     if (rawSource.downloadUrl) {
+        let reader;
         try {
-            const remoteProbe = await probeVideo(rawSource.downloadUrl, 15000);
+            if (rawSource.isMultipart) reader = await openRangeSource(rawSource, async () =>
+                locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
+            const remoteProbe = await probeVideo(reader?.url || rawSource.downloadUrl, 30000);
             const remoteMeta = parseProbeMeta(remoteProbe);
             if (remoteMeta.hasDimensions) {
                 srcWidth = remoteMeta.srcWidth;
@@ -3131,9 +3162,10 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
                 durationSec = remoteMeta.duration;
                 fps = Number(remoteMeta.fps) || 30;
                 isHdr = Boolean(remoteMeta.isHdr);
+                copy = remoteMeta.copyTier === tier;
                 resolvedVia = 'remote-ffprobe';
             }
-        } catch (_) { }
+        } catch (_) { } finally { reader?.close(); }
     }
 
     const readDbHints = async () => {
@@ -3144,20 +3176,21 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
     };
 
     // 2. Multi-part upload (or remote probe missed): inspect DB probe_meta or existing metadata (e.g. re-run)
-    const needsFhdDuration = targetLane === 'fhd' && !durationSec && supportsRendition(srcWidth, srcHeight, tier);
-    if (!srcWidth || !srcHeight || needsFhdDuration) {
+    const needsDuration = !durationSec && supportsRendition(srcWidth, srcHeight, tier);
+    if (!srcWidth || !srcHeight || needsDuration) {
         const maxWaitMs = ONLY_LANE ? 10_000 : 10 * 60 * 1000;
         const deadline = Date.now() + maxWaitMs;
         while (Date.now() <= deadline) {
             const row = await readDbHints();
             const pm = row?.lane_progress?.probe_meta;
             if (pm && Number(pm.srcWidth) > 0 && Number(pm.srcHeight) > 0 &&
-                (targetLane !== 'fhd' || pm.run_id === TRANSCODE_RUN_ID || ONLY_LANE)) {
+                (!['hd', 'fhd'].includes(targetLane) || pm.run_id === TRANSCODE_RUN_ID || ONLY_LANE)) {
                 srcWidth = Number(pm.srcWidth);
                 srcHeight = Number(pm.srcHeight);
                 durationSec = Number(pm.duration) || Number(row.duration) || 0;
                 fps = Number(pm.fps) || Number(row?.fps) || 30;
                 isHdr = Boolean(pm.isHdr);
+                copy = pm.copyTier === tier;
                 resolvedVia = 'db-probe-meta';
                 break;
             }
@@ -3165,7 +3198,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
             const dbRes = String(row?.resolution || '').toLowerCase();
             // A display label such as 1080p can describe a cropped 1920x800
             // source. Wait for measured dimensions before splitting Full HD.
-            if (targetLane !== 'fhd' && dbDur > 0 && dbRes) {
+            if (!['hd', 'fhd'].includes(targetLane) && dbDur > 0 && dbRes) {
                 const looks4k = /4k|2160/.test(dbRes);
                 const looks2k = /2k|1440/.test(dbRes);
                 srcWidth = looks4k ? 3840 : looks2k ? 2560 : 1920;
@@ -3183,17 +3216,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
         }
     }
 
-    // 3. Fallback if dimensions still unavailable (e.g. standalone multi-part run before Lane 1)
-    if ((!srcWidth || !srcHeight) && targetLane !== 'fhd') {
-        srcWidth = Math.round(tier * 16 / 9);
-        srcHeight = tier;
-        const gb = (rawSource.totalBytes || 0) / (1024 ** 3);
-        durationSec = gb >= 8 ? 5400 : gb >= 4 ? 3000 : 1200;
-        resolvedVia = 'size-fallback';
-    }
-
-    // With no reliable probe, a single FHD runner checks the source locally.
-    // Guessing cut positions from file size can leave shards beyond EOF.
+    // Without a trustworthy duration, use one runner instead of guessing cuts.
     if (srcWidth && srcHeight && !supportsRendition(srcWidth, srcHeight, tier)) {
         await logger.log(
             `⏭️ [${shortRes} Planner] ข้าม ${laneTitle} เนื่องจากต้นฉบับ ${srcWidth}x${srcHeight} ต่ำกว่า ${tier}p (${resolvedVia})`
@@ -3211,7 +3234,7 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
         return;
     }
 
-    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps });
+    const plan = computeLaneShardPlan({ lane: targetLane, durationSec, isHdr, fps, maxShards: copy ? 1 : undefined });
     const matrix = plan.shards.map((s) => ({
         index: s.index,
         count: s.count,
@@ -3374,6 +3397,8 @@ async function runFinalize({ driveId, streamFolderName, masterPlaylistPath, temp
     const laneResults = {
         fast_sd: (process.env.LANE_FAST_SD_RESULT || 'success').trim().toLowerCase(),
         hd: (process.env.LANE_HD_RESULT || 'success').trim().toLowerCase(),
+        plan_hd: process.env.LANE_PLAN_HD_RESULT || 'success',
+        merge_hd: process.env.LANE_MERGE_HD_RESULT || 'success',
         plan_fhd: (process.env.LANE_PLAN_FHD_RESULT || 'success').trim().toLowerCase(),
         fhd: (process.env.LANE_FHD_RESULT || 'success').trim().toLowerCase(),
         merge_fhd: (process.env.LANE_MERGE_FHD_RESULT || 'success').trim().toLowerCase(),
@@ -3514,6 +3539,7 @@ async function main() {
         typeof ACTIVE_SHARD !== 'undefined' && ACTIVE_SHARD
             ? `${TRANSCODE_LANE}_s${ACTIVE_SHARD.index}`
             : TRANSCODE_LANE;
+    let reader;
     let tempDir = path.resolve('./temp_transcode', `${streamWorkKey}_${laneWorkTag}`);
 
     try {
@@ -3569,9 +3595,20 @@ async function main() {
         // Fast remote ffprobe pre-check for Lane 2 (720p), Lane 3 (1080p), Lane 4 (2K) & Lane 5 (4K):
         // Avoid downloading multi-GB raw files when source resolution is below this lane's threshold!
         const laneTier = LANE_TIERS[TRANSCODE_LANE];
+        let remoteProbe;
         if (laneTier && downloadUrl) {
-            const remoteProbe = await probeVideo(downloadUrl, 15000);
+            try {
+                reader = await openRangeSource(rawSource, async () =>
+                    locateRawSourceOnOneDrive(await getGraphToken(), driveId, RAW_FILE_NAME));
+            } catch {
+                await logger.log('Range unavailable, falling back to full download', { level: 'warn' });
+            }
+            remoteProbe = await probeVideo(reader?.url || downloadUrl, 30000);
             const remoteMeta = parseProbeMeta(remoteProbe);
+            if (!remoteMeta.hasDimensions || (!ACTIVE_SHARD && remoteMeta.copyTier !== laneTier)) {
+                reader?.close();
+                reader = null;
+            }
             if (remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
                 await logger.log(
                     `⏭️ ข้าม ${LANE_DISPLAY_LABELS[TRANSCODE_LANE]} โดยไม่ต้องดาวน์โหลด (ต้นฉบับ ${remoteMeta.srcWidth}x${remoteMeta.srcHeight} ต่ำกว่า ${laneTier}p)`
@@ -3583,7 +3620,7 @@ async function main() {
 
         // Select work directory (/dev/shm for small files, freed NVMe SSD for large files)
         tempDir = selectOptimalWorkDir(streamWorkKey, rawFileSize, TRANSCODE_LANE);
-        const rawFilePath = path.join(tempDir, 'raw_' + RAW_FILE_NAME);
+        const rawFilePath = reader?.url || path.join(tempDir, 'raw_' + RAW_FILE_NAME);
         const hlsOutputDir = path.join(tempDir, 'hls');
         fs.mkdirSync(tempDir, { recursive: true });
         fs.mkdirSync(hlsOutputDir, { recursive: true });
@@ -3592,15 +3629,20 @@ async function main() {
             { toDb: false }
         );
 
-        await downloadRawSourceFromOneDrive(rawSource, rawFilePath, {
+        if (!reader && laneTier) {
+            const disk = fs.statfsSync(tempDir);
+            if (disk.bavail * disk.bsize < rawFileSize) throw Error('Insufficient disk for full source download');
+        }
+        if (reader) await logger.log('Reading source via HTTP Range: ' + laneWorkTag);
+        else await downloadRawSourceFromOneDrive(rawSource, rawFilePath, {
             label: `ไฟล์ต้นฉบับ (${RAW_FILE_NAME})`,
             logger,
             stallTimeoutMs: 120000,
         });
 
-        // Probe locally & ensure destination folder in parallel (409/423 conflict-safe across 3 lanes)
+        // Reuse the remote index probe when streaming a shard.
         const [probeData, streamFolderId] = await Promise.all([
-            probeVideo(rawFilePath, 30000),
+            reader ? remoteProbe : probeVideo(rawFilePath, 30000),
             ensureFolderExists(driveId, `streams/${streamFolderName}`),
         ]);
 
@@ -3674,6 +3716,8 @@ async function main() {
         }
         process.exit(1);
     } finally {
+        reader?.close();
+        if (reader) console.log('Range bytes fetched:', reader.bytes);
         try {
             if (fs.existsSync(tempDir)) {
                 fs.rmSync(tempDir, { recursive: true, force: true });

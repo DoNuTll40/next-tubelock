@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openRangeSource } from '../scripts/range-source.mjs';
+import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
+import { computeLaneShardPlan, parseHlsShardManifest, mergeHlsShardManifests } from '../src/lib/uhdShards.mjs';
+
+test('inclusive native AVC thresholds, no upper cap or lower-tier copy', () => {
+  for (const [width, height, mbps] of [[1280,720,5], [1920,1080,10], [2560,1440,15], [3840,2160,25]]) {
+    const v = { width, height, codec_name: 'h264', pix_fmt: 'yuv420p', profile: 'High' };
+    assert.equal(copyTier(v, mbps * 1e6 - 1), null);
+    assert.equal(copyTier(v, mbps * 1e6), height);
+    assert.equal(copyTier(v, 100e6), height);
+    assert.equal(copyTier({ ...v, codec_name: 'hevc' }, 100e6), null);
+  }
+  const plan = durationSec => computeLaneShardPlan({ lane: 'hd', durationSec });
+  assert.equal(plan(15).shardCount, 1);
+  assert.equal(plan(14435).shardCount, 2);
+});
+
+async function fixture(t, bytes) {
+  const cut = Math.floor(bytes.length / 2);
+  const data = [bytes.subarray(0, cut), bytes.subarray(cut)];
+  const server = http.createServer((req, res) => {
+    if (req.url === '/expired') return res.writeHead(403).end();
+    if (req.url === '/ignored') return res.writeHead(200).end();
+    const part = data[Number(req.url.slice(1))];
+    const [, a, b] = req.headers.range.match(/bytes=(\d+)-(\d+)/);
+    res.writeHead(206, { 'Content-Range': `bytes ${a}-${b}/${part.length}` });
+    res.end(part.subarray(+a, +b + 1));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = 'http://127.0.0.1:' + server.address().port + '/';
+  return { base, source: { isMultipart: true, totalBytes: bytes.length, parts: data.map((p, id) => ({
+    id, size: p.length, startOffset: id ? cut : 0, downloadUrl: base + id,
+  })) } };
+}
+
+test('reject ignored ranges, refresh expired URL and read across parts', async t => {
+  const { base, source } = await fixture(t, Buffer.from('0123456789'));
+  await assert.rejects(openRangeSource({ totalBytes: 10, downloadUrl: base + 'ignored' }), /200/);
+  const expired = structuredClone(source);
+  expired.parts[1].downloadUrl = base + 'expired';
+  const reader = await openRangeSource(expired, async () => source);
+  t.after(() => reader.close());
+  const res = await fetch(reader.url, { headers: { Range: 'bytes=3-6' } });
+  assert.equal(res.status, 206);
+  assert.equal(await res.text(), '3456');
+  assert.equal(reader.bytes, 5);
+});
+
+test('FFmpeg copies AVC and seeks two HLS shards over multipart HTTP', {
+  skip: spawnSync('ffmpeg', ['-version']).status !== 0,
+}, async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'range-hls-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const run = args => promisify(execFile)('ffmpeg', ['-v','error', ...args], { cwd });
+  await run(['-f','lavfi','-i','testsrc2=s=320x180:r=24:d=20','-f','lavfi','-i','sine=d=20',
+    '-c:v','libx264','-preset','veryfast','-g','48','-c:a','aac','input.mp4']);
+  const { source } = await fixture(t, fs.readFileSync(path.join(cwd, 'input.mp4')));
+  const reader = await openRangeSource(source);
+  t.after(() => reader.close());
+  await run(copyHlsArgs(reader.url, ['-c:a','aac'], 'copy_', 'copy.m3u8'));
+  assert.ok(checkCopyPlaylist(cwd, 'copy.m3u8', 20) > 0);
+  const manifests = [];
+  for (const { index, startSec, endSec } of computeLaneShardPlan({ lane: 'hd', durationSec: 20 }).shards) {
+    const playlist = 's' + index + '.m3u8';
+    await run(['-ss', String(startSec), '-i', reader.url, '-t', String((endSec ?? 20) - startSec),
+      '-c:v','libx264','-g','48','-c:a','aac','-f','hls','-hls_time','4','-hls_playlist_type','vod',playlist]);
+    manifests.push(parseHlsShardManifest(fs.readFileSync(path.join(cwd, playlist), 'utf8'),
+      { shardIndex: index, shardCount: 2, qualityName: '720p' }));
+  }
+  const merged = mergeHlsShardManifests(manifests);
+  assert.ok(Math.abs(merged.totalDurationSec - 20) < 0.1);
+  fs.writeFileSync(path.join(cwd, 'merged.m3u8'), merged.playlistText);
+  for (const file of ['copy.m3u8', 'merged.m3u8']) {
+    const { stdout } = await run(['-i',file,'-map','0:v','-map','0:a','-progress','pipe:1','-f','null','-']);
+    assert.match(stdout, /frame=480\b/);
+  }
+});

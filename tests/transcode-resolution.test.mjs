@@ -1,3 +1,4 @@
+import { copyTier } from '../scripts/copy-hls.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -36,6 +37,7 @@ function loadWorkerFunctions(names, dependencies) {
 
 const { parseProbeMeta } = loadWorkerFunctions(['parseProbeMeta'], {
   getSourceResolutionLabel,
+  copyTier,
   getDolbyVisionSource: () => null,
   resolveAudioProfile: () => ({}),
   extractHdr10Metadata: () => ({}),
@@ -244,7 +246,8 @@ test('the 2K worker skips portrait Full HD before downloading the source', async
     fs: { existsSync: () => false },
     versionNum: null,
     vidNum: 917,
-    TRANSCODE_LANE: 'qhd',
+    TRANSCODE_LANE: 'qhd', ACTIVE_SHARD: null,
+    openRangeSource: async () => ({ url: 'source', close() {} }),
     RAW_FILE_NAME: 'portrait.mp4',
     IS_PARALLEL_LANE: true,
     LANE_TIERS: laneTiers,
@@ -268,6 +271,32 @@ test('the 2K worker skips portrait Full HD before downloading the source', async
   assert.deepEqual(updateLaneProgress.mock.calls.map(({ arguments: args }) => args), [[
     { lane: 'qhd', lanePct: 100, status: 'PROCESSING', stageDetail: null },
   ]]);
+});
+
+test('720p planner selects one native copy or two encodes at the bitrate boundary', async () => {
+  let output;
+  const video = { codec_type: 'video', width: 1280, height: 720, codec_name: 'h264',
+    profile: 'High', pix_fmt: 'yuv420p', bit_rate: '5000000' };
+  const { runPlanShardedLane } = loadWorkerFunctions(['runPlanShardedLane'], {
+    LANE_TIERS: laneTiers, SHARDED_LANES: { hd: { number: 2, shortRes: '720p', title: '720p HD' } },
+    RAW_FILE_NAME: 'source.mp4', ensureDbSchemaOnce: async () => {}, getGraphToken: async () => '',
+    locateRawSourceOnOneDrive: async () => ({ downloadUrl: 'source.mp4' }),
+    probeVideo: async () => ({ streams: [video], format: { duration: '14435' } }),
+    parseProbeMeta, supportsRendition, computeLaneShardPlan, formatTime: String,
+    logger: { log: async () => {} }, writeGithubOutput: data => { output = data; },
+  });
+  await runPlanShardedLane({ targetLane: 'hd' });
+  assert.equal(output.shard_count, '1');
+  video.bit_rate = '4999999';
+  await runPlanShardedLane({ targetLane: 'hd' });
+  assert.equal(output.shard_count, '2');
+  assert.equal(output.needs_hd, 'true');
+  const [first, second] = JSON.parse(output.shard_matrix);
+  assert.equal(Number(first.endSecStr), second.startSec);
+  video.bit_rate = '9000000';
+  video.color_transfer = 'smpte2084';
+  await runPlanShardedLane({ targetLane: 'hd' });
+  assert.equal(output.shard_count, '2');
 });
 
 test('the 1080p planner emits GitHub matrix ranges for long sources and skips smaller inputs', async () => {

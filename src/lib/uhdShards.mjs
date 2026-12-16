@@ -1,5 +1,5 @@
 /**
- * Split long 1080p, 1440p and 2160p encodes across GitHub Actions runners
+ * Split 720p, 1080p, 1440p and 2160p encodes across GitHub Actions runners
  * on 4-second HLS segment boundaries, then merge their playlists.
  */
 
@@ -9,6 +9,7 @@ export const DEFAULT_MAX_QHD_SHARDS = 6;
 export const DEFAULT_MAX_UHD_SHARDS = 8;
 
 const LANE_SHARD_PROFILES = {
+  hd: { defaultMaxShards: 2 },
   fhd: {
     defaultMaxShards: DEFAULT_MAX_FHD_SHARDS,
     sdr: { singleThresholdSec: 60 * 60, targetPerShardSec: 45 * 60 },
@@ -66,7 +67,7 @@ export function parseOnlyLanes(rawInput) {
 }
 
 /**
- * Computes 4-second-aligned shards for `fhd`, `qhd` or `uhd` transcoding.
+ * Computes 4-second-aligned shards for `hd`, `fhd`, `qhd` or `uhd` transcoding.
  * Adjusts shard targets automatically for Dual-Range HDR and high-framerate (>= 48 fps) sources.
  */
 export function computeLaneShardPlan({
@@ -82,11 +83,13 @@ export function computeLaneShardPlan({
   const profile = LANE_SHARD_PROFILES[normalizedLane];
   const duration = Math.max(0, Number(durationSec) || 0);
   const segDur = Math.max(1, Math.round(Number(segmentDurationSec) || DEFAULT_HLS_SEGMENT_SEC));
-  const limit = normalizedLane === 'fhd' ? DEFAULT_MAX_FHD_SHARDS : 12;
+  const limit = normalizedLane === 'hd' ? 2 : normalizedLane === 'fhd' ? DEFAULT_MAX_FHD_SHARDS : 12;
   const cap = Math.max(1, Math.min(limit, Math.floor(Number(maxShards) || profile.defaultMaxShards)));
   const isHighFps = Number(fps) >= 48;
 
-  const timing = isHdr
+  const timing = normalizedLane === 'hd'
+    ? { singleThresholdSec: 0, targetPerShardSec: Math.max(1, duration / 2) }
+    : isHdr
     ? (isHighFps ? profile.hdrHighFps : profile.hdr)
     : (isHighFps ? profile.sdrHighFps : profile.sdr);
   const { singleThresholdSec, targetPerShardSec } = timing;
