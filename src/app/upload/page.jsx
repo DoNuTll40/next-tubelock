@@ -451,36 +451,24 @@ export default function UploadPage() {
     }
     const videoId = activeVideoIdRef.current;
     const hasFiles = value.albums.some(album => album.images.some(image => image.file));
-    if (hasFiles && !videoId) throw new Error('รอให้ระบบสร้างงานอัปโหลดวิดีโอก่อน แล้วกดเสร็จสิ้นอีกครั้ง');
+    if (!videoId) throw new Error('รอให้ระบบสร้างงานอัปโหลดวิดีโอก่อน แล้วกดเสร็จสิ้นอีกครั้ง');
     const staged = hasFiles ? await stageDescriptionImages({ videoId, ...value, onProgress }) : value;
     if (videoId !== activeVideoIdRef.current) throw new Error('งานอัปโหลดเปลี่ยนระหว่างเก็บคำอธิบาย กรุณาลองใหม่');
     const next = serializeDescriptionDocument(staged, { videoId });
-    if (videoId) {
-      const key = `tubelock_upload_${videoId}`;
-      try {
-        let draft;
-        try { draft = JSON.parse(localStorage.getItem(key)); } catch { /* Replace unreadable draft metadata. */ }
-        localStorage.setItem(key, JSON.stringify({ ...draft, description: next }));
-      } catch {
-        throw new Error('เก็บคำอธิบายในฉบับร่างของเบราว์เซอร์ไม่สำเร็จ กรุณาลองอีกครั้ง');
-      }
-
-      // Persist description & attached images directly to Neon DB immediately so edits
-      // made on /upload (even after the video is QUEUED / PROCESSING / READY) appear on /watch right away.
-      const patchRes = await fetch(`/api/videos/${videoId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: next }),
-      }).catch(() => null);
-      if (!patchRes || !patchRes.ok) {
-        const patchErr = await patchRes?.json().catch(() => null);
-        if (['QUEUED', 'PROCESSING', 'TRANSCODING', 'READY'].includes(currentStatus)) {
-          throw new Error(patchErr?.error || 'บันทึกคำอธิบายลงฐานข้อมูลไม่สำเร็จ กรุณาลองกดเสร็จสิ้นอีกครั้ง');
-        }
-      } else {
-        addLog('💾 บันทึกคำอธิบายและภาพแนบลงฐานข้อมูลแล้ว (อัปเดตหน้า Watch ทันที)');
-      }
+    // Persist description & attached images directly to Neon DB immediately so edits
+    // made on /upload (even after the video is QUEUED / PROCESSING / READY) appear on /watch right away.
+    const patchRes = await fetch(`/api/videos/${videoId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: next }),
+    }).catch(() => null);
+    if (!patchRes || !patchRes.ok) {
+      const patchErr = await patchRes?.json().catch(() => null);
+      throw new Error(patchErr?.error || 'บันทึกคำอธิบายลงฐานข้อมูลไม่สำเร็จ กรุณาลองกดเสร็จสิ้นอีกครั้ง');
+    } else {
+      addLog('💾 บันทึกคำอธิบายและภาพแนบลงฐานข้อมูลแล้ว (อัปเดตหน้า Watch ทันที)');
     }
+    if (videoId !== activeVideoIdRef.current) throw new Error('งานอัปโหลดเปลี่ยนระหว่างบันทึกคำอธิบาย');
     descriptionRef.current = next;
     setDescription(next);
   }
@@ -582,13 +570,12 @@ export default function UploadPage() {
         let draft;
         try { draft = JSON.parse(localStorage.getItem(`tubelock_upload_${id}`)); } catch {}
         setTitle(titleRef.current = draft?.title ?? job.title);
-        const restoredDescription = draft?.description ?? job.description;
+        // A stale browser draft must never overwrite a successful PATCH.
+        const placeholder = 'สตรีมมิ่งผ่าน HLS Multi-bitrate (Serverless HLS Engine)';
+        const restoredDescription = job.description === placeholder
+          ? draft?.description ?? placeholder
+          : job.description ?? draft?.description ?? '';
         setDescription(descriptionRef.current = restoredDescription);
-        const isDefaultPlaceholderDesc =
-          !job.description || job.description === 'สตรีมมิ่งผ่าน HLS Multi-bitrate (Serverless HLS Engine)';
-        if (draft?.description && isDefaultPlaceholderDesc && draft.description !== job.description) {
-          void persistVideoPatch(id, { description: draft.description });
-        }
         setSourceLanguage(sourceLanguageRef.current = normalizeVideoLanguageCode(draft?.sourceLanguage ?? job.sourceLanguage ?? ''));
         setCategory(categoryRef.current = draft?.category ?? job.category);
         setTags(tagsRef.current = draft?.tags ?? job.tags);
@@ -675,14 +662,22 @@ export default function UploadPage() {
 
   useEffect(() => {
     if (!activeVideoId || isRestoring) return;
+    const key = `tubelock_upload_${activeVideoId}`;
+    const metadata = {
+      title, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, visibility, activeStep,
+      subtitleMode, manualSubtitleFile, customPrompt,
+    };
     try {
-      localStorage.setItem(`tubelock_upload_${activeVideoId}`, JSON.stringify({
-        title, description, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, visibility, activeStep,
-        subtitleMode, manualSubtitleFile, customPrompt,
-        thumbnailUrl, thumbnailOptions,
-      }));
-    } catch {}
-  }, [activeVideoId, isRestoring, title, description, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, visibility, activeStep,
+      localStorage.setItem(key, JSON.stringify({ ...metadata, thumbnailUrl, thumbnailOptions }));
+    } catch {
+      // Inline thumbnail previews can exhaust the origin's shared storage.
+      try {
+        localStorage.setItem(key, JSON.stringify(metadata));
+      } catch (error) {
+        console.warn('Upload draft cache unavailable', error.name);
+      }
+    }
+  }, [activeVideoId, isRestoring, title, sourceLanguage, category, tags, selectedPlaylistIds, contentRating, visibility, activeStep,
     subtitleMode, manualSubtitleFile, customPrompt, thumbnailUrl, thumbnailOptions]);
 
   // Immediate Upload to OneDrive as soon as a video file is selected
