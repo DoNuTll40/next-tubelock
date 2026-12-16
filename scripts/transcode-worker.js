@@ -3728,11 +3728,16 @@ async function main() {
         let remoteProbe;
         if (!copyToDisk && laneTier) {
             reader = await openRangeSource(rawSource, refresh, {
-                cooldown, cacheDir: path.join(tempDir, 'encode-input'),
+                cooldown, connections: TRANSCODE_LANE === 'fast_sd' ? 2 : 4, cacheDir: path.join(tempDir, 'encode-input'),
             });
             remoteProbe = await probeVideo(reader.url, 30000, reader);
             const remoteMeta = parseProbeMeta(remoteProbe);
-            if (!remoteMeta.hasDimensions) throw Error('Unable to probe staged source');
+            if (!remoteMeta.hasDimensions) {
+                if (reader.sourceError) throw reader.sourceError;
+                await logger.log('Index unavailable, staging full source on disk', { level: 'warn' });
+                reader.close();
+                reader = null;
+            }
             if (TRANSCODE_LANE !== 'fast_sd' && remoteMeta.hasDimensions && !supportsRendition(remoteMeta.srcWidth, remoteMeta.srcHeight, laneTier)) {
                 await logger.log(
                     `⏭️ ข้าม ${LANE_DISPLAY_LABELS[TRANSCODE_LANE]} โดยไม่ต้องดาวน์โหลด (ต้นฉบับ ${remoteMeta.srcWidth}x${remoteMeta.srcHeight} ต่ำกว่า ${laneTier}p)`
@@ -3740,7 +3745,7 @@ async function main() {
                 await updateLaneProgress({ lane: TRANSCODE_LANE, lanePct: 100, status: 'PROCESSING', stageDetail: null });
                 return;
             }
-            if (!ACTIVE_SHARD && laneTier >= 720 && remoteMeta.copyTier === laneTier) {
+            if (reader && !ACTIVE_SHARD && laneTier >= 720 && remoteMeta.copyTier === laneTier) {
                 copyToDisk = true;
                 reader.close();
                 reader = null;
@@ -3769,7 +3774,7 @@ async function main() {
             await logger.log('Encode: local input ready (' + Math.round(reader.bytes / 1048576) + ' MiB)');
         } else {
             const mode = copyToDisk ? 'Stream Copy' : 'Full source';
-            await logger.log(mode + ': downloading to runner disk (max 2 connections)');
+            await logger.log(mode + ': downloading to runner disk (max 4 connections)');
             await downloadCopySource(rawSource, rawFilePath, refresh, { cooldown });
             await logger.log(mode + ': local source ready');
         }

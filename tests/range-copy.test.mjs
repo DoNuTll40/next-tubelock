@@ -186,27 +186,31 @@ test('disk copy retries only the throttled range and publishes only a complete f
   assert.deepEqual(fs.readdirSync(dir), ['source.mp4']);
 });
 
-test('429 from one worker delays a different worker on the same drive', async t => {
+test('only distinct runners reporting 429 within 30s pause peers', async () => {
   const timer = clock();
-  let deadline = 0;
+  let last, deadline = 0;
   const sql = async (strings, ...values) => {
-    if (strings[0].startsWith('INSERT')) deadline = Math.max(deadline, timer.now() + values[1]);
+    if (strings[0].startsWith('INSERT')) {
+      const [, reporter, ms] = values;
+      if (last && reporter !== last.reporter && timer.now() - last.at <= 30000) {
+        deadline = Math.max(deadline, last.until, timer.now() + ms);
+      }
+      last = { reporter, at: timer.now(), until: timer.now() + ms };
+    }
     return [{ ms: deadline - timer.now() }];
   };
-  const first = driveCooldown(sql, 'shared', timer.now);
-  const second = driveCooldown(sql, 'shared', timer.now);
-  const { source, base } = await fixture(t, Buffer.from('0123456789'), ['15']);
-  source.parts[1].downloadUrl = base + 'busy';
-  const reader = await openRangeSource(source, null, { ...timer, cooldown: first, sleep: async ms => {
-    const other = await openRangeSource(source, null, { ...timer, cooldown: second });
-    await other.close();
-    assert.ok(timer.waits[0] >= 15000);
-    assert.ok(ms >= 15000);
-  } });
-  t.after(() => reader.close());
-  const res = await fetch(reader.url, { headers: { Range: 'bytes=5-8' } });
-  assert.equal(await res.text(), '5678');
-  assert.ok(timer.waits[0] >= 15000);
+  const first = driveCooldown(sql, 'shared', timer.now, 'a');
+  const second = driveCooldown(sql, 'shared', timer.now, 'b');
+  await first.publish(15000);
+  await first.publish(15000);
+  assert.equal(await second.remaining(), 0);
+  await timer.sleep(31000);
+  await second.publish(5000);
+  assert.equal(await first.remaining(), 0);
+  await timer.sleep(2100);
+  await first.publish(20000);
+  assert.equal(await second.remaining(), 20000);
+  await timer.sleep(20000);
   assert.equal(await second.remaining(), 0);
 });
 
@@ -229,4 +233,53 @@ test('encode seeks into a multipart file and uses only disk after staging', {
   const expected = await run(args('input.mov'));
   assert.equal(actual.stdout, expected.stdout);
   assert.equal(requests.length, count);
+});
+
+test('four continuous streams resume a truncated response at the same byte after 429', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const data = Buffer.alloc(5 * 1024 ** 2 + 7, 42);
+  data.fill(123, 9000, 12000);
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const [, a, b] = req.headers.range.match(/bytes=(\d+)-(\d+)/).map(Number);
+    requests.push([a, b]);
+    if (a === 9000 && requests.filter(([start]) => start === a).length === 1) {
+      return res.writeHead(429, { 'Retry-After': '12' }).end();
+    }
+    res.writeHead(206, { 'Content-Range': 'bytes ' + a + '-' + b + '/' + data.length });
+    res.end(data.subarray(a, a === 0 ? 9000 : b + 1));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const timer = clock();
+  const file = path.join(dir, 'out');
+  await downloadCopySource({
+    totalBytes: data.length, downloadUrl: 'http://127.0.0.1:' + server.address().port,
+  }, file, null, timer);
+  assert.equal(requests.length, 6);
+  assert.equal(requests.filter(([start]) => start === 9000).length, 2);
+  assert.ok(timer.waits.some(ms => ms >= 12000));
+  assert.deepEqual(fs.readFileSync(file), data);
+});
+
+test('continuous staging spans multiple disk blocks and preserves the partial last block', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'continuous-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const block = 16 * 1024 ** 2;
+  const bytes = Buffer.alloc(block * 4 + 17, 123);
+  bytes.fill(15, 2 * block - 5, 2 * block + 14);
+  bytes[bytes.length - 1] = 7;
+  const { source, requests } = await fixture(t, bytes);
+  const reader = await openRangeSource(source, null, { cacheDir: dir, connections: 2 });
+  t.after(() => reader.close());
+  await reader.stage();
+  assert.equal(requests.length, 3);
+  assert.equal(reader.bytes, bytes.length);
+  for (const start of [2 * block - 8, 4 * block - 8]) {
+    const res = await fetch(reader.url, { headers: { Range: 'bytes=' + start + '-' + (start + 24) } });
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), bytes.subarray(start, start + 25));
+  }
+  assert.equal(requests.length, 3);
 });
