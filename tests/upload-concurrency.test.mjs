@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { uploadPolicy, retryDelay, MANUAL_LANES } from '../src/lib/uploadConcurrency.mjs';
+import { uploadPolicy, retryDelay, MAX_LANES, MANUAL_LANES } from '../src/lib/uploadConcurrency.mjs';
 import { uploadFileParallelToOneDrive } from '../src/lib/uploader.js';
+
+test('new uploads support manual lanes up to six', () => {
+  assert.deepEqual(MANUAL_LANES, [1, 2, 4, 6]);
+  assert.equal(MAX_LANES, 6);
+});
 
 const MB = 1024 ** 2;
 test('Auto probes higher limits, backs off on plateau and honors throttling', () => {

@@ -1,5 +1,5 @@
-export const MANUAL_LANES = [1, 2, 4, 6, 8, 12, 16];
-export const MAX_LANES = 16;
+export const MANUAL_LANES = [1, 2, 4, 6];
+export const MAX_LANES = MANUAL_LANES.at(-1);
 
 export function retryDelay(header, now = Date.now()) {
   if (!header) return 0;
@@ -8,7 +8,8 @@ export function retryDelay(header, now = Date.now()) {
 }
 
 export function uploadPolicy(count, auto, chunkMB) {
-  const steps = MANUAL_LANES.filter(n => n < count).concat(count);
+  // Preserve the backoff ladder for existing multipart sessions.
+  const steps = [...MANUAL_LANES, 8, 12, 16].filter(n => n < count).concat(count);
   let index = steps.indexOf(Math.min(6, count));
   let previous = null;
   let lastTime = 0;

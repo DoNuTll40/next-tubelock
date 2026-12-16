@@ -1,4 +1,5 @@
 'use client';
+import { MANUAL_LANES } from '@/lib/uploadConcurrency.mjs';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
@@ -14,7 +15,6 @@ import {
   SlidersHorizontal,
   ChevronDown,
 } from 'lucide-react';
-import { MANUAL_LANES, MAX_LANES } from '@/lib/uploadConcurrency.mjs';
 import { AnimatedTabs } from '@/components/ui/AnimatedTabs';
 import {
   extractVideoMetadata,
@@ -216,7 +216,7 @@ export default function UploadPage() {
         }
       } catch (_) { }
     }
-    return 'auto';
+    return 4;
   });
 
   const handleSelectChunkSize = (size) => {
@@ -713,10 +713,9 @@ export default function UploadPage() {
       (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
         (navigator.maxTouchPoints && navigator.maxTouchPoints > 1));
 
-    const auto = parallelLanes === 'auto';
-    const requestedParallelLanes = auto ? MAX_LANES : parallelLanes;
+    const requestedParallelLanes = isMobileDevice ? Math.min(parallelLanes, 2) : parallelLanes;
     const activeChunkSizeMB =
-      isMobileDevice || selectedFile.size < 200 * 1024 * 1024 ? 10 : auto ? 50 : chunkSizeMB;
+      isMobileDevice || selectedFile.size < 200 * 1024 * 1024 ? Math.min(chunkSizeMB, 10) : chunkSizeMB;
 
     const resolvedFileName =
       selectedFile.name ||
@@ -724,7 +723,7 @@ export default function UploadPage() {
 
     setStageDetail('กำลังสร้าง Upload Session กับ OneDrive อัตโนมัติ...');
     addLog(
-      `⚡ เริ่มอัปโหลดวิดีโอขึ้น OneDrive (${requestedParallelLanes > 1 ? `โหมดขนานสูงสุด ${requestedParallelLanes} เส้น` : '1 เส้นเดี่ยว'} • ${auto ? 'Auto ก้อนสูงสุด' : 'ก้อนละ'} ${activeChunkSizeMB} MB): "${resolvedFileName}"`
+      `⚡ เริ่มอัปโหลดวิดีโอขึ้น OneDrive (${requestedParallelLanes > 1 ? `โหมดขนานสูงสุด ${requestedParallelLanes} เส้น` : '1 เส้นเดี่ยว'} • ก้อนละ ${activeChunkSizeMB} MB): "${resolvedFileName}"`
     );
 
     try {
@@ -763,7 +762,7 @@ export default function UploadPage() {
       setRawFileName(serverRawName);
       addLog(
         isMultipart
-          ? `🚀 ได้รับ OneDrive Parallel Session ${uploadParts.length} ส่วน (Video ID: #${videoId}) กำลังส่งไฟล์เข้า /raw/${serverRawName}/...`
+          ? `🚀 ได้รับ OneDrive Parallel Session ${uploadParts.length} เส้นขนาน (Video ID: #${videoId}) กำลังส่งไฟล์เข้า /raw/${serverRawName}/...`
           : `ได้รับ OneDrive Session (Video ID: #${videoId}) กำลังส่งไฟล์เข้า /raw/${serverRawName}...`
       );
 
@@ -779,7 +778,6 @@ export default function UploadPage() {
       let finalStats = null;
 
       await uploadFileParallelToOneDrive(selectedFile, uploadParts, {
-        auto,
         chunkSizeMB: activeChunkSizeMB,
         activeXhrsRef,
         isAborted: () => uploadAbortedRef.current,
@@ -1653,7 +1651,7 @@ export default function UploadPage() {
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#8C857B] dark:text-[#AAAAAA]" />
                   <span className="font-mono text-[11px]">
-                    {parallelLanes === 'auto' ? 'Auto · สูงสุด 16 เส้น' : parallelLanes + ' เส้น · ' + chunkSizeMB + ' MB'}
+                    {parallelLanes} เส้น · {chunkSizeMB} MB
                   </span>
                   <ChevronDown
                     className={`w-3.5 h-3.5 text-[#8C857B] dark:text-[#AAAAAA] transition-transform duration-200 ${
@@ -1667,25 +1665,23 @@ export default function UploadPage() {
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-semibold text-[#212529] dark:text-[#F1F1F1]">อัปโหลดขนาน</span>
-                        <span className="text-[#8C857B] dark:text-[#8E8E8E]">สูงสุด 16 เส้น</span>
+                        <span className="text-[#8C857B] dark:text-[#8E8E8E]">แนะนำ 4 เส้น</span>
                       </div>
-                      <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="เลือกจำนวนเส้นอัปโหลดขนาน">
-                        {['auto', ...MANUAL_LANES].map(value => (
-                          <button key={value} type="button" aria-pressed={parallelLanes === value}
-                            onClick={() => handleSelectParallelLanes(value)}
-                            className={`rounded-lg py-2 text-xs font-semibold ${parallelLanes === value
-                              ? 'bg-[#FF7A00] text-black' : 'bg-black/5 dark:bg-white/10 hover:bg-orange-500/20'}`}>
-                            {value === 'auto' ? 'Auto' : value + ' เส้น'}
-                          </button>
-                        ))}
-                      </div>
+                      <AnimatedTabs
+                        id="upload-parallel-lanes"
+                        label="เลือกจำนวนเส้นอัปโหลดขนาน"
+                        variant="pill"
+                        behavior="buttons"
+                        fullWidth
+                        value={parallelLanes}
+                        onChange={handleSelectParallelLanes}
+                        tabs={MANUAL_LANES.map((lanesOpt) => ({
+                          id: lanesOpt,
+                          label: `${lanesOpt} เส้น`,
+                        }))}
+                      />
                     </div>
 
-                    {parallelLanes === 'auto' ? (
-                      <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                        เริ่มสูงสุด 6 เส้น ปรับจำนวนเส้นและขนาดก้อน 10–50 MB ตามความเร็วทุก 10 วินาที
-                      </p>
-                    ) : (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-semibold text-[#212529] dark:text-[#F1F1F1]">ขนาดก้อน (Chunk)</span>
@@ -1705,7 +1701,6 @@ export default function UploadPage() {
                         }))}
                       />
                     </div>
-                    )}
                   </div>
                 )}
               </div>
