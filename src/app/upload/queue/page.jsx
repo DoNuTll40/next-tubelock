@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import {
-  Plus, RefreshCw, CheckCircle2, Play,
+  Activity, Plus, RefreshCw, CheckCircle2, Play,
   RotateCcw, Trash2, Clock, Pencil, ExternalLink, AlertCircle,
 } from 'lucide-react';
 import { AnimatedTabs, AnimatedTabPanel } from '@/components/ui/AnimatedTabs';
@@ -232,6 +232,11 @@ export default function UploadQueuePage() {
           <span>อัปโหลดวิดีโอ</span>
         </Link>
       </header>
+
+      <Link href="/upload/queue/dashboard" className={secondaryButtonClass + ' mt-4'}>
+        <Activity className="size-4 text-[#FF7A00]" aria-hidden="true" />
+        ดูสถานะการหั่นและเวลาที่เหลือ
+      </Link>
 
       {/* Filter & Utility Row */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-2">

@@ -355,6 +355,7 @@ function sanitizeExtra(extra = {}) {
 async function updateLaneProgress({
     lane = TRANSCODE_LANE,
     lanePct = 0,
+    slicePct = null,
     status = 'TRANSCODING',
     stageDetail = '',
     errorMsg = '',
@@ -362,6 +363,12 @@ async function updateLaneProgress({
     invalidateCache = false,
 }) {
     await ensureDbSchemaOnce();
+    // Keep the most recent reading per shard in the same atomic update.
+    // Ticket matching prevents a previous run's samples from leaking into a retry.
+    const ticket = process.env.QUEUE_TICKET;
+    const sample = ticket && slicePct != null ? {
+        ticket, percent: Math.max(0, Math.min(99, Math.round(slicePct))), at: Date.now(),
+    } : null;
     const clampedPct = Math.max(0, Math.min(100, Math.round(Number(lanePct) || 0)));
     const { safeDuration, safeFps, safeBitrate, safeFileSize, safeAudioChannels } = sanitizeExtra(extra);
     const laneKey = ['fast_sd', 'hd', 'fhd', 'qhd', 'uhd'].includes(lane) ? lane : 'fast_sd';
@@ -376,7 +383,12 @@ async function updateLaneProgress({
                 resultRows = await sql`
                     UPDATE video_versions
                     SET
-                      lane_progress = COALESCE(lane_progress, '{}'::jsonb) || jsonb_build_object(
+                      lane_progress = COALESCE(lane_progress, '{}'::jsonb) ||
+                        CASE WHEN ${Boolean(sample)}::boolean THEN jsonb_build_object(
+                          'samples', (CASE WHEN lane_progress->>'run_id' = ${TRANSCODE_RUN_ID}
+                            THEN COALESCE(lane_progress->'samples', '{}'::jsonb) ELSE '{}'::jsonb END)
+                            || jsonb_build_object(${laneKey + '_' + SHARD_INDEX}::text, ${JSON.stringify(sample)}::jsonb)
+                        ) ELSE '{}'::jsonb END || jsonb_build_object(
                         'run_id', CAST(${TRANSCODE_RUN_ID} AS TEXT),
                         'lanes',
                         (
@@ -492,7 +504,12 @@ async function updateLaneProgress({
                 resultRows = await sql`
                     UPDATE videos
                     SET
-                      lane_progress = COALESCE(lane_progress, '{}'::jsonb) || jsonb_build_object(
+                      lane_progress = COALESCE(lane_progress, '{}'::jsonb) ||
+                        CASE WHEN ${Boolean(sample)}::boolean THEN jsonb_build_object(
+                          'samples', (CASE WHEN lane_progress->>'run_id' = ${TRANSCODE_RUN_ID}
+                            THEN COALESCE(lane_progress->'samples', '{}'::jsonb) ELSE '{}'::jsonb END)
+                            || jsonb_build_object(${laneKey + '_' + SHARD_INDEX}::text, ${JSON.stringify(sample)}::jsonb)
+                        ) ELSE '{}'::jsonb END || jsonb_build_object(
                         'run_id', CAST(${TRANSCODE_RUN_ID} AS TEXT),
                         'lanes',
                         (
@@ -2053,6 +2070,7 @@ async function runHighQualityPass({
                 updateLaneProgress({
                     lane,
                     lanePct,
+                    slicePct: isHdr ? (encodeAsHdr ? 40 + pct * 0.6 : pct * 0.4) : pct,
                     status: 'TRANSCODING',
                     stageDetail: `${stagePrefix}${isShardedPass ? ` [Shard ${shardIdx + 1}/${shardCount}]` : ''}${encodeAsHdr ? ' [HDR HEVC]' : isHdr ? ' [SDR Tone-Map]' : ''}: ${pct}% (${formatTime(sec)} / ${formatTime(shardTargetDuration)} นาที)`,
                 }).finally(() => {
@@ -2408,7 +2426,7 @@ async function runSdSlice(ctx, shard) {
         lastUpdate = Date.now();
         const fraction = Math.min(1, sec / plan.seconds);
         updateLaneProgress({
-            lane: 'fast_sd', lanePct: 15 + Math.floor(80 * (completed + fraction) / shard.count),
+            lane: 'fast_sd', slicePct: fraction * 100, lanePct: 15 + Math.floor(80 * (completed + fraction) / shard.count),
             status: 'TRANSCODING', stageDetail: label + ' • ช่วงนี้ ' + Math.floor(fraction * 100) + '%',
         }).catch(error => console.warn(error.message));
     }, label, plan.seconds, { cwd: hlsOutputDir });

@@ -63,6 +63,7 @@ export function claim(state, ticket, now, owner) {
     return null;
   }
   const { clip, task } = best;
+  clip.started ??= now;
   clip.todo.splice(clip.todo.indexOf(task), 1);
   Object.assign(slot, { clip: clip.id, task, owner, started: now, expires: now + 365 * minute });
   return { clip, task, rates: state.rates };
@@ -90,8 +91,12 @@ export function finish(state, ticket, success, shards = [], now) {
     return;
   }
   if (success && lane.startsWith('plan_')) {
-    for (const shard of shards) clip.todo.push({ ...shard, lane: lane.slice(5) });
+    const tier = lane.slice(5);
+    clip.plans ??= {};
+    clip.plans[tier] = { count: shards.length, done: 0 };
+    for (const shard of shards) clip.todo.push({ ...shard, lane: tier });
   }
+  if (success && clip.plans?.[lane]) clip.plans[lane].done++;
   const live = running(state, clip);
   if (tiers.includes(lane) && count > 1 && !clip.failures.includes(lane) &&
       !clip.todo.some(t => t.lane === lane) && !live.some(s => s.task.lane === lane)) {

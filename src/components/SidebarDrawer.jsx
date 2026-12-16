@@ -8,7 +8,7 @@ import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/context/SidebarContext';
 import {
   Menu, Home, PlusSquare,
-  History, PlaySquare, Settings, Gauge, ChevronRight, X, ListOrdered, ListVideo, Clock, ThumbsUp
+  History, PlaySquare, Settings, Gauge, ChevronRight, X, ListOrdered, Activity, ListVideo, Clock, ThumbsUp
 } from 'lucide-react';
 import { APP_VERSION_LABEL } from '@/lib/version';
 
@@ -45,6 +45,7 @@ export default function SidebarDrawer() {
     { label: 'หน้าแรก', path: '/', icon: Home, exact: true },
     { label: 'อัปโหลด', path: '/upload', icon: PlusSquare, exact: true },
     { label: 'คิวแปลงไฟล์', path: '/upload/queue', icon: ListOrdered, exact: true },
+    { label: 'สถานะการหั่น', path: '/upload/queue/dashboard', icon: Activity, exact: true },
   ];
 
   const userItems = [
