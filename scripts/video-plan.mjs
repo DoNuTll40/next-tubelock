@@ -35,6 +35,30 @@ export function videoPlan(meta, only) {
     result[lane] = { parallel: Math.min(caps[i], shards.length), count: shards.length,
       matrix: shards.map(({ index, startSec, endSec, label }) => ({ index, startSec, endSec: endSec ?? '', label })) };
   });
+  // For repairs, use the original slice counts as relative work estimates.
+  // Give each spare runner to the longest remaining lane per runner.
+  if (selected.length) {
+    const entries = Object.entries(result);
+    const audioSlot = selected.includes('sd_extras') && !result.fast_sd ? 1 : 0;
+    let free = runnerBudget - audioSlot - entries.reduce((sum, [, p]) => sum + p.parallel, 0);
+    while (free > 0) {
+      const next = entries.map(([, p]) => p).filter(p => p.parallel < p.count)
+        .sort((a, b) => b.count / b.parallel - a.count / a.parallel)[0];
+      if (!next) break;
+      next.parallel++;
+      free--;
+    }
+    for (const [lane, plan] of entries) {
+      if (lane === 'fast_sd' || lane === 'sd' || plan.count === plan.parallel) continue;
+      const { shards } = computeLaneShardPlan({
+        lane, durationSec: duration, fps, isHdr, guardJobDuration: true,
+        queueSlices: true, repairSlots: plan.parallel,
+      });
+      plan.count = shards.length;
+      plan.matrix = shards.map(({ index, startSec, endSec, label }) => ({ index, startSec, endSec: endSec ?? '', label }));
+    }
+    return result;
+  }
   // Reclaim unused capacity after copy allocation, shard caps and lane filtering.
   // The lane order gives 144p + Storyboard SD first claim on spare runners.
   const planned = Object.values(result);

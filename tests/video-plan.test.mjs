@@ -7,6 +7,23 @@ import yaml from 'js-yaml';
 import { videoPlan } from '../scripts/video-plan.mjs';
 
 const meta = { srcWidth: 3840, srcHeight: 2160, duration: 10800, fps: 60 };
+test('repair #957 shares 16 slots by workload and preserves the long-job guard', () => {
+  const plan = videoPlan({ ...meta, duration: 9464, fps: 59.94 }, 'hd,fhd,uhd');
+  assert.deepEqual(Object.keys(plan), ['hd', 'fhd', 'uhd']);
+  assert.deepEqual(Object.values(plan).map(p => p.parallel), [3, 4, 9]);
+  for (const p of Object.values(plan)) {
+    assert.equal(p.count, p.parallel);
+    assert.equal(p.matrix.length, p.count);
+    assert.equal(p.matrix.at(-1).endSec, '');
+    p.matrix.forEach((part, i) => assert.equal(part.startSec, i ? p.matrix[i - 1].endSec : 0));
+  }
+  const long = videoPlan({ ...meta, duration: 36000 }, 'uhd').uhd;
+  assert.equal(long.parallel, 16);
+  assert.ok(long.count > long.parallel);
+  const copy = videoPlan({ ...meta, copyTier: 2160 }, 'hd,fhd,uhd');
+  assert.equal(copy.uhd.count, 1);
+  assert.equal(Object.values(copy).reduce((n,p) => n + p.parallel, 0), 16);
+});
 test('one workflow, six bounded matrices and independent merges', () => {
   const source = fs.readFileSync(new URL('../.github/workflows/transcode.yml', import.meta.url), 'utf8');
   const { jobs } = yaml.load(source);

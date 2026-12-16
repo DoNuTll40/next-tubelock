@@ -82,6 +82,7 @@ export function computeLaneShardPlan({
   maxShards,
   guardJobDuration = false,
   queueSlices = false,
+  repairSlots = 0,
   measuredSpeed = 0,
   sourceEdge = 0,
   segmentDurationSec = DEFAULT_HLS_SEGMENT_SEC,
@@ -150,8 +151,11 @@ export function computeLaneShardPlan({
   const minutes = { hd: 180, fhd: 120, qhd: 60, uhd: 36 }[normalizedLane];
   const safeSpan = minutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
   const guardCount = guardJobDuration ? Math.min(64, Math.ceil(duration / safeSpan)) : 1;
-  const desiredCount = Math.max(queued, guardCount, queueSlices && learned ? 2 :
-    Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
+  // Repairs can use one balanced slice per runner unless the time guard
+  // requires additional waves. SD keeps its fixed storyboard boundaries.
+  const desiredCount = repairSlots > 0 ? Math.max(guardCount, repairSlots) :
+    Math.max(queued, guardCount, queueSlices && learned ? 2 :
+      Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
   const rawSpan = duration / desiredCount;
   const align = (sec) => Math.max(segDur, Math.round(sec / segDur) * segDur);
 
