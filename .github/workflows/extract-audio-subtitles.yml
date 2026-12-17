@@ -54,23 +54,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Free Disk Space (+30GB) & Verify FFmpeg
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          df -h /
-          if ! command -v ffmpeg &> /dev/null; then
-            sudo apt-get update -y && sudo apt-get install -y ffmpeg
-          fi
-          ffmpeg -version | head -n 2
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Install Minimal Worker Dependency (@neondatabase/serverless)
-        run: |
-          npm install --no-save --no-audit --no-fund @neondatabase/serverless
+      - name: Install shared worker tools and pinned FFmpeg
+        uses: ./.github/actions/hls-setup
+        env:
+          TRANSCODE_LANE: subtitles
 
       - name: Run Audio Extraction & AI Subtitle Worker
         env:

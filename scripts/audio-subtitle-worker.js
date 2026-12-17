@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { neon } from '@neondatabase/serverless';
-import { prepareSubtitleAudio, sliceAudioToMp3Chunk } from './asr-audio.mjs';
+import { canReuseSubtitleAudio, prepareSubtitleAudio, sliceAudioToMp3Chunk } from './asr-audio.mjs';
 import { SUBTITLE_THAI_TRANSLATE_PROMPT } from '../src/lib/subtitlePrompts.js';
 import { getVideoLanguage, normalizeVideoLanguageCode } from '../src/lib/videoLanguages.js';
 import {
@@ -1577,14 +1577,23 @@ async function main() {
     );
     let audioSource = localAudioPath;
     let sourceOptions = [];
+    let reuseAudio = false;
     if (existingAudio) {
       const audio = await existingAudio.json();
-      await downloadFileWithProgress(audio['@microsoft.graph.downloadUrl'], localAudioPath, {
-        label: 'audio.mp3 (คลาวด์เดิม)',
-        expectedSizeBytes: Number(audio.size || 0),
-        logger,
-      });
-    } else {
+      if (audio.size > 0) {
+        await downloadFileWithProgress(audio['@microsoft.graph.downloadUrl'], localAudioPath, {
+          label: 'audio.mp3 (คลาวด์เดิม)',
+          expectedSizeBytes: Number(audio.size),
+          logger,
+        });
+        reuseAudio = await canReuseSubtitleAudio(localAudioPath);
+      }
+      if (!reuseAudio) {
+        await logger.log('⚠️ อ่านเสียงจาก audio.mp3 เดิมไม่ได้ กำลังสกัดเสียงใหม่จากต้นฉบับหรือ HLS', { toDb: true });
+      }
+    }
+    if (!reuseAudio) {
+      await sql`UPDATE videos SET audio_status = 'extracting' WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}`;
       const token = await getGraphToken();
       const rawSource = activeRawName
         ? await locateRawSourceOnOneDrive(token, driveId, activeRawName).catch(() => null)
@@ -1605,7 +1614,7 @@ async function main() {
     }
     await prepareSubtitleAudio({
       source: audioSource, sourceOptions, seekAudioPath,
-      cachePath: existingAudio ? null : localAudioPath,
+      cachePath: reuseAudio ? null : localAudioPath,
       durationSec: await probeMediaDuration(audioSource, sourceOptions), logger,
     });
     if (audioSource === localVideoPath) await fs.promises.rm(localVideoPath, { force: true });
@@ -1613,7 +1622,7 @@ async function main() {
     const audioDurationSec = await probeMediaDuration(seekAudioPath) || await probeMediaDuration(localAudioPath);
     const audioStat = await fs.promises.stat(localAudioPath);
     const audioMB = (audioStat.size / 1048576).toFixed(2);
-    if (!existingAudio) {
+    if (!reuseAudio) {
       await logger.log(`⬆️ กำลังบันทึก audio.mp3 (${audioMB} MB) ลง OneDrive ก่อนถอดซับ...`, { toDb: true });
       await uploadSmallOrChunkedFile(driveId, streamFolderId, 'audio.mp3', localAudioPath, 'audio/mpeg');
     }

@@ -1,4 +1,5 @@
 import { runFFmpegWithProgress } from './worker-utils.js';
+import { assertAudioSamples } from './audio-check.mjs';
 
 const sync = 'aresample=async=1:first_pts=0';
 // Apply the envelope once, before slicing. Leave the noise floor and normal
@@ -10,14 +11,26 @@ const speechFilter = [
   'alimiter=limit=0.707946:attack=5:release=60:level=0:latency=1',
 ].join(',');
 
-export function prepareSubtitleAudio({ source, sourceOptions = [], seekAudioPath, cachePath, durationSec, logger }) {
+export async function canReuseSubtitleAudio(file) {
+  try {
+    await assertAudioSamples(file, 'cached audio.mp3');
+    return true;
+  } catch (error) {
+    console.warn(error.message);
+    return false;
+  }
+}
+
+export async function prepareSubtitleAudio({ source, sourceOptions = [], seekAudioPath, cachePath, durationSec, logger }) {
   const audio = filter => ['-map', '0:a:0', '-af', filter, '-ac', '1', '-ar', '16000'];
   // audio.mp3 is also used for editing and future runs. Never store the boost there.
-  return runFFmpegWithProgress([
+  await runFFmpegWithProgress([
     '-y', ...sourceOptions, '-i', source,
     ...audio(speechFilter), '-c:a', 'pcm_s16le', seekAudioPath,
     ...(cachePath ? [...audio(sync), '-c:a', 'libmp3lame', '-b:a', '32k', cachePath] : []),
   ], { durationSec, stepLabel: 'เตรียมเสียงถอดซับ • เพิ่มเสียงเบาสูงสุด 4 dB และจำกัดพีค', logger });
+  await assertAudioSamples(seekAudioPath, 'subtitle WAV');
+  if (cachePath) await assertAudioSamples(cachePath, 'new audio.mp3');
 }
 
 export function sliceAudioToMp3Chunk(seekAudioPath, startSec, lenSec, outPath, options = {}) {

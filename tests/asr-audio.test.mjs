@@ -5,7 +5,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
-import { prepareSubtitleAudio, sliceAudioToMp3Chunk } from '../scripts/asr-audio.mjs';
+import { canReuseSubtitleAudio, prepareSubtitleAudio, sliceAudioToMp3Chunk } from '../scripts/asr-audio.mjs';
+
+test('reject a header-only MP3 and reuse its validated replacement', {
+  skip: spawnSync('ffmpeg', ['-version']).status !== 0,
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtitle-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cachePath = path.join(dir, 'audio.mp3');
+  const seekAudioPath = path.join(dir, 'seek.wav');
+  const source = path.join(dir, 'pcm.wav');
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','sine=d=1','-ar','48000','-ac','2',source]);
+  execFileSync('ffmpeg', ['-v','error','-i',source,'-t','0','-ar','16000','-b:a','32k',cachePath]);
+  assert.equal(await canReuseSubtitleAudio(cachePath), false);
+  await prepareSubtitleAudio({ source, seekAudioPath, cachePath });
+  assert.equal(await canReuseSubtitleAudio(cachePath), true);
+});
 
 const rate = 16000;
 function decode(file) {
