@@ -1,5 +1,6 @@
 'use client';
 
+import styles from './MobileControls.module.css';
 import { Play, Pause, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react';
 import DoubleTapArrows from './DoubleTapArrows';
 
@@ -24,6 +25,8 @@ export default function PlayerCenterControls({
   onPlayNext = null,
   onPlayPrev = null,
 }) {
+  const fadeControls = isMobileView && !hlsError && !isBuffering;
+  const hidden = fadeControls && (!showControls || Boolean(doubleTapSide));
   return (
     <>
       {/* Toast — Pure CSS fade-in (zero framer-motion bundle weight on initial /watch load) */}
@@ -55,7 +58,10 @@ export default function PlayerCenterControls({
       )}
 
       {/* Center Controls */}
-      <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
+      <div
+        inert={hidden}
+        className={`absolute inset-0 flex items-center justify-center pointer-events-none z-20 ${fadeControls ? styles.fade : ''}`}
+      >
         {hlsError ? (
           <div className="pointer-events-auto flex flex-col items-center gap-2 bg-[#121110]/95 rounded-2xl px-5 py-3.5 text-center max-w-[85%] border border-rose-500/30 shadow-2xl">
             <span className="text-rose-400 text-xs font-mono break-words">{hlsError}</span>
@@ -73,9 +79,9 @@ export default function PlayerCenterControls({
             </svg>
           </div>
         ) : (
-          showControls && !doubleTapSide && (
+          (isMobileView || (showControls && !doubleTapSide)) && (
             isMobileView && isEnded ? (
-              <div className="flex items-center gap-6 sm:gap-14 [&_button]:pointer-events-auto select-none [animation:fadein_0.15s_ease-out]">
+              <div className="flex items-center gap-6 sm:gap-14 [&_button]:pointer-events-auto select-none">
                 <button
                   type="button"
                   disabled={!onPlayPrev}
@@ -122,7 +128,7 @@ export default function PlayerCenterControls({
               <>
                 {isMobileView ? (
                   /* Clean YouTube Mobile Center Play/Pause — frameless, airy, double-tap left/right handles ±10s */
-                  <div className="flex items-center justify-center [&_button]:pointer-events-auto select-none [animation:fadein_0.12s_ease-out]">
+                  <div className="flex items-center justify-center [&_button]:pointer-events-auto select-none">
                     <button
                       type="button"
                       aria-label={isPlaying ? 'หยุดชั่วคราว' : 'เล่น'}

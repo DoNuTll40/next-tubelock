@@ -3473,6 +3473,7 @@ export default function VideoPlayer({
 
             {/* Hover / Paused Controls Overlay (absolute-positioned layers so compact/21:9 sizes NEVER overflow past scrubber!) */}
             <div
+              data-mini-play-surface
               onClick={() => togglePlay()}
               className={`absolute inset-0 z-20 bg-gradient-to-t from-black/80 via-black/15 to-black/65 transition-opacity duration-150 cursor-pointer ${
                 !isPlaying || isScrubbing || isHoveringSeek

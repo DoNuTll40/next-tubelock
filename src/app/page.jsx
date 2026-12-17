@@ -8,7 +8,7 @@ import HomeFeed from './HomeFeed';
 
 export default function FeedPage() {
   return (
-    <Suspense fallback={<div className="p-6"><FeedSkeleton count={6} /></div>}>
+    <Suspense fallback={<div className="mx-auto max-w-xl md:max-w-none md:p-6"><FeedSkeleton home count={6} /></div>}>
       <InitialHome />
     </Suspense>
   );

@@ -1,5 +1,6 @@
 'use client';
 
+import styles from './MobileControls.module.css';
 import VideoThumbnailImage from '@/components/VideoThumbnailImage';
 import {
   ChevronDown, ChevronRight, ArrowLeft, Play, Pause, Cast, Settings, Layers, LockKeyhole
@@ -38,7 +39,7 @@ export default function PlayerTopBar({
   const upNextMature = upNextVideo ? isMatureVideo(upNextVideo) : false;
   const allow18PlusUpNext = usePosterPreference(upNextMature);
 
-  if (!showControls) return null;
+  if (!isMobileView && !showControls) return null;
   if (!isFullscreen && !isMobileView) return null;
 
   const gearBadge = getGearBadge(activeLevelLabel);
@@ -55,7 +56,10 @@ export default function PlayerTopBar({
 
   return (
     <div
-      className={`absolute top-0 left-0 right-0 px-2.5 sm:px-6 [--bar-top:0.625rem] sm:[--bar-top:1rem] pt-[calc(var(--bar-top)+var(--player-safe-top,0px))] pb-6 sm:pb-8 bg-gradient-to-b from-black/40 via-black/10 to-transparent flex items-center justify-between z-30 transition-opacity duration-150 ${isMobileView ? 'pointer-events-none [&_button]:pointer-events-auto' : ''}`}
+      inert={!showControls}
+      className={`absolute top-0 left-0 right-0 px-2.5 sm:px-6 [--bar-top:0.625rem] sm:[--bar-top:1rem] pt-[calc(var(--bar-top)+var(--player-safe-top,0px))] pb-6 sm:pb-8 bg-gradient-to-b from-black/40 via-black/10 to-transparent flex items-center justify-between z-30 ${isMobileView
+        ? `${styles.fade} pointer-events-none ${showControls ? '[&_button]:pointer-events-auto' : ''}`
+        : 'transition-opacity duration-150'}`}
       onClick={(e) => e.stopPropagation()}
     >
       {/* Top-Left: "รายการถัดไป" card or Title in Fullscreen, or Back Button in Mobile Portrait */}

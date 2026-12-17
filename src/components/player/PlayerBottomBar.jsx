@@ -1,5 +1,6 @@
 'use client';
 
+import styles from './MobileControls.module.css';
 import React from 'react';
 import {
   Play, Pause, Volume2, VolumeX, Volume1, ThumbsUp, ThumbsDown,
@@ -86,10 +87,11 @@ export default function PlayerBottomBar({
         isMobilePortrait
           ? 'px-0 pb-0 pt-6 flex-col-reverse gap-0'
           : 'px-2.5 sm:px-6 pb-[calc(0.5rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col gap-0 sm:gap-0.5'
-      } bg-gradient-to-t from-black/75 via-black/30 to-transparent flex z-30 transition-all duration-200 ${isVisible
-        ? `opacity-100 translate-y-0 ${isMobileView ? 'pointer-events-none [&_button]:pointer-events-auto [&>[data-player-seek]]:pointer-events-auto' : 'pointer-events-auto'}`
-        : 'opacity-0 pointer-events-none translate-y-1'
-        }`}
+      } bg-gradient-to-t from-black/75 via-black/30 to-transparent flex z-30 ${isMobileView
+        ? `${styles.fade} pointer-events-none ${isVisible ? '[&_button]:pointer-events-auto [&>[data-player-seek]]:pointer-events-auto' : ''}`
+        : `transition-all duration-200 ${isVisible
+          ? 'opacity-100 translate-y-0 pointer-events-auto'
+          : 'opacity-0 pointer-events-none translate-y-1'}`}`}
       onClick={(e) => e.stopPropagation()}
     >
       {/* Seekbar with Direct DOM Updates */}

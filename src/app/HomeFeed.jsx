@@ -456,10 +456,10 @@ export default function HomeFeed({ initialFeed }) {
       </AnimatePresence>
 
       {/* Main Grid View */}
-      <AnimatedTabPanel value={activeCategory} behavior="filter" className="px-1 sm:px-6 py-2 flex-1">
+      <AnimatedTabPanel value={activeCategory} behavior="filter" className={isMobile ? 'w-full max-w-xl mx-auto flex-1' : 'px-1 sm:px-6 py-2 flex-1'}>
         {loading ? (
           /* SKELETON LOADING GRID with GSAP Shimmer Wave */
-          <FeedSkeleton count={8} />
+          <FeedSkeleton home count={8} />
         ) : phase === 'error' ? (
           <button className="m-6 text-brand" onClick={() => requestFeed(activeCategory)}>โหลดฟีดไม่สำเร็จ · ลองอีกครั้ง</button>
         ) : feedItems.length === 0 ? (
@@ -486,8 +486,8 @@ export default function HomeFeed({ initialFeed }) {
         ) : (
           /* YOUTUBE PC & MOBILE RESPONSIVE VIDEO GRID */
           <div className={`grid items-start ${
-            overrideMode === 'mobile'
-              ? 'grid-cols-1 gap-y-5 max-w-xl mx-auto'
+            isMobile
+              ? 'grid-cols-1 gap-2'
               : overrideMode === 'desktop'
                 ? 'grid-cols-2 xl:grid-cols-3 gap-y-4'
                 : 'grid-cols-1 gap-y-5 max-w-xl mx-auto md:grid-cols-2 md:gap-y-4 md:max-w-none xl:grid-cols-3'
@@ -510,6 +510,7 @@ export default function HomeFeed({ initialFeed }) {
                 <div key={item.key}>
                   <VideoCard
                     video={vid}
+                    edgeToEdge={isMobile}
                     prioritizeThumbnail={index === 0}
                     thumbnailOverlay={upload && <VideoUploadBadge upload={upload} />}
                     onDelete={(deletedId) => {
@@ -522,11 +523,11 @@ export default function HomeFeed({ initialFeed }) {
           </div>
         )}
         {remainingIds.length > 0 && phase !== 'error' && (
-          <div ref={sentinel} className="mt-6 text-center" aria-live="polite">
+          <div ref={sentinel} className={isMobile ? "mt-2 text-center" : "mt-6 text-center"} aria-live="polite">
             {phase === 'more' ? (
               <div role="status">
                 <span className="sr-only">กำลังโหลดวิดีโอเพิ่มเติม</span>
-                <FeedSkeleton count={isMobile ? 2 : 6} />
+                <FeedSkeleton home count={isMobile ? 2 : 6} />
               </div>
             ) : (
               <button type="button" disabled={phase === 'refresh'} onClick={() => requestFeed(activeCategory, feed)}
