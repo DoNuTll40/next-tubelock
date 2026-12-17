@@ -20,6 +20,7 @@ import {
   DESKTOP_PLAYER_MAX_HEIGHT,
   useGlobalPlayer,
 } from '@/context/GlobalPlayerContext';
+import SubscribeButton, { useChannelSubscription } from '@/components/channel/SubscribeButton';
 import { useSession } from '@/context/SessionContext';
 import {
   Share2,
@@ -129,9 +130,13 @@ export default function WatchClient({
   const videoRatio = isDockedInWatch ? globalVideoRatio : initialRatio;
 
   const videoId = video?.id;
-  const [isSubscribed, setIsSubscribed] = useState(Boolean(initialVideo?.is_subscribed));
-  const [subscriberCount, setSubscriberCount] = useState(Number(initialVideo?.subscribers_count || 0));
-  const [isTogglingSub, setIsTogglingSub] = useState(false);
+  const { subscriberCount, buttonProps } = useChannelSubscription({
+    viewerId: session?.id,
+    target: video?.user_id,
+    initialSubscribed: video?.is_subscribed,
+    initialNotificationsEnabled: video?.notifications_enabled,
+    initialCount: video?.subscribers_count,
+  });
   const [activeFilter, setActiveFilter] = useState('all');
   const [avatarError, setAvatarError] = useState(false);
   const [prevVideoId, setPrevVideoId] = useState(initialVideo?.id ?? null);
@@ -139,8 +144,6 @@ export default function WatchClient({
   if ((video?.id ?? null) !== prevVideoId) {
     setPrevVideoId(video?.id ?? null);
     setAvatarError(false);
-    setIsSubscribed(Boolean(video?.is_subscribed));
-    setSubscriberCount(Number(video?.subscribers_count || 0));
   }
 
   const isChannelOwner =
@@ -151,40 +154,6 @@ export default function WatchClient({
   const channelHref = video?.author_handle
     ? `/@${encodeURIComponent(video.author_handle)}`
     : null;
-
-  const handleToggleSubscribe = async () => {
-    if (!session?.id) {
-      const { pathname: p, search: s } = window.location;
-      router.push(`/login?from=${encodeURIComponent(p + s)}`);
-      return;
-    }
-    const target = video?.author_handle || (video?.user_id != null ? String(video.user_id) : '');
-    if (!target || isChannelOwner || isTogglingSub) return;
-
-    const prevSub = isSubscribed;
-    const prevCount = subscriberCount;
-    setIsSubscribed(!prevSub);
-    setSubscriberCount(Math.max(0, prevCount + (prevSub ? -1 : 1)));
-    setIsTogglingSub(true);
-    try {
-      const res = await fetch(`/api/channels/${encodeURIComponent(target)}/subscribe`, {
-        method: 'POST',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        setIsSubscribed(prevSub);
-        setSubscriberCount(prevCount);
-      } else {
-        setIsSubscribed(Boolean(data.subscribed));
-        setSubscriberCount(Number(data.subscriberCount ?? prevCount));
-      }
-    } catch {
-      setIsSubscribed(prevSub);
-      setSubscriberCount(prevCount);
-    } finally {
-      setIsTogglingSub(false);
-    }
-  };
 
   const playerWrapperRef = useRef(null);
   const [playerHeight, setPlayerHeight] = useState(0);
@@ -540,17 +509,7 @@ export default function WatchClient({
                     แก้ไขวิดีโอ
                   </Link>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={isTogglingSub}
-                    onClick={handleToggleSubscribe}
-                    className={`px-4 py-2 rounded-full text-xs font-bold transition active:scale-95 shrink-0 cursor-pointer shadow-xs ml-3 disabled:opacity-60 ${isSubscribed
-                      ? 'bg-[#EFECE6] dark:bg-[#272727] hover:bg-[#E5E0D8] dark:hover:bg-[#333333] text-[#0F0F0F] dark:text-[#F1F1F1]'
-                      : 'bg-[#0F0F0F] dark:bg-[#F1F1F1] hover:bg-[#272727] dark:hover:bg-[#E0E0E0] text-white dark:text-[#0F0F0F]'
-                      }`}
-                  >
-                    {isSubscribed ? 'ติดตามแล้ว' : 'ติดตาม'}
-                  </button>
+                  <SubscribeButton key={video?.user_id} {...buttonProps} compact />
                 )}
               </div>
 

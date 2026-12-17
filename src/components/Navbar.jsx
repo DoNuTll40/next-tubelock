@@ -3,12 +3,13 @@
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { Menu, Search, Mic, Plus, Bell, X } from 'lucide-react';
+import { Menu, Search, Mic, Plus, X } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { useSidebar } from '@/context/SidebarContext';
 import { useViewMode } from '@/context/ViewModeContext';
 import { RESTRICTED_POSTER } from '@/lib/videoUtils';
 import MobileSearch from './navbar/MobileSearch';
+import NotificationBell from './navbar/NotificationBell';
 import ProfileDropdown from './navbar/ProfileDropdown';
 import SearchDropdown from './navbar/SearchDropdown';
 
@@ -286,16 +287,7 @@ export default function Navbar({ session }) {
             </Link>
           )}
 
-          {/* Notifications Bell */}
-          {isDesktop && (
-            <button
-              type="button"
-              className={`${!mounted ? 'hidden md:flex' : 'flex'} p-2 rounded-full hover:bg-[#EFECE6] dark:hover:bg-[#222222] text-[#212529] dark:text-[#F1F1F1] transition shrink-0`}
-              title="การแจ้งเตือน"
-            >
-              <Bell className="w-5 h-5" />
-            </button>
-          )}
+          {session?.id != null && <NotificationBell key={session.id} />}
 
           <ProfileDropdown session={session} />
         </div>

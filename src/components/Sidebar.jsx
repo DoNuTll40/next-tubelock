@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/context/SidebarContext';
 import { 
-  Home, History, PlusSquare, 
+  Home, History, PlusSquare, UsersRound,
   Settings, PlaySquare, ChevronRight, ListOrdered, Activity, Gauge, ListVideo, Clock, ThumbsUp
 } from 'lucide-react';
 import { APP_VERSION_LABEL } from '@/lib/version';
@@ -26,6 +26,7 @@ export default function Sidebar() {
 
   const mainItems = [
     { label: 'หน้าแรก', path: '/', icon: Home, exact: true },
+    { label: 'การติดตาม', path: '/subscriptions', icon: UsersRound, exact: true, prefetch: false },
     { label: 'อัปโหลด', path: '/upload', icon: PlusSquare, exact: true },
     { label: 'คิวแปลงไฟล์', path: '/upload/queue', icon: ListOrdered, exact: true },
     { label: 'สถานะการหั่น', path: '/upload/queue/dashboard', icon: Activity, exact: true },
@@ -110,6 +111,7 @@ export default function Sidebar() {
             <Link
               key={item.path + item.label}
               href={item.path}
+              prefetch={item.prefetch}
               className={`flex items-center gap-4 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
                 isActive
                   ? 'bg-[#FFF4EB] dark:bg-[#FF7A00]/15 text-[#FF7A00] font-bold'

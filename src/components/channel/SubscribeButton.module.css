@@ -1,0 +1,96 @@
+.button {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .button {
+    transition: transform 130ms ease-out, background-color 220ms, color 180ms;
+  }
+
+  .button:active:not([aria-disabled="true"]) {
+    transform: scale(.93);
+  }
+
+  .button[data-motion="follow"] {
+    animation: pop 460ms cubic-bezier(.2,.8,.3,1);
+  }
+
+  .button[data-motion="follow"] .icon {
+    transform-origin: 50% 18%;
+    animation: ring 680ms ease-in-out;
+  }
+
+  .button[data-motion] .label {
+    animation: slide 300ms cubic-bezier(.16,1,.3,1);
+  }
+
+  .button[data-motion="unfollow"] .icon {
+    animation: reset 280ms ease-out;
+  }
+
+  .burst {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    animation: halo 550ms ease-out;
+  }
+
+  .burst i {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    background: #ff891c;
+    opacity: 0;
+    clip-path: polygon(50% 0%, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0% 50%, 36% 36%);
+    animation: sparkle 620ms cubic-bezier(.12,.72,.37,1) both;
+  }
+
+  .burst i:nth-child(1) { left: 8%; top: 12%; --x: -16px; --y: -18px; }
+  .burst i:nth-child(2) { left: 29%; top: 0; --x: -4px; --y: -21px; animation-delay: 60ms; }
+  .burst i:nth-child(3) { right: 16%; top: 0; --x: 13px; --y: -16px; }
+  .burst i:nth-child(4) { right: 3%; bottom: 18%; --x: 16px; --y: 10px; animation-delay: 35ms; }
+  .burst i:nth-child(5) { right: 38%; bottom: 0; --x: 4px; --y: 18px; }
+  .burst i:nth-child(6) { left: 13%; bottom: 5%; --x: -11px; --y: 14px; animation-delay: 55ms; }
+  .burst i:nth-child(even) {
+    width: 5px;
+    height: 5px;
+    clip-path: circle();
+    background: #ffb53d;
+  }
+}
+
+@keyframes pop {
+  0% { transform: scale(.94); }
+  36% { transform: scale(1.065); }
+  68% { transform: scale(.985); }
+  100% { transform: scale(1); }
+}
+
+@keyframes ring {
+  0% { transform: scale(.55) rotate(-28deg); }
+  22% { transform: scale(1.24) rotate(24deg); }
+  42% { transform: rotate(-18deg); }
+  61% { transform: rotate(12deg); }
+  80% { transform: rotate(-6deg); }
+}
+
+@keyframes slide {
+  from { opacity: 0; transform: translateY(5px); }
+}
+
+@keyframes reset {
+  from { transform: rotate(-90deg) scale(.5); }
+}
+
+@keyframes halo {
+  from { box-shadow: 0 0 0 0 #ff861ac9; }
+  to { box-shadow: 0 0 0 9px #ff861a00; }
+}
+
+@keyframes sparkle {
+  from { opacity: 0; transform: scale(0); }
+  22% { opacity: 1; transform: translate(calc(var(--x) * .55), calc(var(--y) * .55)) scale(1.12); }
+  to { opacity: 0; transform: translate(var(--x), var(--y)) rotate(75deg) scale(.2); }
+}

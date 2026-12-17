@@ -4,7 +4,8 @@ import { getDb } from '@/lib/db';
 import { getCachedServerSession } from '@/lib/access';
 import { resolveServerMaturePreference } from '@/lib/matureAccess';
 import { normalizeHandleInput } from '@/lib/channelHandle';
-import { encodeVideoSlug, isMatureVideo, isMusicVideo, protectVideoPoster } from '@/lib/videoUtils';
+import { isMatureVideo } from '@/lib/videoUtils';
+import { channelVideoCard } from '@/lib/channelVideos';
 import { ensurePlaylistSchema, listPlaylists } from '@/lib/playlists';
 import ChannelClient from './ChannelClient';
 
@@ -71,7 +72,8 @@ export default async function ChannelPage({ params }) {
   const [subStats, viewerSub, videoRows, playlistRows] = await Promise.all([
     sql`SELECT COUNT(*)::int AS cnt FROM subscriptions WHERE channel_id = ${channel.id};`,
     viewerId != null && !isOwner
-      ? sql`SELECT 1 FROM subscriptions WHERE subscriber_id = ${viewerId} AND channel_id = ${channel.id} LIMIT 1;`
+      ? sql`SELECT (to_jsonb(s)->>'notifications_enabled')::boolean AS notifications_enabled
+            FROM subscriptions s WHERE subscriber_id = ${viewerId} AND channel_id = ${channel.id} LIMIT 1;`
       : Promise.resolve([]),
     viewerId
       ? sql`
@@ -121,24 +123,7 @@ export default async function ChannelPage({ params }) {
     ? videoRows
     : videoRows.filter((row) => !isMatureVideo(row));
 
-  const videos = visibleVideoRows.map((row) => {
-    const views = Number(row.views_count || 0);
-    const item = protectVideoPoster(row);
-    const isItemMusic = isMusicVideo(item);
-    const slug = encodeVideoSlug(item.id, item.category);
-    const safeThumb = item.thumbnail_url?.startsWith('data:')
-      ? `/api/og/${slug}.jpg`
-      : item.thumbnail_url;
-    return {
-      ...item,
-      slug,
-      thumbnail_url: safeThumb,
-      has_watched: Boolean(item.has_watched || (item.last_position_seconds !== null && item.last_position_seconds !== undefined)),
-      last_position_seconds: isItemMusic ? 0 : (Number(item.last_position_seconds) || 0),
-      views_count: views,
-      created_at: item.created_at ? new Date(item.created_at).toISOString() : null,
-    };
-  });
+  const videos = visibleVideoRows.map(channelVideoCard);
   const totalViews = videos.reduce((sum, v) => sum + (Number(v.views_count) || 0), 0);
 
   const channelData = {
@@ -151,6 +136,7 @@ export default async function ChannelPage({ params }) {
     createdAt: channel.created_at ? new Date(channel.created_at).toISOString() : null,
     subscriberCount: Number(subStats[0]?.cnt || 0),
     isSubscribed: viewerSub.length > 0,
+    notificationsEnabled: viewerSub[0]?.notifications_enabled ?? true,
     isOwner,
     videoCount: videos.length,
     totalViews,

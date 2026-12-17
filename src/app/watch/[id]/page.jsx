@@ -263,17 +263,20 @@ export default async function WatchPage({ params, searchParams }) {
     let lastWatchedVersionId = null;
     let subscriberCount = 0;
     let isSubscribed = false;
+    let notificationsEnabled = true;
     try {
       const [subCountRows, viewerSubRows] = await Promise.all([
         rawVideo.user_id != null
           ? sql`SELECT COUNT(*)::int AS cnt FROM subscriptions WHERE channel_id = ${rawVideo.user_id};`
           : Promise.resolve([]),
         userId != null && rawVideo.user_id != null && Number(userId) !== Number(rawVideo.user_id)
-          ? sql`SELECT 1 FROM subscriptions WHERE subscriber_id = ${userId} AND channel_id = ${rawVideo.user_id} LIMIT 1;`
+          ? sql`SELECT (to_jsonb(s)->>'notifications_enabled')::boolean AS notifications_enabled
+                FROM subscriptions s WHERE subscriber_id = ${userId} AND channel_id = ${rawVideo.user_id} LIMIT 1;`
           : Promise.resolve([]),
       ]);
       subscriberCount = Number(subCountRows?.[0]?.cnt || 0);
       isSubscribed = viewerSubRows.length > 0;
+      notificationsEnabled = viewerSubRows[0]?.notifications_enabled ?? true;
     } catch (_) {}
 
     if (userId && !requestedVersion && readyVersions.length > 1) {
@@ -345,6 +348,7 @@ export default async function WatchPage({ params, searchParams }) {
       views_count: Number(videoRows[0].views_count || 0),
       subscribers_count: subscriberCount,
       is_subscribed: isSubscribed,
+      notifications_enabled: notificationsEnabled,
     };
 
     // Canonical URL redirection: if accessed with numeric ID or dirty slug (e.g. /watch/851 or /watch/...undefined)

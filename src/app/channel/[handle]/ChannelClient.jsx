@@ -2,17 +2,13 @@
 
 import { useId, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
-  Bell,
-  BellRing,
   Film,
   ListVideo,
   Info,
   Calendar,
   Eye,
   UploadCloud,
-  Loader2,
   ExternalLink,
   Link2,
   Copy,
@@ -24,6 +20,7 @@ import ChannelAboutDialog, { renderBioWithLinks } from '@/components/channel/Cha
 import VideoCard from '@/components/VideoCard';
 import PlaylistCard from '@/components/playlist/PlaylistCard';
 import { AnimatedTabPanel, AnimatedTabs } from '@/components/ui/AnimatedTabs';
+import SubscribeButton, { useChannelSubscription } from '@/components/channel/SubscribeButton';
 import { useSession } from '@/context/SessionContext';
 
 const CHANNEL_TABS = [
@@ -46,15 +43,18 @@ function formatThaiJoinDate(iso) {
 }
 
 export default function ChannelClient({ channel, initialVideos = [], initialPlaylists = [] }) {
-  const router = useRouter();
-  const { session } = useSession();
+  const session = useSession();
 
   const [activeTab, setActiveTab] = useState('videos'); // 'videos' | 'playlists' | 'about'
   const tabsId = useId();
   const [sortBy, setSortBy] = useState('latest'); // 'latest' | 'popular'
-  const [isSubscribed, setIsSubscribed] = useState(Boolean(channel?.isSubscribed));
-  const [subscriberCount, setSubscriberCount] = useState(Number(channel?.subscriberCount || 0));
-  const [isTogglingSub, setIsTogglingSub] = useState(false);
+  const { subscriberCount, buttonProps } = useChannelSubscription({
+    viewerId: session?.id,
+    target: channel.id,
+    initialSubscribed: channel.isSubscribed,
+    initialNotificationsEnabled: channel.notificationsEnabled,
+    initialCount: channel.subscriberCount,
+  });
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [copiedChannelUrl, setCopiedChannelUrl] = useState(false);
 
@@ -81,40 +81,6 @@ export default function ChannelClient({ channel, initialVideos = [], initialPlay
     return list;
   }, [initialVideos, sortBy]);
 
-  const handleToggleSubscribe = async () => {
-    if (!session?.id) {
-      const from = typeof window !== 'undefined' ? window.location.pathname : '/';
-      router.push(`/login?from=${encodeURIComponent(from)}`);
-      return;
-    }
-    if (isOwner || isTogglingSub) return;
-
-    const prevSub = isSubscribed;
-    const prevCount = subscriberCount;
-    setIsSubscribed(!prevSub);
-    setSubscriberCount(Math.max(0, prevCount + (prevSub ? -1 : 1)));
-    setIsTogglingSub(true);
-
-    try {
-      const res = await fetch(`/api/channels/${encodeURIComponent(channel.handle)}/subscribe`, {
-        method: 'POST',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        setIsSubscribed(prevSub);
-        setSubscriberCount(prevCount);
-      } else {
-        setIsSubscribed(Boolean(data.subscribed));
-        setSubscriberCount(Number(data.subscriberCount ?? prevCount));
-      }
-    } catch {
-      setIsSubscribed(prevSub);
-      setSubscriberCount(prevCount);
-    } finally {
-      setIsTogglingSub(false);
-    }
-  };
-
   return (
     <div className="min-h-screen bg-[#FBF9F5] dark:bg-[#0F0F0F] text-[#0F0F0F] dark:text-[#F1F1F1] pb-24">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 pt-5 sm:pt-7 space-y-6">
@@ -124,27 +90,7 @@ export default function ChannelClient({ channel, initialVideos = [], initialPlay
           videoCount={initialVideos.length}
           bioLinks={bioLinks}
           onShowAbout={() => setShowAboutModal(true)}
-          actions={isOwner ? <ChannelOwnerActions /> : (
-                <button
-                  type="button"
-                  disabled={isTogglingSub}
-                  onClick={handleToggleSubscribe}
-                  className={`px-5 py-2 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-xs ${
-                    isSubscribed
-                      ? 'bg-[#EFECE6] dark:bg-[#272727] hover:bg-[#E5E0D8] dark:hover:bg-[#333333] text-[#0F0F0F] dark:text-[#F1F1F1]'
-                      : 'bg-[#0F0F0F] dark:bg-[#F1F1F1] hover:bg-[#272727] dark:hover:bg-[#E0E0E0] text-white dark:text-[#0F0F0F]'
-                  }`}
-                >
-                  {isTogglingSub ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isSubscribed ? (
-                    <BellRing className="w-4 h-4" />
-                  ) : (
-                    <Bell className="w-4 h-4" />
-                  )}
-                  <span>{isSubscribed ? 'ติดตามแล้ว' : 'ติดตาม'}</span>
-                </button>
-          )}
+          actions={isOwner ? <ChannelOwnerActions /> : <SubscribeButton {...buttonProps} />}
         />
 
         <AnimatedTabs

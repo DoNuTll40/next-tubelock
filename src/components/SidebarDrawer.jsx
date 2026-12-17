@@ -7,7 +7,7 @@ import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/context/SidebarContext';
 import {
-  Menu, Home, PlusSquare,
+  Menu, Home, PlusSquare, UsersRound,
   History, PlaySquare, Settings, Gauge, ChevronRight, X, ListOrdered, Activity, ListVideo, Clock, ThumbsUp
 } from 'lucide-react';
 import { APP_VERSION_LABEL } from '@/lib/version';
@@ -43,6 +43,7 @@ export default function SidebarDrawer() {
 
   const mainItems = [
     { label: 'หน้าแรก', path: '/', icon: Home, exact: true },
+    { label: 'การติดตาม', path: '/subscriptions', icon: UsersRound, exact: true, prefetch: false },
     { label: 'อัปโหลด', path: '/upload', icon: PlusSquare, exact: true },
     { label: 'คิวแปลงไฟล์', path: '/upload/queue', icon: ListOrdered, exact: true },
     { label: 'สถานะการหั่น', path: '/upload/queue/dashboard', icon: Activity, exact: true },
@@ -124,6 +125,7 @@ export default function SidebarDrawer() {
                 <Link
                   key={item.path}
                   href={item.path}
+                  prefetch={item.prefetch}
                   onClick={closeDrawer}
                   className={`flex items-center gap-4 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
                     isActive
