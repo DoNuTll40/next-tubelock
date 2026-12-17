@@ -2982,7 +2982,7 @@ async function runLaneHd({
         masterPlaylistPath,
         meta,
         stagePrefix: plan720.scaledFromSource
-            ? `⚡ กำลังหั่น 720p HD (ต้นฉบับ×2 • ${plan720.bitrateK}k)`
+            ? `⚡ กำลังหั่น 720p HD (เป้าหมาย ${plan720.bitrateK} kbps)`
             : '⚡ กำลังหั่น 720p HD (คมชัด)',
     });
 }

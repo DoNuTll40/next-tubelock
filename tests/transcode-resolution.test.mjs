@@ -608,7 +608,24 @@ test('portrait HDR master advertises the rendition tier and its corresponding HE
   assert.match(master, /CODECS="hvc1\.2\.4\.L93\.B0"/);
 });
 
-test('<=720p clips get 240p and uncapped 2x source video bitrate scaled proportionally, while >=1080p stays standard', async () => {
+test('720p encodes double up to 5 Mbps and compatible video copies from 5 Mbps', () => {
+  for (const [width, height] of [[1280, 720], [720, 1280]]) {
+    const video = { width, height, codec_name: 'h264', pix_fmt: 'yuv420p', profile: 'High' };
+    for (const [bps, expectedK] of [
+      [1_000_000, 2000], [2_500_000, 5000], [3_000_000, 5000], [4_999_999, 5000],
+    ]) {
+      assert.equal(copyTier(video, bps), null);
+      const plan = getRenditionBitratePlan({ width, height, sourceVideoBitrateBps: bps }, 720);
+      assert.equal(plan.bitrateK, expectedK);
+      assert.equal(plan.manifestBitrate, expectedK * 1000);
+      assert.ok(plan.maxrateK >= expectedK && plan.maxrateK <= 5000);
+    }
+    assert.equal(copyTier(video, 5_000_000), 720);
+    assert.equal(copyTier(video, 8_000_000), 720);
+  }
+});
+
+test('720p cap preserves SD scaling and standard rates for >=1080p sources', async () => {
   // 1. Ladder checks (landscape & portrait)
   assert.equal(isAtMost720pSource(1280, 720), true);
   assert.equal(isAtMost720pSource(720, 1280), true);
@@ -636,18 +653,18 @@ test('<=720p clips get 240p and uncapped 2x source video bitrate scaled proporti
   assert.equal(getRenditionBitratePlan(src480, 240).bitrateK, 1050);
   assert.equal(getRenditionBitratePlan(src480, 144).bitrateK, 600);
 
-  // 3. 720p clip with 2,800 kbps source video bitrate -> top 720p = 5,600 kbps (1.6x standard 3500k)
+  // 3. Only 720p is capped. SD still scales from 5,600 kbps.
   const src720 = { width: 1280, height: 720, sourceVideoBitrateBps: 2_800_000 };
-  assert.equal(getRenditionBitratePlan(src720, 720).bitrateK, 5600);
+  assert.equal(getRenditionBitratePlan(src720, 720).bitrateK, 5000);
   assert.equal(getRenditionBitratePlan(src720, 480).bitrateK, 1600);
   assert.equal(getRenditionBitratePlan(src720, 360).bitrateK, 960);
   assert.equal(getRenditionBitratePlan(src720, 240).bitrateK, 560);
   assert.equal(getRenditionBitratePlan(src720, 144).bitrateK, 320);
 
-  // 4. Uncapped high-bitrate 720p clip (e.g. 12 Mbps -> 24 Mbps) upgrades H.264 level safely
+  // 4. A high bitrate source ineligible for copy still uses the encode cap.
   const high720 = getRenditionBitratePlan({ width: 1280, height: 720, sourceVideoBitrateBps: 12_000_000 }, 720);
-  assert.equal(high720.bitrateK, 24000);
-  assert.equal(high720.level, '4.2');
+  assert.equal(high720.bitrateK, 5000);
+  assert.equal(high720.level, '3.1');
 
   // 5. Fallback when ffprobe cannot read source bitrate (0) -> uses standard bitrates
   const unknown720 = { width: 1280, height: 720, sourceVideoBitrateBps: 0 };
@@ -686,7 +703,7 @@ test('<=720p clips get 240p and uncapped 2x source video bitrate scaled proporti
   await worker.runLaneHd({
     hlsOutputDir: 'work',
     rawFilePath: '720p.mp4',
-    meta: { srcWidth: 1280, srcHeight: 720, resolutionLabel: '720p', videoBitrate: 2_500_000, isHdr: false },
+    meta: { srcWidth: 1280, srcHeight: 720, resolutionLabel: '720p', videoBitrate: 3_000_000, isHdr: false },
   });
   await worker.runLaneHd({
     hlsOutputDir: 'work',

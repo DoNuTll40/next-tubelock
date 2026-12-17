@@ -153,12 +153,13 @@ export function getActiveRenditionTiers(width, height) {
   return candidates.filter((tier) => tier === 144 || supportsRendition(width, height, tier));
 }
 
+const HD_ENCODE_CAP_K = 5000;
+
 /**
  * Computes the video bitrate plan (`bitrateK`, `maxrateK`, `bufsizeK`, `manifestBitrate`, `level`)
  * for a given tier:
- * - For sources <= 720p with a known positive `sourceVideoBitrateBps`: sets the highest active tier
- *   to `sourceVideoBitrateBps * 2` (uncapped) and scales lower tiers down proportionally so ABR
- *   switching stays smooth and strictly ascending.
+ * - For sources <= 720p, scale SD tiers from twice the original video bitrate.
+ *   Cap only the 720p encode target and VBV maxrate at 5 Mbps. Copy bypasses encoding.
  * - For sources >= 1080p (or when source bitrate cannot be read by ffprobe): uses standard bitrates.
  */
 export function getRenditionBitratePlan(
@@ -203,15 +204,16 @@ export function getRenditionBitratePlan(
   const activeTiers = getActiveRenditionTiers(width, height);
   const topTier = activeTiers[activeTiers.length - 1] || 144;
   const topBase = STANDARD_RENDITION_SPECS[topTier] || base;
-  const topTargetK = Math.max(64, Math.round((rawSourceBps * 2) / 1000));
-  const scaleFactor = topTargetK / topBase.bitrateK;
+  const doubledK = Math.max(64, Math.round((rawSourceBps * 2) / 1000));
+  const topTargetK = topTier === 720 ? Math.min(doubledK, HD_ENCODE_CAP_K) : doubledK;
+  const scaleFactor = doubledK / topBase.bitrateK;
 
   let prevBitrateK = 0;
   const tierBitrateMap = new Map();
   for (const t of activeTiers) {
     const tBase = STANDARD_RENDITION_SPECS[t] || base;
-    const rawTierK = t === topTier ? topTargetK : Math.round(tBase.bitrateK * scaleFactor);
-    const safeTierK = Math.max(32, prevBitrateK + 1, rawTierK);
+    const rawTierK = Math.round(tBase.bitrateK * scaleFactor);
+    const safeTierK = t === 720 ? topTargetK : Math.max(32, prevBitrateK + 1, rawTierK);
     tierBitrateMap.set(t, safeTierK);
     prevBitrateK = safeTierK;
   }
@@ -223,7 +225,7 @@ export function getRenditionBitratePlan(
   const baseMaxrateK = Math.max(bitrateK, Math.round(bitrateK * maxrateRatio));
   const maxrateK = isCrfSdHeadroom
     ? Math.max(baseMaxrateK, bitrateK * 2, MAX_SHARPNESS_MIN_MAXRATE_K[tier])
-    : baseMaxrateK;
+    : topTier === 720 && tier === 720 ? Math.min(baseMaxrateK, HD_ENCODE_CAP_K) : baseMaxrateK;
   const bufsizeK = isCrfSdHeadroom
     ? Math.max(maxrateK * 2, Math.round(bitrateK * bufsizeRatio))
     : Math.max(maxrateK, Math.round(bitrateK * bufsizeRatio));
