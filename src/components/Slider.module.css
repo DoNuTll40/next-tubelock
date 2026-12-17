@@ -1,0 +1,52 @@
+/* The rail stays thin while the entire height accepts pointer and touch input. */
+.slider {
+  --rail: color-mix(in srgb, var(--dim, currentColor) 36%, var(--soft, transparent));
+  --fill: linear-gradient(to right, var(--accent, #ff7a00) var(--level), var(--rail) var(--level));
+  --halo: 0 0 0 0 transparent;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+  border-radius: 6px;
+}
+
+.slider:focus-visible { outline: 2px solid var(--hot, #ff7a00); outline-offset: -1px; }
+.slider:is(:hover, :active, :focus-visible) {
+  --halo: 0 0 0 4px color-mix(in srgb, var(--accent, #ff7a00) 19%, transparent);
+}
+.slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill);
+}
+.slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill);
+}
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--accent, #ff7a00);
+  box-shadow: var(--halo);
+}
+.slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent, #ff7a00);
+  box-shadow: var(--halo);
+}
+
+@media (forced-colors: active) {
+  .slider { --fill: CanvasText; --accent: Highlight; forced-color-adjust: none; }
+}

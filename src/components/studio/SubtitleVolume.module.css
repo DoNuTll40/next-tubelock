@@ -27,61 +27,8 @@
 .level span { min-width: 4ch; text-align: right; }
 .volume:hover .level, .volume:focus-within .level { color: var(--hot); }
 
-/* The rail stays thin while the entire height accepts pointer and touch input. */
-.level input {
-  --rail: color-mix(in srgb, var(--dim) 36%, var(--soft));
-  --fill: linear-gradient(to right, var(--accent) var(--level), var(--rail) var(--level));
-  --halo: 0 0 0 0 transparent;
-  appearance: none;
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  min-width: 0;
-  height: 30px;
-  background: transparent;
-  cursor: pointer;
-  touch-action: none;
-  border-radius: 6px;
-}
-
-.level input:focus-visible { outline: 2px solid var(--hot); outline-offset: -1px; }
-.level input:is(:hover, :active, :focus-visible) {
-  --halo: 0 0 0 4px color-mix(in srgb, var(--accent) 19%, transparent);
-}
-.level input::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--fill);
-}
-.level input::-moz-range-track {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--fill);
-}
-.level input::-webkit-slider-thumb {
-  appearance: none;
-  width: 10px;
-  height: 10px;
-  margin-top: -3px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: var(--halo);
-}
-.level input::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: var(--halo);
-}
-
 @container (max-width: 470px) {
   .volume { width: clamp(80px, 24cqi, 96px); margin-left: 0; padding-inline: 0 6px; }
   .level span { position: absolute; inset: 2px 0 auto; text-align: center; font-size: 10px; pointer-events: none; }
   .level input { padding-top: 11px; }
-}
-
-@media (forced-colors: active) {
-  .level input { --fill: CanvasText; --accent: Highlight; forced-color-adjust: none; }
 }

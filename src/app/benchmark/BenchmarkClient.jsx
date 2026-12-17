@@ -8,26 +8,35 @@ import {
   Cloud,
   Clock,
   CheckCircle2,
-  AlertTriangle,
-  Play,
-  RotateCw,
   RefreshCw,
   HardDrive,
-  Cpu,
   Terminal,
-  ArrowRight,
   ShieldCheck,
-  DownloadCloud,
-  Layers,
   Activity,
-  ChevronRight,
-  Share2,
   Copy,
   Check,
-  CheckCircle,
 } from 'lucide-react';
-import Hls from 'hls.js';
-import { resolveClientPlaybackSource } from '@/lib/playbackResolver';
+import slider from '@/components/Slider.module.css';
+import VideoPicker, { VideoSummary } from './VideoPicker';
+import { measureViewer, readVideo, stages } from './viewerTest';
+
+const emptySteps = () => stages.map(name => ({ name, time: null, status: 'idle' }));
+
+function CalculatorSlider({ label, unit, min, max, step = 1, value, onChange }) {
+  const display = value.toLocaleString('th-TH') + ' ' + unit;
+  return (
+    <label className="block rounded-xl bg-black/[.035] px-3 pt-2.5 pb-1 dark:bg-white/5">
+      <span className="flex flex-wrap justify-between gap-1 font-medium">
+        <span>{label}</span>
+        <span className="font-mono font-semibold text-brand">{display}</span>
+      </span>
+      <input type="range" min={min} max={max} step={step} value={value}
+        aria-label={label} aria-valuetext={display} className={slider.slider}
+        style={{ '--level': ((value - min) / (max - min)) * 100 + '%' }}
+        onChange={event => onChange(event.target.valueAsNumber)} />
+    </label>
+  );
+}
 
 export default function BenchmarkClient() {
   const [isRunningAll, setIsRunningAll] = useState(false);
@@ -39,17 +48,14 @@ export default function BenchmarkClient() {
   const [systemStats, setSystemStats] = useState(null);
 
   // Real TTFF Test State
-  const [selectedVideoId, setSelectedVideoId] = useState('829');
+  const [selectedVideoId, setSelectedVideoId] = useState('');
   const [videoList, setVideoList] = useState([]);
   const [ttffRunning, setTtffRunning] = useState(false);
   const [ttffResult, setTtffResult] = useState(null);
-  const [waterfall, setWaterfall] = useState([
-    { name: '1. DB Metadata Lookup', time: null, status: 'idle' },
-    { name: '2. Manifest Resolution', time: null, status: 'idle' },
-    { name: '3. Sub-Playlist Fetch', time: null, status: 'idle' },
-    { name: '4. First Chunk Download', time: null, status: 'idle' },
-    { name: '5. MSE Decode & First Frame', time: null, status: 'idle' },
-  ]);
+  const [waterfall, setWaterfall] = useState(emptySteps);
+  const [message, setMessage] = useState('');
+  const [history, setHistory] = useState([]);
+  const [listStatus, setListStatus] = useState('กำลังโหลดรายการ…');
 
   // Throughput Test State
   const [throughputRunning, setThroughputRunning] = useState(false);
@@ -57,7 +63,7 @@ export default function BenchmarkClient() {
 
   // Player Ref for TTFF test
   const testVideoRef = useRef(null);
-  const hlsRef = useRef(null);
+  const controller = useRef(null);
 
   // Logs
   const [logs, setLogs] = useState([]);
@@ -66,21 +72,24 @@ export default function BenchmarkClient() {
     setLogs((prev) => [{ time, msg, type }, ...prev.slice(0, 49)]);
   }, []);
 
-  // Fetch ready videos on mount
+  const busy = isRunningAll || ttffRunning || throughputRunning;
+  const video = videoList.find(v => String(v.id) === selectedVideoId);
+  const samples = history.filter(r => r.videoId === selectedVideoId).map(r => r.totalMs).sort((a,b) => a-b);
+  const median = Math.round((samples[Math.floor(samples.length/2)] + samples[Math.floor((samples.length-1)/2)]) / 2);
   useEffect(() => {
-    fetch('/api/videos')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success && Array.isArray(data.data)) {
-          setVideoList(data.data);
-          if (data.data.length > 0) {
-            const has829 = data.data.find((v) => String(v.id) === '829');
-            setSelectedVideoId(has829 ? '829' : String(data.data[0].id));
-          }
-        }
+    const abort = new AbortController();
+    fetch('/api/videos', { signal: abort.signal })
+      .then(res => res.json())
+      .then(data => {
+        if (!data.success || !Array.isArray(data.data)) throw new Error();
+        setVideoList(data.data);
+        setSelectedVideoId(String(data.data[0]?.id ?? ''));
+        setListStatus('ไม่มีวิดีโอในฟีด');
       })
-      .catch((err) => console.warn('Could not load video list:', err));
+      .catch(() => { if (!abort.signal.aborted) setListStatus('โหลดรายการไม่สำเร็จ กรุณารีเฟรชหน้า'); });
+    return () => { abort.abort(); controller.current?.abort(); };
   }, []);
+
 
   // 1. Run DB & Backend Benchmark
   const runDbBenchmark = async () => {
@@ -133,263 +142,79 @@ export default function BenchmarkClient() {
     } catch (err) {}
   };
 
-  // 4. Run Real Video TTFF (Time to First Frame) Test
-  const runTtffTest = async () => {
-    if (!selectedVideoId) return;
+  async function runTtffTest() {
+    const abort = new AbortController();
+    controller.current = abort;
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(45000)]);
     setTtffRunning(true);
     setTtffResult(null);
-
-    setWaterfall([
-      { name: '1. DB Metadata Lookup', time: null, status: 'running' },
-      { name: '2. Manifest Resolution', time: null, status: 'idle' },
-      { name: '3. Sub-Playlist Fetch', time: null, status: 'idle' },
-      { name: '4. First Chunk Download', time: null, status: 'idle' },
-      { name: '5. MSE Decode & First Frame', time: null, status: 'idle' },
-    ]);
-
-    addLog(`🎬 เริ่มต้นการวัด TTFF แบบ Real-time บนวิดีโอ ID: ${selectedVideoId}...`);
-
-    const tStart = performance.now();
-    let tDbDone = 0;
-    let tSourceDone = 0;
-    let tManifestDone = 0;
-    let tFirstChunkDone = 0;
-
+    setMessage('กำลังรอเฟรมแรก · เปิดแท็บนี้ไว้');
+    const progress = times => setWaterfall(stages.map((name, i) => ({
+      name, time: times[i], status: i < times.length ? 'done' : i === times.length ? 'running' : 'idle',
+    })));
+    progress([]);
     try {
-      // Step 1: DB Metadata
-      const metaRes = await fetch(`/api/videos/${selectedVideoId}`);
-      tDbDone = performance.now();
-      const metaTime = Math.round(tDbDone - tStart);
-      const metaServerTiming = metaRes.headers.get('server-timing') || '';
-      const metaServerMatch = metaServerTiming.match(/total;dur=([\d.]+)/i);
-      const metaServerMs = metaServerMatch ? Math.round(parseFloat(metaServerMatch[1])) : null;
-
-      setWaterfall((prev) => [
-        { ...prev[0], time: metaTime, status: 'done' },
-        { ...prev[1], status: 'running' },
-        prev[2],
-        prev[3],
-        prev[4],
-      ]);
-
-      // Step 2: Source Cache Resolution
-      const sourceRes = await fetch(`/api/videos/${selectedVideoId}/source`);
-      tSourceDone = performance.now();
-      const sourceTime = Math.round(tSourceDone - tDbDone);
-      const serverTiming = sourceRes.headers.get('server-timing') || '';
-      const cachePathMatch = serverTiming.match(/path;desc="([^"]+)"/i);
-      const cachePath = cachePathMatch ? cachePathMatch[1] : 'unknown';
-      const sourceServerMatch = serverTiming.match(/total;dur=([\d.]+)/i);
-      const sourceServerMs = sourceServerMatch ? Math.round(parseFloat(sourceServerMatch[1])) : null;
-
-      if (!sourceRes.ok) throw new Error('ไม่สามารถดึง source วิดีโอได้');
-      const sourceData = await sourceRes.json();
-
-      setWaterfall((prev) => [
-        prev[0],
-        { ...prev[1], time: sourceTime, status: 'done' },
-        { ...prev[2], status: 'running' },
-        prev[3],
-        prev[4],
-      ]);
-
-      // Step 3: Real Sub-Playlist & Blob URL Resolution (identical to /watch — uses hydrated m3u8 content in <5ms!)
-      const resolvedPlayback = await resolveClientPlaybackSource(sourceData);
-      tManifestDone = performance.now();
-      const manifestTime = Math.max(1, Math.round(tManifestDone - tSourceDone));
-
-      setWaterfall((prev) => [
-        prev[0],
-        prev[1],
-        { ...prev[2], time: manifestTime, status: 'done' },
-        { ...prev[3], status: 'running' },
-        prev[4],
-      ]);
-
-      // Step 4: Download Fast-Start First Chunk (360p/480p _000.ts matching real Fast-Start ABR)
-      const tsItems = (sourceData.items || []).filter((i) => i.name?.toLowerCase().endsWith('.ts'));
-      const chunkItem =
-        tsItems.find((i) => /360p.*000\.ts$/i.test(i.name)) ||
-        tsItems.find((i) => /480p.*000\.ts$/i.test(i.name)) ||
-        tsItems.find((i) => /000\.ts$/i.test(i.name)) ||
-        tsItems[0];
-      let chunkBytes = 0;
-      let chunkCfStatus = '';
-      let prefetchedChunkBlobUrl = '';
-      if (chunkItem?.downloadUrl) {
-        const cRes = await fetch(chunkItem.downloadUrl);
-        chunkCfStatus =
-          cRes.headers.get('x-tubelock-cache') || cRes.headers.get('cf-cache-status') || '';
-        const cBlob = await cRes.blob();
-        chunkBytes = cBlob.size;
-        prefetchedChunkBlobUrl = URL.createObjectURL(cBlob);
-      }
-      tFirstChunkDone = performance.now();
-      const chunkTime = Math.round(tFirstChunkDone - tManifestDone);
-
-      setWaterfall((prev) => [
-        prev[0],
-        prev[1],
-        prev[2],
-        { ...prev[3], time: chunkTime, status: 'done' },
-        { ...prev[4], status: 'running' },
-      ]);
-
-      // Step 5: Real Video Decode in MSE Video Player using resolved Blob URL (reuses Step 4's bytes — no double network download!)
-      try {
-        if (testVideoRef.current && Hls.isSupported() && resolvedPlayback?.type === 'hls' && resolvedPlayback.url) {
-          if (hlsRef.current) {
-            hlsRef.current.destroy();
-          }
-
-          const videoEl = testVideoRef.current;
-          videoEl.muted = true;
-          videoEl.playsInline = true;
-
-          class BenchmarkChunkReuseLoader extends Hls.DefaultConfig.loader {
-            load(context, config, callbacks) {
-              if (prefetchedChunkBlobUrl && chunkItem?.downloadUrl && context?.url === chunkItem.downloadUrl) {
-                context.url = prefetchedChunkBlobUrl;
-              }
-              super.load(context, config, callbacks);
-            }
-          }
-
-          const hls = new Hls({
-            fLoader: BenchmarkChunkReuseLoader,
-            enableWorker: true,
-            lowLatencyMode: false,
-            testBandwidth: false,
-            autoStartLoad: false,
-          });
-          hlsRef.current = hls;
-
-          await new Promise((resolve) => {
-            let settled = false;
-            const finish = () => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              videoEl.removeEventListener('loadeddata', finish);
-              videoEl.removeEventListener('canplay', finish);
-              videoEl.removeEventListener('playing', finish);
-              resolve();
-            };
-            const timer = setTimeout(finish, 4000);
-            videoEl.addEventListener('loadeddata', finish);
-            videoEl.addEventListener('canplay', finish);
-            videoEl.addEventListener('playing', finish);
-
-            hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
-              const lvls = (data?.levels || []).map((l, idx) => ({ idx, h: l.height || 0 })).sort((a, b) => a.h - b.h);
-              const fast = lvls.find((l) => l.h >= 360 && l.h <= 480) || lvls[0];
-              if (fast) hls.startLevel = fast.idx;
-              hls.startLoad(0);
-              videoEl.play().catch(() => {});
-            });
-            hls.on(Hls.Events.ERROR, (_ev, errData) => {
-              if (errData?.fatal) finish();
-            });
-
-            hls.loadSource(resolvedPlayback.url);
-            hls.attachMedia(videoEl);
-          });
-        }
-      } finally {
-        if (hlsRef.current) {
-          try { hlsRef.current.destroy(); } catch (_) {}
-          hlsRef.current = null;
-        }
-        if (prefetchedChunkBlobUrl) {
-          try { URL.revokeObjectURL(prefetchedChunkBlobUrl); } catch (_) {}
-        }
-        if (Array.isArray(resolvedPlayback?.blobUrls)) {
-          for (const u of resolvedPlayback.blobUrls) {
-            try { URL.revokeObjectURL(u); } catch (_) {}
-          }
-        }
-      }
-
-      const tEnd = performance.now();
-      const decodeTime = Math.max(10, Math.round(tEnd - tFirstChunkDone));
-      const totalTtff = Math.round(tEnd - tStart);
-
-      setWaterfall((prev) => [
-        prev[0],
-        prev[1],
-        prev[2],
-        prev[3],
-        { ...prev[4], time: decodeTime, status: 'done' },
-      ]);
-
-      setTtffResult({
-        totalMs: totalTtff,
-        metaMs: metaTime,
-        sourceMs: sourceTime,
-        manifestMs: manifestTime,
-        chunkMs: chunkTime,
-        chunkKb: Math.round(chunkBytes / 1024),
-        decodeMs: decodeTime,
+      const result = await measureViewer(testVideoRef.current, selectedVideoId, signal, progress, first => {
+        setTtffResult(first);
+        setMessage('กำลังวัดการสะดุดและเฟรมตกต่ออีก 10 วินาที');
       });
-
-      const metaSrvNote = metaServerMs != null ? ` (srv ${metaServerMs}ms)` : '';
-      const srcSrvNote = sourceServerMs != null ? ` / srv ${sourceServerMs}ms` : '';
-      addLog(
-        `⚡ TTFF สำเร็จสมบูรณ์! รวม: ${totalTtff} ms (meta ${metaTime}ms${metaSrvNote} • source: ${cachePath} ${sourceTime}ms${srcSrvNote} • chunk ${chunkItem?.name || '-'} ${Math.round(chunkBytes / 1024)}KB${chunkCfStatus ? ` • CF:${chunkCfStatus}` : ''} • decode ${decodeTime}ms)`,
-        'success'
-      );
+      setTtffResult(result);
+      setHistory(prev => [result, ...prev].slice(0, 20));
+      setMessage('');
+      addLog(`#${selectedVideoId} · ${result.engine} · ${result.height}p · TTFF ${result.totalMs} ms`, 'success');
     } catch (err) {
-      addLog(`TTFF Test ข้อผิดพลาด: ${err.message}`, 'error');
-      setWaterfall((prev) => prev.map((s) => ({ ...s, status: s.status === 'running' ? 'failed' : s.status })));
+      const reason = signal.aborted ? (abort.signal.aborted ? 'หยุดทดสอบแล้ว' : 'หมดเวลาทดสอบ 45 วินาที') : err.message;
+      setMessage(reason);
+      setTtffResult(null);
+      setWaterfall(prev => prev.map(s => s.status === 'running' ? { ...s, status: 'failed' } : s));
+      addLog(reason, 'error');
     } finally {
       setTtffRunning(false);
     }
-  };
+  }
 
-  // 5. Run Chunk Throughput Test
   const runThroughputTest = async () => {
     setThroughputRunning(true);
+    setThroughputResult(null);
     addLog('กำลังเริ่มการทดสอบ Storage Throughput (ดาวน์โหลดจริง 3 รอบ)...');
     try {
-      const sourceRes = await fetch(`/api/videos/${selectedVideoId}/source`);
-      const sourceData = await sourceRes.json();
-      const chunks = sourceData.items?.filter((i) => i.name.endsWith('.ts')) || [];
-
-      if (chunks.length === 0) {
-        throw new Error('ไม่พบ Media Chunks ในวิดีโอนี้');
-      }
-
-      const sampleChunk = chunks[Math.floor(chunks.length / 2)] || chunks[0];
+      const signal = AbortSignal.timeout(45000);
+      const sourceData = await readVideo(selectedVideoId, '/source', signal);
+      const chunks = sourceData.items?.filter(i => /[.](ts|m4s)$/i.test(i.name) && i.downloadUrl) || [];
+      if (!chunks.length) throw new Error('ไม่พบชิ้นวิดีโอ HLS');
       const runs = [];
 
       for (let i = 1; i <= 3; i++) {
         const t0 = performance.now();
-        const res = await fetch(sampleChunk.downloadUrl);
+        const sample = chunks[Math.floor(chunks.length * i / 4)];
+        const res = await fetch(sample.downloadUrl, { cache: 'no-store', signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const blob = await res.blob();
         const t1 = performance.now();
         const durationSec = (t1 - t0) / 1000;
-        const mb = blob.size / (1024 * 1024);
-        const speedMbps = mb / (durationSec || 0.001);
+        if (!blob.size || /text|json/.test(blob.type)) throw new Error('ข้อมูลวิดีโอไม่ถูกต้อง');
+        const megabits = blob.size * 8 / 1000000;
+        const speedMbps = megabits / (durationSec || 0.001);
 
         runs.push({
           run: i,
           sizeKb: Math.round(blob.size / 1024),
           timeMs: Math.round(t1 - t0),
-          speedMBs: Math.round(speedMbps * 10) / 10,
+          speedMbps: Math.round(speedMbps * 10) / 10,
         });
       }
 
-      const avgSpeed = Math.round((runs.reduce((acc, r) => acc + r.speedMBs, 0) / runs.length) * 10) / 10;
+      const avgSpeed = Math.round((runs.reduce((acc, r) => acc + r.speedMbps, 0) / runs.length) * 10) / 10;
       const avgLatency = Math.round(runs.reduce((acc, r) => acc + r.timeMs, 0) / runs.length);
 
       setThroughputResult({
         runs,
         avgSpeed,
         avgLatency,
-        fileName: sampleChunk.name,
+        videoId: selectedVideoId,
       });
 
-      addLog(`Throughput Test เสร็จสิ้น: ความเร็วเฉลี่ย ${avgSpeed} MB/s (Latency: ${avgLatency} ms)`, 'success');
+      addLog(`Throughput Test เสร็จสิ้น: ความเร็วเฉลี่ย ${avgSpeed} Mbps (Latency: ${avgLatency} ms)`, 'success');
     } catch (err) {
       addLog(`Throughput Test ล้มเหลว: ${err.message}`, 'error');
     } finally {
@@ -408,23 +233,30 @@ export default function BenchmarkClient() {
       await runStorageBenchmark();
       await runTtffTest();
       await runThroughputTest();
-      addLog('🎉 ทดสอบระบบครบทุกมิติเรียบร้อยแล้ว!', 'success');
+      addLog('สิ้นสุดการทดสอบ · ตรวจผลแต่ละรายการในบันทึก', 'info');
     } finally {
       setIsRunningAll(false);
     }
   };
 
   // Copy report
-  const copyReport = () => {
+  const copyReport = async () => {
     const report = {
       system: systemStats,
       database: dbBench,
       storage: storageBench,
+      stages,
+      history,
       ttff: ttffResult,
       throughput: throughputResult,
       generatedAt: new Date().toISOString(),
     };
-    navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+    } catch {
+      addLog('คัดลอกรายงานไม่ได้ โปรดตรวจสิทธิ์คลิปบอร์ด', 'error');
+      return;
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -453,7 +285,7 @@ export default function BenchmarkClient() {
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#212529] dark:text-[#F1F1F1] flex items-center gap-2">
                 TubeLock Benchmark Lab
                 <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-mono font-semibold">
-                  $0 Stack Live
+                  Viewer
                 </span>
               </h1>
             </div>
@@ -474,7 +306,7 @@ export default function BenchmarkClient() {
 
             <button
               type="button"
-              disabled={isRunningAll}
+              disabled={busy || !video}
               onClick={runFullSuite}
               className="px-5 py-2.5 rounded-xl brand-action font-semibold text-xs sm:text-sm shadow-md shadow-[#FF7A00]/25 flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
             >
@@ -492,9 +324,29 @@ export default function BenchmarkClient() {
             </button>
           </div>
         </div>
-
-        {/* ========================================================================= */}
-        {/* CORE SUMMARY METRIC CARDS                                                 */}
+        <section className="rounded-2xl border border-current/10 bg-white p-5 dark:bg-[#181818]">
+          <div className="grid min-w-0 items-center gap-5 lg:grid-cols-2">
+            <div className="min-w-0">
+              <h2 className="font-semibold">วิดีโอทดสอบ · {videoList.length} รายการในฟีด</h2>
+              <VideoPicker videos={videoList} selected={video} disabled={busy} onSelect={id => {
+                setSelectedVideoId(String(id));
+                setWaterfall(emptySteps());
+                setTtffResult(null);
+                setThroughputResult(null);
+                setMessage('');
+              }} />
+            </div>
+            <div className="min-w-0 border-current/10 max-lg:border-t max-lg:pt-4 lg:border-l lg:pl-5">
+              {video ? <VideoSummary video={video} /> : <p className="text-sm opacity-70">{listStatus}</p>}
+            </div>
+          </div>
+          {history.length > 0 && <details className="mt-4 text-sm">
+            <summary className="cursor-pointer">ประวัติในหน้านี้ · {history.length} รอบล่าสุด</summary>
+            {history.map(r => <p key={r.timestamp} className="mt-2 font-mono text-xs">
+              {new Date(r.timestamp).toLocaleTimeString()} · #{r.videoId} · {r.height}p · {r.totalMs} ms · สะดุด {r.stalls} ครั้ง · เฟรมตก {r.dropped ?? '—'}
+            </p>)}
+          </details>}
+        </section>
         {/* ========================================================================= */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {/* Card 1: TTFF */}
@@ -540,16 +392,16 @@ export default function BenchmarkClient() {
           {/* Card 3: Storage Speed */}
           <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 shadow-xs flex flex-col justify-between relative overflow-hidden transition-colors">
             <div className="flex items-center justify-between text-[#8C857B] dark:text-[#AAAAAA] text-xs font-medium">
-              <span>Azure Blob Egress</span>
+              <span>HLS · ความเร็วรับข้อมูล</span>
               <Cloud className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             </div>
             <div className="mt-3">
               <div className="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight text-[#212529] dark:text-white">
-                {throughputResult ? `${throughputResult.avgSpeed} MB/s` : '—'}
+                {throughputResult ? `${throughputResult.avgSpeed} Mbps` : '—'}
               </div>
               <div className="text-[11px] text-[#8C857B] dark:text-[#888888] mt-1 flex items-center gap-1 font-medium">
                 {throughputResult ? (
-                  <span className="text-blue-600 dark:text-blue-400 font-semibold">Avg Latency: {throughputResult.avgLatency} ms</span>
+                  <span className="text-blue-600 dark:text-blue-400 font-semibold">เวลาโหลดเฉลี่ย {throughputResult.avgLatency} ms</span>
                 ) : (
                   'กด Run Throughput Test'
                 )}
@@ -586,36 +438,18 @@ export default function BenchmarkClient() {
             <div>
               <h2 className="text-base sm:text-lg font-bold text-[#212529] dark:text-[#F1F1F1] flex items-center gap-2">
                 <Activity className="w-4.5 h-4.5 text-[#FF7A00]" />
-                Live Video Pipeline Waterfall (TTFF Breakdown)
+                เวลาจนเห็นเฟรมแรก (TTFF)
               </h2>
               <p className="text-xs text-[#8C857B] dark:text-[#AAAAAA] mt-0.5">
-                วัดความหน่วงทีละขั้นตั้งแต่ส่งคำขอจนกระทั่งภาพเฟรมแรกปรากฏบนจอ
+                วัดจากเบราว์เซอร์นี้ตั้งแต่ขอข้อมูลจนเห็นภาพ แล้วตรวจการสะดุดอีก 10 วินาทีหรือจนคลิปจบ
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <select
-                value={selectedVideoId}
-                onChange={(e) => setSelectedVideoId(e.target.value)}
-                className="bg-[#F5F2EB] dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 text-xs rounded-xl px-3 py-2 text-[#212529] dark:text-[#F1F1F1] focus:outline-hidden focus:border-[#FF7A00] font-medium"
-              >
-                {videoList.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    #{v.id}: {v.title.slice(0, 26)}...
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                disabled={ttffRunning}
-                onClick={runTtffTest}
-                className="px-3.5 py-2 rounded-xl brand-action text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 disabled:opacity-50 cursor-pointer shadow-sm shadow-[#FF7A00]/20"
-              >
-                {ttffRunning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-                <span>ทดสอบ TTFF</span>
-              </button>
-            </div>
+            <button type="button" disabled={isRunningAll || throughputRunning || !video}
+              onClick={() => ttffRunning ? controller.current.abort() : runTtffTest()}
+              className="rounded-xl brand-action px-4 py-2 text-sm font-bold disabled:opacity-50">
+              {ttffRunning ? 'หยุดทดสอบ' : 'ทดสอบ TTFF'}
+            </button>
           </div>
 
           {/* Waterfall Steps */}
@@ -642,24 +476,32 @@ export default function BenchmarkClient() {
                         {step.time} ms
                       </div>
                     )}
+                    {step.status === 'failed' && <span className="text-red-500">ไม่สำเร็จ</span>}
                     {step.status === 'idle' && (
                       <span className="text-[11px] text-[#8C857B] dark:text-zinc-600 pl-2">รอดำเนินการ...</span>
                     )}
                   </div>
 
                   <div className="w-20 text-right font-mono font-bold text-[#212529] dark:text-zinc-200">
-                    {step.time ? `${step.time} ms` : '—'}
+                    {step.time != null ? `${step.time} ms` : '—'}
                   </div>
                 </div>
               );
             })}
           </div>
 
-          {/* Compact Video Element for MSE decoding test */}
+          {message && <p role="status" className="text-brand text-sm">{message}</p>}
+          {ttffResult?.sampleMs != null && (
+            <div className="grid gap-3 sm:grid-cols-3 text-sm">
+              <span>สะดุด {ttffResult.stalls} ครั้ง · {ttffResult.stallMs} ms</span>
+              <span>เฟรมตก {ttffResult.dropped ?? '—'} · วัด {(ttffResult.sampleMs/1000).toFixed(1)} วินาที</span>
+              <span>มัธยฐาน TTFF {median} ms · {samples.length} รอบ</span>
+            </div>
+          )}
           <div className="mt-4 pt-4 border-t border-[#F5F2EB] dark:border-white/10 flex items-center justify-between text-xs text-[#8C857B] dark:text-[#AAAAAA]">
             <div className="flex items-center gap-2">
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>MSE Pipeline Engine: HLS.js Active</span>
+              <div className="w-2.5 h-2.5 rounded-full bg-current" />
+              <span>{ttffResult ? `${ttffResult.engine} · ${ttffResult.height}p · ${ttffResult.method === 'frame' ? 'เฟรมแรก' : 'ประมาณจาก playing'}` : 'รอผลการเล่น'}</span>
             </div>
             <video ref={testVideoRef} className="w-18 h-10 rounded-lg bg-black object-cover border border-[#EFECE6] dark:border-white/10 shadow-xs" muted playsInline />
           </div>
@@ -678,7 +520,7 @@ export default function BenchmarkClient() {
               </h3>
               <button
                 type="button"
-                onClick={runDbBenchmark}
+                disabled={busy} onClick={runDbBenchmark}
                 className="text-xs text-cyan-600 dark:text-cyan-400 hover:opacity-80 font-semibold flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
@@ -729,11 +571,11 @@ export default function BenchmarkClient() {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-[#212529] dark:text-white flex items-center gap-2">
                 <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                Azure Blob Throughput Test
+                ดาวน์โหลด HLS · 3 ตัวอย่าง
               </h3>
               <button
                 type="button"
-                disabled={throughputRunning}
+                disabled={busy || !video}
                 onClick={runThroughputTest}
                 className="text-xs text-blue-600 dark:text-blue-400 hover:opacity-80 font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
@@ -748,7 +590,7 @@ export default function BenchmarkClient() {
                   <div key={r.run} className="p-3 rounded-xl bg-[#FBF9F5] dark:bg-[#111213] border border-[#EFECE6] dark:border-white/5 flex justify-between items-center">
                     <span className="text-[#8C857B] dark:text-zinc-400 font-mono">รอบที่ {r.run} ({r.sizeKb} KB)</span>
                     <div className="text-right">
-                      <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{r.speedMBs} MB/s</span>
+                      <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{r.speedMbps} Mbps</span>
                       <span className="text-[10px] text-[#8C857B] dark:text-zinc-500 ml-2">({r.timeMs} ms)</span>
                     </div>
                   </div>
@@ -762,7 +604,7 @@ export default function BenchmarkClient() {
               {throughputResult && (
                 <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-blue-300 text-[11px] flex items-center justify-between font-medium">
                   <span>ความเร็วเฉลี่ย:</span>
-                  <span className="font-mono font-bold text-sm">{throughputResult.avgSpeed} MB/s</span>
+                  <span className="font-mono font-bold text-sm">{throughputResult.avgSpeed} Mbps</span>
                 </div>
               )}
             </div>
@@ -776,36 +618,10 @@ export default function BenchmarkClient() {
             </h3>
 
             <div className="space-y-3 text-xs">
-              <div>
-                <div className="flex justify-between text-[#8C857B] dark:text-zinc-400 mb-1.5 font-medium">
-                  <span>ความยาวคลิปเฉลี่ย:</span>
-                  <span className="font-mono text-[#212529] dark:text-white font-semibold">{calcDurationMin} นาที</span>
-                </div>
-                <input
-                  type="range"
-                  min="3"
-                  max="60"
-                  value={calcDurationMin}
-                  onChange={(e) => setCalcDurationMin(Number(e.target.value))}
-                  className="w-full accent-[#FF7A00] cursor-pointer"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-[#8C857B] dark:text-zinc-400 mb-1.5 font-medium">
-                  <span>จำนวนคนดูต่อวัน (ดูจบ):</span>
-                  <span className="font-mono text-[#212529] dark:text-white font-semibold">{calcDailyViewers} คน/วัน</span>
-                </div>
-                <input
-                  type="range"
-                  min="50"
-                  max="1500"
-                  step="50"
-                  value={calcDailyViewers}
-                  onChange={(e) => setCalcDailyViewers(Number(e.target.value))}
-                  className="w-full accent-[#FF7A00] cursor-pointer"
-                />
-              </div>
+              <CalculatorSlider label="ความยาวคลิปเฉลี่ย" unit="นาที" min={3} max={60}
+                value={calcDurationMin} onChange={setCalcDurationMin} />
+              <CalculatorSlider label="จำนวนคนดูต่อวัน (ดูจบ)" unit="คน/วัน" min={50} max={1500} step={50}
+                value={calcDailyViewers} onChange={setCalcDailyViewers} />
 
               {/* Result meter */}
               <div className="p-3.5 rounded-xl bg-[#FBF9F5] dark:bg-[#111213] border border-[#EFECE6] dark:border-white/5 space-y-2">

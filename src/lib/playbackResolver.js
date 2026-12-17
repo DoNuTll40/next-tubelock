@@ -33,11 +33,12 @@ async function rewriteSubPlaylistToBlobUrl(
   subPlaylistUrl,
   segmentUrlMap,
   preloadedText = null,
-  fallbackBaseUrl = ''
+  fallbackBaseUrl = '',
+  signal
 ) {
   let text = preloadedText;
   if (!text) {
-    const res = await fetch(subPlaylistUrl);
+    const res = await fetch(subPlaylistUrl, { signal });
     if (!res.ok) throw new Error(`ไม่สามารถโหลด Sub-Playlist จาก URL: ${subPlaylistUrl}`);
     text = await res.text();
   }
@@ -325,7 +326,7 @@ export async function resolveStoryboard(items) {
   }
 }
 
-export async function resolveClientPlaybackSource(sourceData) {
+export async function resolveClientPlaybackSource(sourceData, signal) {
   if (!sourceData) throw new Error('ไม่พบข้อมูล Source');
 
   // Case 1: Standalone MP4 / Direct stream
@@ -399,7 +400,7 @@ export async function resolveClientPlaybackSource(sourceData) {
       // ⚡ โหลด master.m3u8 ขนานกับ sub-playlist ทั้งหมด (ถ้ามี content แคชมาแล้วจาก server ใช้ทันที 0ms!)
       const masterTextPromise = masterPlaylistItem.content
         ? Promise.resolve(masterPlaylistItem.content)
-        : fetch(masterPlaylistItem.downloadUrl).then((res) => {
+        : fetch(masterPlaylistItem.downloadUrl, { signal }).then((res) => {
             if (!res.ok) throw new Error('ดาวน์โหลด master.m3u8 ไม่สำเร็จ');
             return res.text();
           });
@@ -412,7 +413,8 @@ export async function resolveClientPlaybackSource(sourceData) {
               item.downloadUrl,
               segmentUrlMap,
               item.content,
-              fallbackBaseUrl
+              fallbackBaseUrl,
+              signal
             );
             createdBlobUrls.push(blobUrl);
             subPlaylistBlobUrlMap[fileName] = blobUrl;
@@ -424,7 +426,14 @@ export async function resolveClientPlaybackSource(sourceData) {
         })
       );
 
-      const masterText = await masterTextPromise;
+      let masterText;
+      try {
+        masterText = await masterTextPromise;
+        signal?.throwIfAborted();
+      } catch (error) {
+        createdBlobUrls.forEach(url => URL.revokeObjectURL(url));
+        throw error;
+      }
 
       const streamCapabilities = parseMasterStreamCapabilities(masterText);
 
@@ -583,7 +592,8 @@ export async function resolveClientPlaybackSource(sourceData) {
       singlePlaylist.downloadUrl,
       segmentUrlMap,
       singlePlaylist.content,
-      fallbackBaseUrl
+      fallbackBaseUrl,
+      signal
     );
     createdBlobUrls.push(singleBlobUrl);
 

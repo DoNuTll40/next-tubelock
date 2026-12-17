@@ -1,6 +1,7 @@
 'use client';
 
 import { Volume1, Volume2, VolumeX } from 'lucide-react';
+import slider from '../Slider.module.css';
 import styles from './SubtitleVolume.module.css';
 
 export default function SubtitleVolume({ volume, onVolumeChange, onToggleMute, onScrubEnd }) {
@@ -16,7 +17,7 @@ export default function SubtitleVolume({ volume, onVolumeChange, onToggleMute, o
       </button>
       <label className={styles.level}>
         <input
-          type="range" min={0} max={1} step={0.01}
+          className={slider.slider} type="range" min={0} max={1} step={0.01}
           aria-label="ระดับเสียง" aria-valuetext={percent}
           value={volume} style={{ '--level': percent }}
           onChange={event => onVolumeChange(event.currentTarget.valueAsNumber)}
