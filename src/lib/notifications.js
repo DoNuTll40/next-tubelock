@@ -49,7 +49,7 @@ function inboxParams(userId, preference) {
   return [userId, matureFilterValue(preference)];
 }
 
-export async function openNotification(sql, userId, preference, id) {
+export async function openNotification(sql, userId, preference, id, action) {
   if (!validId(id)) return null;
   const [row] = await sql.query(`
     SELECT n.kind, n.video_id, v.category, actor.handle AS actor_handle
@@ -57,7 +57,9 @@ export async function openNotification(sql, userId, preference, id) {
     ${visible} AND n.id = $3::bigint
   `, [...inboxParams(userId, preference), id]);
   if (!row) return null;
-  const href = notificationHref(row);
+  const href = action === 'watch' && row.kind === 'transcode_ready' && row.video_id
+    ? `/watch/${encodeVideoSlug(row.video_id, row.category)}`
+    : notificationHref(row);
   if (href) await markNotificationsRead(sql, userId, preference, { id });
   return href;
 }

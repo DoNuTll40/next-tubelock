@@ -4,10 +4,10 @@ import { useEffect, useState } from 'react';
 import { BellRing, Smartphone } from 'lucide-react';
 import { pushGroups, pushKinds } from '@/lib/pushKinds';
 
-async function deviceRequest(action, subscription, kinds) {
+async function deviceRequest(action, subscription, kinds, preview) {
   const response = await fetch('/api/notifications/push', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, subscription, kinds }),
+    body: JSON.stringify({ action, subscription, kinds, ...preview }),
   });
   if (!response.ok) throw new Error('save');
   return response.json();
@@ -25,8 +25,8 @@ async function loadDevice() {
   const registration = await navigator.serviceWorker.getRegistration('/');
   if (!registration?.active) return { unavailable: 'ยังไม่พบ Service Worker ของ TubeLock ลองรีเฟรชแล้วเปิดอีกครั้ง' };
   const subscription = await registration.pushManager.getSubscription();
-  const { publicKey, kinds } = await deviceRequest('status', subscription);
-  return { registration, subscription, publicKey, kinds };
+  const { publicKey, kinds, showDetails, showPoster } = await deviceRequest('status', subscription);
+  return { registration, subscription, publicKey, kinds, showDetails, showPoster };
 }
 
 export default function PushSettings() {
@@ -40,7 +40,7 @@ export default function PushSettings() {
     return () => { active = false; };
   }, []);
 
-  async function save(kinds) {
+  async function save(kinds, showDetails = device.showDetails, showPoster = device.showPoster) {
     if (busy) return;
     setBusy(true);
     setProblem('');
@@ -58,16 +58,17 @@ export default function PushSettings() {
             userVisibleOnly: true, applicationServerKey: applicationKey(device.publicKey),
           });
         }
-        try { await deviceRequest('enable', subscription, kinds); }
+        const preview = { showDetails, showPoster: showDetails && showPoster };
+        try { await deviceRequest('enable', subscription, kinds, preview); }
         catch (error) {
           if (!device.kinds) await subscription.unsubscribe().catch(() => {});
           throw error;
         }
-        setDevice({ ...device, subscription, kinds });
+        setDevice({ ...device, ...preview, subscription, kinds });
       } else {
         await deviceRequest('disable', subscription);
         await subscription.unsubscribe().catch(() => {});
-        setDevice({ ...device, subscription: null, kinds: null });
+        setDevice({ ...device, subscription: null, kinds: null, showDetails: false, showPoster: false });
       }
     } catch {
       setProblem('บันทึกไม่สำเร็จ โปรดตรวจสอบสิทธิ์แจ้งเตือนและลองใหม่');
@@ -85,9 +86,25 @@ export default function PushSettings() {
           <span className={`block size-4 rounded-full bg-white motion-safe:transition-transform ${enabled ? 'translate-x-4' : ''}`} />
         </span>
       </button>
-      <p className="my-3 text-xs leading-5 text-[#666] dark:text-[#bbb]">แจ้งเตือนแม้ปิดหน้าเว็บ โดยซ่อนชื่อคลิปบนหน้าจอล็อก การตั้งค่านี้ไม่มีผลต่อรายการในกระดิ่ง</p>
+      <p className="my-3 text-xs leading-5 text-[#666] dark:text-[#bbb]">รับแจ้งเตือนแม้ปิดหน้าเว็บ การตั้งค่านี้ไม่มีผลต่อรายการในกระดิ่ง</p>
       {problem && <p role="alert" className="py-2 text-xs text-red-700 dark:text-red-400">{problem}</p>}
       {enabled && <>
+        <fieldset disabled={busy} className="mb-3 rounded-xl border border-black/10 px-3 pb-2 dark:border-white/10">
+          <legend className="px-1 text-xs font-bold">ความเป็นส่วนตัว</legend>
+          <label className="flex min-h-10 cursor-pointer items-center justify-between">
+            แสดงรายละเอียด
+            <input type="checkbox" className="size-4 accent-[#ff7a00]" checked={!!device.showDetails}
+              onChange={event => save(device.kinds, event.target.checked, false)} />
+          </label>
+          <label className="flex min-h-10 items-center justify-between has-disabled:opacity-50">
+            แสดงภาพปกวิดีโอ
+            <input type="checkbox" className="size-4 accent-[#ff7a00]" disabled={!device.showDetails} checked={!!device.showPoster}
+              onChange={event => save(device.kinds, true, event.target.checked)} />
+          </label>
+          <p className="text-xs leading-5 text-[#666] dark:text-[#bbb]">{device.showDetails
+            ? 'รายละเอียดอาจปรากฏบนหน้าจอล็อก ซ่อนชื่อและปกของคลิปส่วนตัวและคลิปจำกัดอายุเสมอ'
+            : 'ซ่อนชื่อคลิป ชื่อผู้ใช้ ข้อความประกาศ และภาพปก'}</p>
+        </fieldset>
         <h3 className="flex items-center gap-2 py-2 font-bold"><BellRing size={16} className="text-brand" /> ประเภทการแจ้งเตือน</h3>
         {pushGroups.map(([label, kinds]) => {
           const checked = kinds.some(kind => device.kinds.includes(kind));

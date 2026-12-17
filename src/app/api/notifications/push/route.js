@@ -14,15 +14,17 @@ export async function POST(request) {
   const session = await getServerSessionByToken(request.cookies.get('tubelock_session')?.value, sql);
   if (!session) return reply({}, 401);
   const { sessionId, user } = session;
-  const { action, subscription, kinds } = (await request.json().catch(() => null)) || {};
+  const { action, subscription, kinds, showDetails = false, showPoster = false } = (await request.json().catch(() => null)) || {};
   const endpoint = subscription?.endpoint;
   if (action === 'status') {
     const keys = vapidKeys();
     if (!keys) return reply({}, 503);
     const [device] = validEndpoint(endpoint) ? await sql`
-      SELECT kinds FROM push_devices WHERE user_id = ${user.id} AND session_id = ${sessionId} AND endpoint = ${endpoint}
+      SELECT kinds, show_details, show_poster FROM push_devices
+      WHERE user_id = ${user.id} AND session_id = ${sessionId} AND endpoint = ${endpoint}
     ` : [];
-    return reply({ publicKey: keys.publicKey, kinds: device?.kinds ?? null });
+    return reply({ publicKey: keys.publicKey, kinds: device?.kinds ?? null,
+      showDetails: device?.show_details ?? false, showPoster: device?.show_poster ?? false });
   }
   const limited = await rateLimitResponse(sql, 'pushDevice', user.id);
   if (limited) return limited;
@@ -32,14 +34,16 @@ export async function POST(request) {
     return reply({ success: true });
   }
   if (action !== 'enable' || !validSubscription(subscription, kinds)) return reply({}, 400);
+  if (typeof showDetails !== 'boolean' || typeof showPoster !== 'boolean') return reply({}, 400);
   if (!vapidKeys()) return reply({}, 503);
   const { auth, p256dh } = subscription.keys;
   const rows = await sql`
-    INSERT INTO push_devices (user_id,session_id,endpoint,auth,p256dh,kinds)
-    SELECT user_id,id,${endpoint},${auth},${p256dh},${kinds}::text[]
+    INSERT INTO push_devices (user_id,session_id,endpoint,auth,p256dh,kinds,show_details,show_poster)
+    SELECT user_id,id,${endpoint},${auth},${p256dh},${kinds}::text[],${showDetails},${showDetails && showPoster}
     FROM user_sessions WHERE id = ${sessionId} AND user_id = ${user.id} AND is_active AND expires_at > NOW()
     ON CONFLICT (endpoint) DO UPDATE SET session_id = EXCLUDED.session_id,
-      kinds = EXCLUDED.kinds, updated_at = NOW()
+      kinds = EXCLUDED.kinds, show_details = EXCLUDED.show_details,
+      show_poster = EXCLUDED.show_poster, updated_at = NOW()
     WHERE push_devices.user_id = EXCLUDED.user_id AND push_devices.auth = EXCLUDED.auth
       AND push_devices.p256dh = EXCLUDED.p256dh
     RETURNING id`;

@@ -6,22 +6,38 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+const pushActions = {
+  watch: 'รับชม', repair: 'ตรวจสอบและซ่อม', subtitles: 'จัดการคำบรรยาย',
+  channel: 'ดูช่อง', inbox: 'เปิดกระดิ่ง',
+};
+
 self.addEventListener('push', (event) => {
   let data;
   try { data = event.data?.json(); } catch { /* Fall back to the inbox. */ }
   const id = /^[1-9]\d{0,18}$/.test(data?.id) ? String(data.id) : null;
-  event.waitUntil(self.registration.showNotification('TubeLock', {
+  const title = typeof data?.title === 'string' && data.title ? data.title : 'TubeLock';
+  const options = {
     body: typeof data?.body === 'string' ? data.body : 'มีการแจ้งเตือนใหม่',
-    icon: '/images/pwa-192.png',
+    icon: '/images/push-icon.png',
+    badge: '/images/push-badge.png',
+    lang: 'th',
     tag: id ? 'tubelock-' + id : 'tubelock',
     data: { id },
-  }));
+  };
+  if (/^[1-9]\d{0,9}$/.test(data?.posterId)) {
+    options.image = '/streams/stream_vid_' + data.posterId + '/poster.jpg';
+  }
+  if (id && Object.hasOwn(pushActions, data?.action)) {
+    options.actions = [{ action: data.action, title: pushActions[data.action] }];
+  }
+  event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const id = event.notification.data?.id;
-  const path = /^[1-9]\d{0,18}$/.test(id) ? '/api/notifications/open?id=' + id : '/?inbox=1';
+  let path = /^[1-9]\d{0,18}$/.test(id) ? '/api/notifications/open?id=' + id : '/?inbox=1';
+  if (event.action === 'watch') path += '&action=watch';
   event.waitUntil(self.clients.openWindow(new URL(path, self.location.origin).href));
 });
 
