@@ -110,8 +110,8 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
   let rankedRows = visibleRows;
   try {
     const allow18Plus = maturePref.showInFeed;
-    // Hourly deterministic seed so feed stays stable during scrolling but refreshes gently over time
-    const hourSeed = Math.floor(Date.now() / (1000 * 60 * 60));
+    // One draw per feed request. The Home client retains the order while scrolling.
+    const seed = Math.floor(Math.random() * 0x7fffffff);
 
     if (userId) {
       const [subRows, likedRows, feedbackRows] = await Promise.all([
@@ -135,14 +135,14 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
         allow18Plus,
         includeMature: maturePref.showInFeed,
         onlyMature: Boolean(maturePref.onlyMature),
-        seed: hourSeed,
+        seed,
       });
     } else {
       rankedRows = rankHomeFeedVideos(visibleRows, null, {
         allow18Plus: false,
         includeMature: false,
         onlyMature: false,
-        seed: hourSeed,
+        seed,
       });
     }
   } catch (rankErr) {

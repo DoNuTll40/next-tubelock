@@ -501,8 +501,7 @@ export function buildUserTasteProfile(
 }
 
 /**
- * Ranks the Home Feed using YouTube's 4 pillars:
- * Personalization + Satisfaction/Fatigue + Diversity/80-20 Explore + Responsibility/Safety.
+ * TubeLock Home combines personal affinity, recent uploads and rotating discovery.
  */
 export function rankHomeFeedVideos(
   candidates = [],
@@ -517,6 +516,7 @@ export function rankHomeFeedVideos(
 
   const scored = [];
   const exploreCandidates = [];
+  const recent = [];
 
   for (let i = 0; i < candidates.length; i++) {
     const v = candidates[i];
@@ -538,7 +538,7 @@ export function rankHomeFeedVideos(
     // 1. Freshness & Recency (newer uploads naturally surface)
     const createdMs = v.created_at ? new Date(v.created_at).getTime() : 0;
     const ageDays = createdMs > 0 ? Math.max(0, (nowMs - createdMs) / 86400000) : 30;
-    const freshnessScore = Math.exp(-ageDays / 21) * 24;
+    const freshnessScore = Math.exp(-ageDays / 21) * 24 + Math.exp(-ageDays / 2) * 24;
     score += freshnessScore;
 
     // 2. Popularity & Quality
@@ -606,25 +606,28 @@ export function rankHomeFeedVideos(
     }
 
     // 6. Gentle deterministic session variety
-    score += seededUnitFloat('home', vId, seed) * 10;
+    score += seededUnitFloat('home', vId, seed) * 18;
 
     const entry = { sig, score, isExplore: !hasWatched && affinityScore <= 2 && freshnessScore >= 6 };
     scored.push(entry);
+    if (!hasWatched && ageDays <= 7) recent.push({ ...entry, createdMs });
     if (entry.isExplore) {
       exploreCandidates.push(entry);
     }
   }
 
   scored.sort((a, b) => b.score - a.score);
-  exploreCandidates.sort((a, b) => b.score - a.score);
+  recent.sort((a, b) => b.createdMs - a.createdMs || Number(b.sig.id) - Number(a.sig.id));
+  exploreCandidates.sort((a, b) =>
+    seededUnitFloat('discover', b.sig.id, seed) - seededUnitFloat('discover', a.sig.id, seed));
 
   // 7. Diversity Pass: Channel/Series spreading (max 2 consecutive same channel or prefix)
-  //    + ~80/20 Exploit-Explore interleave every 5th slot
+  // Slots 2/7/12 prioritize recent unseen uploads. Every fifth slot rotates discovery.
   const usedIds = new Set();
   const result = [];
   const targetLen = Math.min(limit, scored.length);
 
-  const pickNextFrom = (list) => {
+  const pickNextFrom = (list, fallback = false) => {
     for (let i = 0; i < list.length; i++) {
       const entry = list[i];
       if (usedIds.has(entry.sig.id)) continue;
@@ -641,22 +644,22 @@ export function rankHomeFeedVideos(
           entry.sig.prefixKey.length >= 6 &&
           entry.sig.prefixKey === last1.prefixKey &&
           entry.sig.prefixKey === last2.prefixKey;
-        if ((sameChannelStreak || samePrefixStreak) && i < list.length - 1) {
+        if (sameChannelStreak || samePrefixStreak) {
           continue;
         }
       }
       return entry;
     }
     // Fallback if all remaining items share the same channel/prefix
-    return list.find((e) => !usedIds.has(e.sig.id)) || null;
+    return fallback ? list.find((e) => !usedIds.has(e.sig.id)) : null;
   };
 
   while (result.length < targetLen) {
-    const isExploreSlot = hasPersonalization && result.length > 0 && result.length % 5 === 4;
-    let chosen = isExploreSlot ? pickNextFrom(exploreCandidates) : null;
-    if (!chosen) {
-      chosen = pickNextFrom(scored);
-    }
+    const slot = result.length;
+    let chosen = null;
+    if (slot < 15 && slot % 5 === 1) chosen = pickNextFrom(recent);
+    if (slot % 5 === 4) chosen = pickNextFrom(exploreCandidates);
+    chosen ??= pickNextFrom(scored, true);
     if (!chosen) break;
     usedIds.add(chosen.sig.id);
     result.push(chosen.sig);
