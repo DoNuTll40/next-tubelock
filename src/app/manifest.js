@@ -12,7 +12,7 @@ export default function manifest() {
     background_color: '#0F0F0F',
     theme_color: '#0F0F0F',
     icons: [192, 512].map((size) => ({
-      src: `/images/pwa-${size}.png`,
+      src: `/images/pwa-${size}.png?v=2`,
       sizes: `${size}x${size}`,
       type: 'image/png',
       purpose: 'any',

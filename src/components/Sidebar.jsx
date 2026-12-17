@@ -2,14 +2,16 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useSession } from '@/context/SessionContext';
 import { useSidebar } from '@/context/SidebarContext';
 import { 
   Home, History, PlusSquare, UsersRound,
-  Settings, PlaySquare, ChevronRight, ListOrdered, ListVideo, Clock, ThumbsUp
+  Settings, Gauge, PlaySquare, ChevronRight, ListOrdered, ListVideo, Clock, ThumbsUp
 } from 'lucide-react';
 import { APP_VERSION_LABEL } from '@/lib/version';
 
 export default function Sidebar() {
+  const session = useSession();
   const pathname = usePathname();
   const { isExpanded } = useSidebar();
 
@@ -44,6 +46,7 @@ export default function Sidebar() {
 
   const systemItems = [
     { label: 'การตั้งค่า', path: '/settings', icon: Settings, exact: false },
+    ...(session?.canBenchmark ? [{ label: 'เบนช์มาร์ก', path: '/benchmark', icon: Gauge, exact: true }] : []),
   ];
 
   // Match helper: exact for '/', startsWith for everything else

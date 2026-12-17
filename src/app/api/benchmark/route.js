@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { accessError, getSessionUserId, isAdmin } from '@/lib/access';
+import { accessError, getCachedServerSession } from '@/lib/access';
 import { getDb } from '@/lib/db';
 import { getGraphToken, getUserDriveId } from '@/lib/onedriveServer';
 import { decompressSourceCache } from '@/lib/videoSourceService';
@@ -11,7 +11,7 @@ export async function GET(request) {
   let sql;
   try {
     sql = getDb();
-    if (!isAdmin(await getSessionUserId(sql))) return accessError(403);
+    if (!(await getCachedServerSession())?.canBenchmark) return accessError(403);
   } catch (err) {
     console.error('[benchmark] Session validation failed:', err);
     return NextResponse.json({ error: 'Session validation unavailable' }, { status: 503 });

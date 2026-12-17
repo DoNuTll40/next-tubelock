@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
+import { canUseBenchmark } from './benchmarkAccess.mjs';
 import { cache } from 'react';
 import { getDb, retryDbRead } from './db';
 
@@ -42,7 +43,7 @@ export async function getServerSessionByToken(token, sql) {
     if (!row) return null;
     const { session_id: sessionId, expires_at: expiresAt, ...user } = row;
     entry.expiresAt = Math.min(entry.expiresAt, new Date(expiresAt).getTime());
-    return { sessionId, user: { ...user, isAdmin: isAdmin(user.id) } };
+    return { sessionId, user: { ...user, isAdmin: isAdmin(user.id), canBenchmark: canUseBenchmark(user) } };
   })();
 
   serverSessionCache.set(token, entry);

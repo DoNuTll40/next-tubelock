@@ -166,7 +166,7 @@ export default function Navbar({ session }) {
 
           <Link href="/" className="flex items-center gap-2 transition">
             <Image
-              src="/images/TubeLock.png"
+              src="/images/push-icon.png"
               alt="TubeLock Logo"
               width={28}
               height={28}

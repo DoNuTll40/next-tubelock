@@ -33,7 +33,7 @@ export const metadata = {
   },
   appleWebApp: { capable: true, title: "TubeLock", statusBarStyle: "default" },
   icons: {
-    apple: { url: "/images/pwa-180.png", sizes: "180x180", type: "image/png" },
+    apple: { url: "/images/pwa-180.png?v=2", sizes: "180x180", type: "image/png" },
   },
   openGraph: {
     type: "website",

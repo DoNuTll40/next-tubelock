@@ -5,14 +5,16 @@ import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { SettingsLink } from '@/components/settings/MobileSettingsNavigation';
 import { usePathname } from 'next/navigation';
+import { useSession } from '@/context/SessionContext';
 import { useSidebar } from '@/context/SidebarContext';
 import {
   Menu, Home, PlusSquare, UsersRound,
-  History, PlaySquare, Settings, ChevronRight, X, ListOrdered, ListVideo, Clock, ThumbsUp
+  History, PlaySquare, Settings, Gauge, ChevronRight, X, ListOrdered, ListVideo, Clock, ThumbsUp
 } from 'lucide-react';
 import { APP_VERSION_LABEL } from '@/lib/version';
 
 export default function SidebarDrawer() {
+  const session = useSession();
   const pathname = usePathname();
   const { isDrawerOpen, closeDrawer } = useSidebar();
 
@@ -58,6 +60,7 @@ export default function SidebarDrawer() {
 
   const systemItems = [
     { label: 'การตั้งค่า', path: '/settings', icon: Settings, exact: false },
+    ...(session?.canBenchmark ? [{ label: 'เบนช์มาร์ก', path: '/benchmark', icon: Gauge, exact: true }] : []),
   ];
 
   const isItemActive = (item) => {
@@ -96,7 +99,7 @@ export default function SidebarDrawer() {
             className="flex items-center gap-2 active:scale-95 transition"
           >
             <Image
-              src="/images/TubeLock.png"
+              src="/images/push-icon.png"
               alt="TubeLock Logo"
               width={28}
               height={28}
@@ -177,10 +180,11 @@ export default function SidebarDrawer() {
               ระบบ
             </span>
             {systemItems.map((item) => {
+              const ItemLink = item.path === '/settings' ? SettingsLink : Link;
               const Icon = item.icon;
               const isActive = pathname === item.path;
               return (
-                <SettingsLink
+                <ItemLink
                   key={item.path}
                   href={item.path}
                   onClick={closeDrawer}
@@ -192,7 +196,7 @@ export default function SidebarDrawer() {
                 >
                   <Icon className={`w-4.5 h-4.5 ${isActive ? 'stroke-[2.5]' : 'stroke-[2]'}`} />
                   <span className="truncate">{item.label}</span>
-                </SettingsLink>
+                </ItemLink>
               );
             })}
           </div>
