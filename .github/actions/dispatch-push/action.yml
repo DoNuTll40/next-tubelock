@@ -1,0 +1,11 @@
+name: Deliver queued TubeLock notifications
+description: Use a short-lived GitHub identity token to wake the delivery worker
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        endpoint=https://tubelock.vercel.app/api/notifications/dispatch
+        token=$(curl -fsS --max-time 10 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$endpoint" | jq -er '.value')
+        echo "::add-mask::$token"
+        curl -fsS --max-time 45 -X POST -H "Authorization: Bearer $token" "$endpoint" -o /dev/null

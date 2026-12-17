@@ -44,6 +44,9 @@ concurrency:
 
 jobs:
   extract-and-subtitle:
+    permissions:
+      contents: read
+      id-token: write
     name: "Audio & AI Subtitles #${{ inputs.video_id }} (Gemini 3.5 Transcribe + Gemini 4 Neon)"
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -78,3 +81,6 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
         run: |
           node scripts/audio-subtitle-worker.js
+      - uses: ./.github/actions/dispatch-push
+        if: always() && !cancelled()
+        continue-on-error: true

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import {
   Bell, BellRing, Captions, Check, CheckCheck, ChevronRight, CircleAlert, CircleCheck,
-  Clapperboard, Heart, ListVideo, LoaderCircle, Megaphone, MessageCircle, Reply, UserPlus, X,
+  Clapperboard, Heart, ListVideo, LoaderCircle, Megaphone, MessageCircle, Reply, UserPlus, X, Settings, ArrowLeft,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
@@ -12,6 +12,7 @@ import { useMaturePreference } from '@/lib/usePosterPreference';
 import { RESTRICTED_POSTER } from '@/lib/videoUtils';
 import { localDestination } from './notificationInbox';
 import useNotifications from './useNotifications';
+import PushSettings from './PushSettings';
 
 const focus = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#C55700] dark:focus-visible:outline-[#FF963D]';
 const accent = 'text-[#A94A00] dark:text-[#FF963D]';
@@ -120,6 +121,17 @@ export default function NotificationBell() {
 
 function InboxButton() {
   const [open, setOpen] = useState(false);
+  const [settings, setSettings] = useState(false);
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.get('inbox') !== '1') return;
+    url.searchParams.delete('inbox');
+    const frame = requestAnimationFrame(() => {
+      history.replaceState(history.state, '', url);
+      setOpen(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const { page, unreadCount, expired, error, loadingMore, load, markRead } = useNotifications(open);
   const wrapper = useRef(null);
   const trigger = useRef(null);
@@ -164,7 +176,7 @@ function InboxButton() {
         type="button" ref={trigger} aria-controls={open ? panelId : undefined} aria-expanded={open}
         aria-label={unreadCount ? `การแจ้งเตือน ยังไม่ได้อ่าน ${unreadCount} รายการ` : 'การแจ้งเตือน'}
         title="การแจ้งเตือน"
-        onClick={(event) => { event.currentTarget.focus(); setOpen((current) => !current); }}
+        onClick={(event) => { event.currentTarget.focus(); setSettings(false); setOpen((current) => !current); }}
         className={`relative grid size-10 cursor-pointer place-items-center rounded-full transition-colors ${focus} ${hover} ${open ? `bg-[#FF7A00]/10 ${accent}` : 'text-[#212529] dark:text-[#F1F1F1]'}`}
       >
         <BellIcon className="size-5" aria-hidden="true" />
@@ -180,18 +192,24 @@ function InboxButton() {
           className="fixed inset-x-2 top-14 z-30 flex max-h-[min(36rem,calc(100dvh-8.5rem))] origin-top-right flex-col overflow-hidden rounded-2xl border border-[#E6E0D7] bg-[#FFFDFA] text-[#211C17] shadow-[0_16px_40px_-16px_#17110E55] motion-safe:animate-[fadeIn_150ms_ease-out] sm:absolute sm:inset-x-auto sm:top-full sm:-right-4 sm:mt-2 sm:max-h-[min(36rem,calc(100dvh-5rem))] sm:w-[26rem] dark:border-white/10 dark:bg-[#191818] dark:text-[#F7F3EF] dark:shadow-[0_16px_44px_-12px_#000A]"
         >
           <div className="flex items-center gap-1 border-b border-black/10 py-2 pr-2 pl-4 dark:border-white/10">
-            <h2 className="mr-auto text-base font-bold">การแจ้งเตือน</h2>
-            <button
+            <h2 className="mr-auto text-sm font-bold">{settings ? 'ตั้งค่า Push' : 'การแจ้งเตือน'}</h2>
+            {!settings && <button
               type="button" disabled={!newestId || !unreadCount}
               onClick={() => markRead({ all: true, throughId: newestId })}
               className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-2 text-xs font-semibold disabled:cursor-default disabled:opacity-50 ${accent} ${hover} ${focus}`}
             >
               <CheckCheck className="size-4" aria-hidden="true" /> อ่านทั้งหมด
+            </button>}
+            <button type="button" aria-label={settings ? 'กลับไปที่การแจ้งเตือน' : 'ตั้งค่าการแจ้งเตือน Push'}
+              title={settings ? 'กลับ' : 'ตั้งค่า Push'} onClick={() => setSettings(!settings)}
+              className={`grid size-9 shrink-0 cursor-pointer place-items-center rounded-full ${hover} ${focus}`}>
+              {settings ? <ArrowLeft size={17} /> : <Settings size={17} />}
             </button>
             <button type="button" aria-label="ปิดการแจ้งเตือน" onClick={close} className={`grid size-9 cursor-pointer place-items-center rounded-full ${focus} ${hover}`}>
               <X className="size-4" aria-hidden="true" />
             </button>
           </div>
+          {settings ? <PushSettings /> : <>
           {error && (
             <div role="alert" className="flex items-center justify-center gap-2 bg-red-500/10 px-2 py-2 text-xs text-red-700 dark:text-red-300">
               {error}
@@ -228,6 +246,7 @@ function InboxButton() {
             <ListVideo className={`size-4 ${accent}`} aria-hidden="true" /> การติดตาม
             <ChevronRight className={`ml-auto size-4 ${muted}`} aria-hidden="true" />
           </Link>
+          </>}
         </section>
       )}
     </div>

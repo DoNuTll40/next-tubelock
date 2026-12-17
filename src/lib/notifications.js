@@ -49,6 +49,19 @@ function inboxParams(userId, preference) {
   return [userId, matureFilterValue(preference)];
 }
 
+export async function openNotification(sql, userId, preference, id) {
+  if (!validId(id)) return null;
+  const [row] = await sql.query(`
+    SELECT n.kind, n.video_id, v.category, actor.handle AS actor_handle
+    ${inbox} LEFT JOIN users actor ON actor.id = n.actor_id
+    ${visible} AND n.id = $3::bigint
+  `, [...inboxParams(userId, preference), id]);
+  if (!row) return null;
+  const href = notificationHref(row);
+  if (href) await markNotificationsRead(sql, userId, preference, { id });
+  return href;
+}
+
 function countUnread(sql, params) {
   return sql.query(`SELECT COUNT(*)::int AS unread ${inbox} ${visible} AND n.read_at IS NULL`, params);
 }

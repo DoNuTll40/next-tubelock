@@ -1,3 +1,4 @@
+import { pushAfter } from '@/lib/pushAfter';
 import { getCachedServerSession } from '@/lib/access';
 import { getDb } from '@/lib/db';
 import {
@@ -39,6 +40,7 @@ export async function PUT(request, { params }) {
     const sql = getDb();
     await ensurePlaylistSchema(sql);
     const result = await replaceVideoPlaylists(sql, userId, videoId, [...new Set(playlistIds)]);
+    pushAfter(sql);
     return result ? playlistResponse(result) : playlistError(404, 'ไม่พบวิดีโอ');
   } catch (error) {
     console.error('[PUT /api/videos/[id]/playlists]', error.message);

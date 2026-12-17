@@ -1,4 +1,5 @@
 const POLICIES = {
+  pushDevice: { limit: 40, windowSeconds: 60 },
   descriptionImage: { limit: 240, windowSeconds: 60 },
   uploadSession: { limit: 8, windowSeconds: 600 },
   channelSubscribe: { limit: 30, windowSeconds: 60 },

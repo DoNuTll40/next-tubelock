@@ -1,3 +1,4 @@
+import { pushAfter } from '@/lib/pushAfter';
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { getCachedServerSession, accessError } from '@/lib/access';
@@ -89,6 +90,7 @@ async function changeSubscription(request, context, preferencesOnly) {
     }
 
     // Keep channel follows operational even when the app deploys before 008.
+    pushAfter(sql);
     const countRows = await sql`
       SELECT COUNT(*)::int AS cnt, bool_or(COALESCE((to_jsonb(s)->>'notifications_enabled')::boolean, TRUE))
         FILTER (WHERE subscriber_id = ${subscriberId}) AS enabled

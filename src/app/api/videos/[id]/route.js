@@ -1,3 +1,4 @@
+import { pushAfter } from '@/lib/pushAfter';
 import { apiError } from '@/lib/apiError';
 import { validateSavedDescription } from '@/lib/descriptionDocument.mjs';
 import { descriptionImageFolder } from '@/lib/descriptionImageService.mjs';
@@ -468,6 +469,7 @@ export async function PATCH(request, context) {
 
     invalidateVideoCaches(id);
 
+    if (sanitizedVisibility === 'public') pushAfter(sql);
     const row = updated[0] || {};
     return NextResponse.json({
       success: true,

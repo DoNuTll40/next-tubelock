@@ -107,6 +107,9 @@ jobs:
           fi
 
   merge_fast_sd:
+    permissions:
+      contents: read
+      id-token: write
     name: "Merge 144p + Storyboard SD #${{ inputs.video_id }}"
     needs: [plan, fast_sd]
     if: needs.fast_sd.result == 'success'
@@ -122,6 +125,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/hls-setup
       - run: node scripts/transcode-worker.js
+      - uses: ./.github/actions/dispatch-push
+        if: always() && !cancelled()
+        continue-on-error: true
 
   sd:
     name: "Lane 1/5 (240p–480p + Storyboard HD Shard ${{ matrix.slice.label }}) #${{ inputs.video_id }}"
@@ -388,6 +394,9 @@ jobs:
       - run: node scripts/transcode-worker.js
 
   finalize:
+    permissions:
+      contents: read
+      id-token: write
     name: "Finalize #${{ inputs.video_id }}"
     needs: [plan, fast_sd, merge_fast_sd, sd, merge_sd, hd, merge_hd, fhd, merge_fhd, qhd, merge_qhd, uhd, merge_uhd, sd_extras]
     if: always() && !cancelled() && needs.plan.result == 'success'
@@ -414,3 +423,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/hls-setup
       - run: node scripts/transcode-worker.js
+      - uses: ./.github/actions/dispatch-push
+        if: always() && !cancelled()
+        continue-on-error: true

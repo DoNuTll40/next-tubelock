@@ -31,6 +31,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { values } = parseArgs({ options: {
     id: { type: 'string' }, message: { type: 'string' }, send: { type: 'boolean' },
   } });
-  const count = await announce(neon(process.env.DATABASE_URL), values);
+  const sql = neon(process.env.DATABASE_URL);
+  const count = await announce(sql, values);
+  if (values.send && count) {
+    const { dispatchPush } = await import('../src/lib/webPush.js');
+    await dispatchPush(sql);
+  }
   console.log(values.send ? `Published to ${count} inboxes.` : `Preview for ${count} inboxes (add --send to publish)\n${values.message}`);
 }

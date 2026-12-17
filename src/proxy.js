@@ -12,6 +12,7 @@ export async function proxy(request) {
   const isVideoPlaylistApi = /^\/api\/videos\/[^/]+\/playlists$/.test(pathname);
   // These handlers resolve sessions and enforce their own read/write permissions.
   const apiHandlesAuth = /^\/api\/videos\/[1-9]\d*\/description-images(?:\/[a-f0-9]{64}\.(?:jpg|png|webp|gif))?$/.test(pathname)
+    || (request.method === 'POST' && pathname === '/api/notifications/dispatch')
     || isVideoPlaylistApi
     || /^\/api\/playlists(?:\/[^/]+(?:\/items(?:\/reorder)?)?)?$/.test(pathname);
   const playlistPageHandlesAuth = isReadRequest && pathname === '/playlists';

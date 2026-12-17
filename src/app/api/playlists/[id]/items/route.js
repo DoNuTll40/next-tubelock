@@ -1,3 +1,4 @@
+import { pushAfter } from '@/lib/pushAfter';
 import { getCachedServerSession } from '@/lib/access';
 import { getDb } from '@/lib/db';
 import {
@@ -23,6 +24,7 @@ export async function POST(request, { params }) {
     if (playlist.errorStatus) return playlistError(playlist.errorStatus);
 
     const [result] = await appendPlaylistItems(sql, userId, videoIds, [playlist.id]);
+    pushAfter(sql);
     if (!result) return playlistError(404);
     if (!result.valid) return playlistError(404, 'ไม่พบวิดีโอที่จะบันทึก');
     return playlistResponse({
