@@ -133,3 +133,39 @@ test('old workflows and pooled workers retain one combined SD row', () => {
   const state = { clips: [{ video: '958', id: 'run1', plans: { fast_sd: { count: 2, done: 1 } } }], slots: [] };
   assert.deepEqual(describeClip(video, state, now).lanes.map(l => l.label), ['SD + Storyboard']);
 });
+
+test('#956 combined workflow reports all direct lanes, queued work and failed jobs', () => {
+  const jobs = [
+    { name: 'Lane 1/5 (Fast 144p + Storyboard + 240p/360p/480p + Hi-Res) #956', status: 'in_progress' },
+    { name: 'Lane 1/5 (144p + Storyboard SD) #956', status: 'completed', conclusion: 'skipped' },
+    { name: 'Lane 2/5 (720p HD) #956', status: 'queued' },
+    { name: 'Lane 3/5 (1080p Full HD) #956', status: 'completed', conclusion: 'failure' },
+    { name: 'Plan 2K Shards #956', status: 'completed', conclusion: 'success' },
+    { name: 'Lane 4/5 (1440p 2K Shard 1/2) #956', status: 'completed', conclusion: 'success' },
+    { name: 'Lane 4/5 (1440p 2K Shard 2/2) #956', status: 'in_progress' },
+  ];
+  const video = { id: 956, lane_progress: { run_id: '555', lanes: { fast_sd: 62, hd: 100 },
+    samples: { qhd_1: { ticket: '555', percent: 20 } } } };
+  const result = describeClip(video, { clips: [] }, now, legacyWorkers(jobs, video.id));
+  assert.equal(result.workers, 2);
+  assert.equal(result.pending, 1);
+  assert.equal(result.failed, true);
+  assert.deepEqual(result.lanes.map(l => [l.label, l.percent, l.phase]), [
+    ['SD + Storyboard', 62, 'working'], ['720p', 0, 'waiting'],
+    ['1080p', 0, 'failed'], ['2K', 60, 'working'],
+  ]);
+});
+
+test('unsharded repair names identify each storyboard and audio job without a planner', () => {
+  const video = { id: 963, lane_progress: { run_id: '555', lanes: { fast_sd: 75, fhd: 100 } } };
+  for (const [name, label] of [
+    ['(144p + Storyboard SD)', '144p + Storyboard SD'],
+    ['(240p–480p + Storyboard HD)', '240p–480p + Storyboard HD'],
+    ['Hi-Res and Dolby', 'Hi-Res / Dolby'],
+  ]) {
+    const jobs = [{ name: 'Lane 1/5 ' + name + ' #963', status: 'in_progress' }];
+    const result = describeClip(video, { clips: [] }, now, legacyWorkers(jobs, video.id));
+    assert.deepEqual(result.lanes.map(l => l.label), [label]);
+    assert.equal(result.workers, 1);
+  }
+});

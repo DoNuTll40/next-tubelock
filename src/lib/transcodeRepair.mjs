@@ -1,6 +1,7 @@
-// Keys are workflow jobs. The two storyboard matrices share fast_sd internally,
-// but a repair must be able to select either matrix independently.
+// The combined lane owns all SD qualities, storyboards and audio extras.
+// Older split runs can still repair one storyboard group independently.
 const targets = {
+  combined_sd: ['fast_sd', 'SD + Storyboard + Hi-Res / Dolby'],
   fast_sd: ['preview', '144p + Storyboard SD'],
   sd: ['standard', '240p–480p + Storyboard HD'],
   hd: ['hd', '720p'],

@@ -11,6 +11,7 @@ import { getSourceResolutionLabel } from '../src/lib/transcodeResolution.mjs';
 // The worker starts a real transcode on import. Load its functions with isolated I/O.
 const source = readFileSync(new URL('../scripts/transcode-worker.js', import.meta.url), 'utf8');
 function loadWorker(names, dependencies) {
+  dependencies = { assertAudioSamples: async () => {}, ...dependencies };
   const functions = names.map((name) => {
     const match = source.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^\\}`, 'm'));
     assert.ok(match, `Missing worker function ${name}`);

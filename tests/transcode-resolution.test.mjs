@@ -1,3 +1,5 @@
+import { sdSliceArgs } from '../scripts/sd-slices.mjs';
+import { assertAudioSamples } from '../scripts/audio-check.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
 import { formatHevcCodec, readHevcConfiguration } from '../scripts/dolby-vision.mjs';
 import fs from 'node:fs';
@@ -29,6 +31,7 @@ const workerSource = readFileSync(new URL('../scripts/transcode-worker.js', impo
 const laneTiers = { hd: 720, fhd: 1080, qhd: 1440, uhd: 2160 };
 
 function loadWorkerFunctions(names, dependencies) {
+  dependencies = { assertAudioSamples: async () => {}, ...dependencies };
   const functions = names.map((name) => {
     const match = workerSource.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^\\}\\r?$`, 'm'));
     assert.ok(match, `Missing worker function ${name}`);
@@ -57,7 +60,7 @@ test('HEVC native copy publishes decodable hvc1 fMP4 and retains codec after nor
     '-g','24','-c:a','aac','input.mkv']);
   let published;
   const worker = loadWorkerFunctions(['runHighQualityPass', 'normalizeQualitiesList', 'buildMasterM3U8'], {
-    fs, path, getRenditionDimensions, copyHlsArgs, checkCopyPlaylist, formatHevcCodec, readHevcConfiguration,
+    fs, path, assertAudioSamples, getRenditionDimensions, copyHlsArgs, checkCopyPlaylist, formatHevcCodec, readHevcConfiguration,
     buildAudioEncodeArgs: () => ['-c:a', 'aac'], buildHlsKeyframeArgs: () => [],
     logger: { log: async () => {} }, updateLaneProgress: async () => {},
     runFFmpeg: async args => {
@@ -69,7 +72,7 @@ test('HEVC native copy publishes decodable hvc1 fMP4 and retains codec after nor
   });
   await worker.runHighQualityPass({
     lane: 'hd', tier: 720, qualityName: '720p', rawFilePath: 'input.mkv', hlsOutputDir: cwd,
-    meta: { srcWidth: 1280, srcHeight: 720, sourceCodec: 'hevc', copyTier: 720, duration: 6, audioChannels: 1 },
+    meta: { srcWidth: 1280, srcHeight: 720, sourceCodec: 'hevc', copyTier: 720, duration: 6, hasAudio: true, audioChannels: 1 },
   });
   const qualities = worker.normalizeQualitiesList(published);
   assert.equal(qualities[0].is_fmp4, true);
@@ -77,6 +80,92 @@ test('HEVC native copy publishes decodable hvc1 fMP4 and retains codec after nor
   assert.match(master, /CODECS="hvc1\.1\.[^"]+,mp4a\.40\.2",VIDEO-RANGE=SDR/);
   fs.writeFileSync(path.join(cwd, 'master.m3u8'), master);
   assert.match(run(['-i','master.m3u8','-map','0:v','-map','0:a','-progress','pipe:1','-f','null','-']), /frame=72\b/);
+});
+
+test('1080p Main 10 + PCM repair copies video, regenerates every AAC tier and exports a playable FLAC', {
+  skip: !spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx265'),
+}, async t => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'hls-pcm-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const source = path.join(cwd, 'source.mp4');
+  const run = args => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', ...args], { cwd, timeout: 30000 });
+  run(['-f', 'lavfi', '-i', 'color=s=1920x1080:r=30000/1001:d=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:r=48000:d=4',
+    '-pix_fmt', 'yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast',
+    '-x265-params', 'log-level=error:pools=2', '-tag:v', 'hvc1', '-g', '60',
+    '-ac', '2', '-c:a', 'pcm_s16le', source]);
+  await assertAudioSamples(source, 'source');
+  const uploaded = [];
+  const published = [];
+  let copied = false;
+  const workerFor = SD_GROUP => loadWorkerFunctions([
+    'runSdSlice', 'runLaneHd', 'runLaneFhd', 'runDualRangeLanePass', 'runHighQualityPass',
+    'buildAudioEncodeArgs', 'buildHlsKeyframeArgs', 'finishSdExtras', 'buildHiResAudioEncodeArgs',
+    'exportAndUploadHiResAudio', 'resolveAudioProfile', 'generateWebVTT', 'formatVttTime',
+  ], {
+    fs, path, assertAudioSamples, getRenditionDimensions, getRenditionBitratePlan, getSdEncodeProfile,
+    SD_GROUP, sdSliceArgs, TRANSCODE_RUN_ID: '963', formatTime: String,
+    // Keep local playlists for the decoder instead of sending shard manifests to OneDrive.
+    stageSdSlice: (_dir, plan) => {
+      published.push(...plan.qualities);
+      return plan.qualities.map(q => q.name + '.m3u8');
+    },
+    supportsRendition, getSdRenditionTiers, copyHlsArgs, checkCopyPlaylist, formatHevcCodec, readHevcConfiguration,
+    LANE_TIERS: laneTiers, versionNum: null, vidNum: 963, PREVIEW_FILE_NAME: 'preview.mp4',
+    LOSSLESS_AUDIO_CODEC_RE: /^pcm_/, logger: { log: async () => {} }, updateLaneProgress: async () => {},
+    sql: async () => [{ thumbnail_url: '/poster.jpg', ready_qualities: [{ name: '240p' }] }],
+    prepareSdPreview: async () => {}, publishAtmosAudio: async () => {}, publishDolbyVisionRendition: async () => {},
+    runFFmpeg: async args => {
+      if (args.includes('1080p.m3u8')) copied = args[args.indexOf('-c:v') + 1] === 'copy';
+      run(args);
+    },
+    uploadFileToOneDrive: async (_drive, _folder, name, file) => {
+      assert.equal(name, 'audio_hires.flac');
+      await assertAudioSamples(file, name);
+      uploaded.push(name);
+    },
+    uploadBatchFilesAndCleanup: async (_drive, _folder, _dir, names) => uploaded.push(...names),
+    registerQualitiesAndPublishMaster: async (_drive, _folder, _dir, list) => {
+      published.push(...list);
+      return published;
+    },
+  });
+  const worker = workerFor('preview');
+  // A short solid-color clip simulates the native dimensions and stream parameters of #963.
+  const meta = parseProbeMeta({ streams: [{ codec_type: 'video', codec_name: 'hevc', profile: 'Main 10',
+    width: 1920, height: 1080, pix_fmt: 'yuv420p10le', r_frame_rate: '30000/1001', bit_rate: '23044000' }],
+    format: { duration: '4' } });
+  Object.assign(meta, worker.resolveAudioProfile({ codec_name: 'pcm_s16le', channels: 2, sample_rate: 48000 }));
+  assert.equal(meta.copyTier, 1080);
+  const ctx = { rawFilePath: source, hlsOutputDir: cwd, meta };
+  const shard = { index: 0, count: 1, label: '1/1', startSec: 0, endSec: null };
+  await worker.runSdSlice(ctx, shard);
+  await workerFor('standard').runSdSlice(ctx, shard);
+  await worker.finishSdExtras(ctx);
+  await worker.runLaneHd(ctx);
+  await worker.runLaneFhd(ctx);
+  assert.equal(copied, true);
+  assert.ok(uploaded.includes('audio_hires.flac'));
+  for (const name of ['144p', '240p', '360p', '480p', '720p', '1080p']) {
+    assert.ok(uploaded.includes(name + '.m3u8'));
+    assert.ok(published.some(q => q.name === name && q.audio_channels === 2));
+    const pcm = run(['-i', name + '.m3u8', '-map', '0:a:0', '-t', '1', '-f', 's16le', 'pipe:1']);
+    assert.ok(pcm.length > 0 && pcm.some(byte => byte !== 0), name);
+  }
+});
+
+test('no HLS is uploaded or marked ready if expected audio cannot be decoded', async () => {
+  const worker = loadWorkerFunctions(['runHighQualityPass'], {
+    path, getRenditionDimensions, buildHlsKeyframeArgs: () => [], buildAudioEncodeArgs: () => [],
+    logger: { log: async () => {} }, runFFmpeg: async () => {},
+    assertAudioSamples: async () => { throw Error('missing AAC packets'); },
+    uploadBatchFilesAndCleanup: () => assert.fail('published a broken playlist'),
+    registerQualitiesAndPublishMaster: () => assert.fail('made a broken tier playable'),
+  });
+  await assert.rejects(worker.runHighQualityPass({
+    lane: 'hd', tier: 720, qualityName: '720p', rawFilePath: 'source.mp4', hlsOutputDir: 'work',
+    meta: { srcWidth: 1920, srcHeight: 1080, hasAudio: true, audioChannels: 2, duration: 60 },
+  }), /missing AAC packets/);
 });
 
 test('portrait sources qualify for the same HLS tiers as their landscape equivalents', () => {

@@ -52,6 +52,8 @@ jobs:
     name: "Plan video #${{ inputs.video_id }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      TRANSCODE_LANE: plan_fast_sd
     outputs:
       fast_sd: ${{ steps.probe.outputs.fast_sd }}
       sd: ${{ steps.probe.outputs.sd }}
@@ -67,7 +69,6 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - id: probe
         env:
-          TRANSCODE_LANE: plan_fast_sd
           PLAN_VIDEO: '1'
         run: node scripts/transcode-worker.js || (sleep 10 && FINAL_PROBE=1 node scripts/transcode-worker.js)
 

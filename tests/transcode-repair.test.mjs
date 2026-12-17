@@ -24,6 +24,16 @@ test('legacy partial READY reports playable qualities and only the failed 720p l
   assert.equal(hlsAvailability({ ...partial, status: 'FAILED' }), null);
 });
 
+test('combined Lane 1 repair keeps its SD and audio scope in Studio', () => {
+  const lane_progress = { failed_jobs: ['combined_sd', 'hd'] };
+  const result = hlsAvailability({ ...partial, lane_progress });
+  assert.equal(result.onlyLane, 'fast_sd,hd');
+  assert.deepEqual(result.failed, ['SD + Storyboard + Hi-Res / Dolby', '720p']);
+  const repair = { at: 1000, lanes: result.onlyLane.split(',') };
+  const queued = hlsAvailability({ ...partial, lane_progress: { ...lane_progress, repair } }, 1100);
+  assert.deepEqual(queued.repairing, result.failed);
+});
+
 test('plan, matrix and merge failures are deduplicated without matching the diagnostic suffix', () => {
   const error_message = 'บาง Lane ล้มเหลว (merge_hd(failure), fhd(cancelled), plan_uhd(failure), hd(failure)): qhd(failure)';
   assert.equal(hlsAvailability({ ...partial, error_message }).onlyLane, 'hd,fhd,uhd');

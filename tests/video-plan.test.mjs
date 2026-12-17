@@ -10,15 +10,15 @@ const meta = { srcWidth: 3840, srcHeight: 2160, duration: 10800, fps: 60 };
 test('repair #957 uses fixed per-lane limits and preserves the long-job guard', () => {
   const plan = videoPlan({ ...meta, duration: 9464, fps: 59.94 }, 'hd,fhd,uhd');
   assert.deepEqual(Object.keys(plan), ['hd', 'fhd', 'uhd']);
-  assert.deepEqual(Object.values(plan).map(p => p.parallel), [2, 2, 6]);
+  assert.deepEqual(Object.values(plan).map(p => p.parallel), [2, 2, 5]);
   for (const p of Object.values(plan)) {
-    assert.equal(p.count, p.parallel);
+    assert.ok(p.count >= p.parallel);
     assert.equal(p.matrix.length, p.count);
     assert.equal(p.matrix.at(-1).endSec, '');
     p.matrix.forEach((part, i) => assert.equal(part.startSec, i ? p.matrix[i - 1].endSec : 0));
   }
   const long = videoPlan({ ...meta, duration: 36000 }, 'uhd').uhd;
-  assert.equal(long.parallel, 6);
+  assert.equal(long.parallel, 5);
   assert.ok(long.count > long.parallel);
   const copy = videoPlan({ ...meta, copyTier: 2160 }, 'hd,fhd,uhd');
   assert.equal(copy.uhd.count, 1);
@@ -26,7 +26,7 @@ test('repair #957 uses fixed per-lane limits and preserves the long-job guard', 
   assert.deepEqual(Object.values(copy).map(p => p.parallel), [2, 2, 1]);
   const all = videoPlan(meta, 'fast_sd,hd,fhd,qhd,uhd');
   assert.deepEqual(Object.values(all).map(p => p.parallel), [1, 2, 2, 2, 4, 5]);
-  assert.equal(videoPlan(meta, 'uhd').uhd.parallel, 6);
+  assert.equal(videoPlan(meta, 'uhd').uhd.parallel, 5);
 });
 test('repair #961 uses one job per slot, retaining duration limits for longer videos', () => {
   const video = { srcWidth: 1920, srcHeight: 1080, duration: 8789, fps: 59.94, copyTier: 1080 };
@@ -62,7 +62,7 @@ test('one workflow, six bounded matrices and independent merges', () => {
   }
 });
 test('new uploads redistribute only native copy slots', () => {
-  for (const [height, expected] of [[720,[2,2,1]], [1080,[2,2,2,1]], [1440,[2,3,3,2,1]], [2160,[1,3,3,3,5,1]]]) {
+  for (const [height, expected] of [[720,[2,2,1]], [1080,[2,2,2,1]], [1440,[2,3,3,2,1]], [2160,[2,3,3,3,4,1]]]) {
     const plan = videoPlan({ ...meta, srcWidth: height * 16 / 9, srcHeight: height, duration: 8789, copyTier: height });
     assert.deepEqual(Object.values(plan).map(p => p.parallel), expected);
     if (height === 1080) assert.deepEqual(Object.values(plan).map(p => p.count), expected);

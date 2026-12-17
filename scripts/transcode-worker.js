@@ -4,8 +4,8 @@
  *
  * Parallel Multi-Lane Architecture (100% Output & API Compatible):
  * - Lane 1 (`fast_sd`):  poster.jpg + Pass 1 (144p + Storyboard SD/HD -> instant READY) + SD renditions (240p/360p/480p for <=720p, 360p+480p for >=1080p) + Hi-Res FLAC
- * - Lane 2 (`hd`):       Pass 4 (720p HD, priority shards)
- * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, queued shards)
+ * - Lane 2 (`hd`):       Pass 4 (720p HD, parallel shards)
+ * - Lane 3 (`fhd`):      Pass 5 (1080p Full HD, parallel shards)
  * - Lane 4 (`qhd`):      Pass 6 (1440p 2K dedicated — skips download via remote ffprobe if < 1440p)
  * - Lane 5 (`uhd`):      Pass 7 (2160p 4K dedicated — full 4 Cores / 16GB RAM, skips download if < 2160p)
  * - Finalize (`finalize`): Authoritative master.m3u8 sync + /raw/ cleanup (when AI workers idle) + 100% READY
@@ -13,6 +13,7 @@
  */
 
 import { videoPlan, planExtras } from './video-plan.mjs';
+import { assertAudioSamples } from './audio-check.mjs';
 import { driveCooldown } from './drive-cooldown.mjs';
 import { downloadFullSource, openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
@@ -1478,6 +1479,7 @@ async function exportAndUploadHiResAudio({ driveId, streamFolderId, hlsOutputDir
         const args = buildHiResAudioEncodeArgs(meta, rawFilePath, outPath);
         await runFFmpeg(args, null, 'Hi-Res Audio (FLAC Lossless)', meta.duration);
 
+        await assertAudioSamples(outPath, 'Hi-Res FLAC');
         const stat = await fs.promises.stat(outPath);
         const sizeMb = (stat.size / (1024 * 1024)).toFixed(1);
         await logger.log(`⬆️ Hi-Res Audio: กำลังอัปโหลด ${meta.hiResFileName} (${sizeMb} MB) ขึ้น OneDrive...`);
@@ -1498,10 +1500,8 @@ async function exportAndUploadHiResAudio({ driveId, streamFolderId, hlsOutputDir
         );
         return hiResInfo;
     } catch (err) {
-        await logger.log(`⚠️ ข้ามการสกัดเสียง Hi-Res Lossless (${err.message}) — สตรีม AAC หลักยังทำงานปกติ`, {
-            level: 'warn',
-        });
-        return null;
+        // Do not report a successful lane or allow raw cleanup after an empty export.
+        throw new Error('Hi-Res FLAC: ' + err.message, { cause: err });
     } finally {
         if (fs.existsSync(outPath)) {
             try { fs.unlinkSync(outPath); } catch (_) { }
@@ -1750,7 +1750,7 @@ function runFFmpeg(args, onProgress, stepLabel = '', durationSec = 0, options = 
                 if (onProgress) onProgress(sec);
             }
         });
-        proc.on('close', (code) => {
+        proc.on('close', (code, signal) => {
             const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
             if (code === 0) {
                 if (stepLabel) console.log(`✅ [FFmpeg Done] ${stepLabel} (${elapsedSec}s)`);
@@ -1758,7 +1758,7 @@ function runFFmpeg(args, onProgress, stepLabel = '', durationSec = 0, options = 
             } else {
                 const details = diagnostics.join('\n');
                 const reason = (details || stderr.slice(-500)).replace(/https?:\/\/\S+/gi, '[URL]');
-                reject(new Error(`FFmpeg exited with code ${code}: ${reason.slice(0, 1200)}`));
+                reject(new Error(`FFmpeg exited with ${signal || `code ${code}`}: ${reason.slice(0, 1200)}`));
             }
         });
         proc.on('error', reject);
@@ -2096,6 +2096,9 @@ async function runHighQualityPass({
         await execute(ffmpegArgs);
     }
 
+    // Check while the local playlist and segments still exist, including copy/fallback.
+    if (meta.hasAudio) await assertAudioSamples(path.join(hlsOutputDir, playlistFileName), effectivePassLabel);
+
     if (isShardedPass) {
         const localM3u8Path = path.join(hlsOutputDir, playlistFileName);
         const m3u8Text = fs.readFileSync(localM3u8Path, 'utf8');
@@ -2244,6 +2247,7 @@ async function publishDolbyVisionRendition({ driveId, streamFolderId, hlsOutputD
         }
         start += duration;
     }
+    if (meta.hasAudio) await assertAudioSamples(path.join(hlsOutputDir, playlist), label);
     await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, verified.files, true, label);
     await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [{
         name, width: meta.srcWidth, height: meta.srcHeight, bitrate: verified.bandwidth,
@@ -2304,6 +2308,7 @@ async function publishAtmosAudio({ driveId, streamFolderId, hlsOutputDir, rawFil
         if (!size || !(Number(duration) > 0)) throw new Error('Invalid Atmos segment');
         bandwidth = Math.max(bandwidth, Math.ceil(size * 8 / Number(duration)));
     }
+    await assertAudioSamples(path.join(hlsOutputDir, playlist), 'Dolby Atmos');
     await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir,
         ['init_atmos.mp4', ...segments.map((segment) => segment[2]), playlist], true, 'Dolby Atmos');
     await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
@@ -2421,6 +2426,9 @@ async function runSdSlice(ctx, shard) {
             status: 'TRANSCODING', stageDetail: label + ' • ช่วงนี้ ' + Math.floor(fraction * 100) + '%',
         }).catch(error => console.warn(error.message));
     }, label, plan.seconds, { cwd: hlsOutputDir });
+    if (meta.hasAudio) {
+        for (const { name } of plan.qualities) await assertAudioSamples(path.join(hlsOutputDir, name + '.m3u8'), name);
+    }
     const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID);
     if (shard.index === 0 && SD_GROUP !== 'standard') {
         await prepareSdPreview(ctx);
@@ -2694,6 +2702,7 @@ async function runLaneFastSd({
         );
     }
 
+    if (hasAudio) await assertAudioSamples(path.join(hlsOutputDir, '144p.m3u8'), '144p');
     if (hasStoryboard) {
         const vttSD = generateWebVTT({ duration, interval: 5, cols: 10, rows: 10, width: 160, height: 90, prefix: 'sprite_sd_' });
         const vttHD = generateWebVTT({ duration, interval: 5, cols: 5, rows: 5, width: 320, height: 180, prefix: 'sprite_hd_' });
@@ -2867,6 +2876,9 @@ async function runLaneFastSd({
             );
         }
 
+        if (hasAudio) {
+            for (const { name } of sdSpecs) await assertAudioSamples(path.join(hlsOutputDir, name + '.m3u8'), name);
+        }
         const sdFiles = fs.readdirSync(hlsOutputDir).filter(
             (f) => f !== 'master.m3u8' && sdSpecs.some((s) => f.includes(s.name))
         );
@@ -3706,7 +3718,7 @@ async function main() {
                 lane: 'fast_sd',
                 lanePct: 5,
                 status: 'PROCESSING',
-                stageDetail: `GitHub Actions (Dynamic Queue) พร้อมทำงาน: ${runnerSpecs.cpuModel} (${runnerSpecs.cpuCores} Cores)`,
+                stageDetail: `GitHub Actions (Parallel Lanes) พร้อมทำงาน: ${runnerSpecs.cpuModel} (${runnerSpecs.cpuCores} Cores)`,
                 extra: { runner_specs: runnerSpecs },
             });
         }
@@ -3770,9 +3782,13 @@ async function main() {
                 throw new Error('ffprobe ไม่สามารถอ่านความกว้างและความสูงของวิดีโอต้นฉบับ');
             }
         }
+        if (meta.hasAudio) {
+            await assertAudioSamples(rawFilePath, 'source ' + meta.srcAudioCodec);
+            console.log('Audio check passed: decoded source samples (' + meta.srcAudioCodec + ')');
+        }
         const hdrTag = meta.isHdr
             ? ` | 🌈 Dual-Range HDR (${meta.hdrType} • ${meta.pixFmt}${meta.hdrMaxNits ? ` • ${meta.hdrMaxNits}nit / MaxCLL ${meta.hdrMaxCll}` : ''}) -> 144p–4K H.264 SDR + 720p–4K HEVC 10-bit (hvc1) HDR10 fMP4`
-            : ` | SDR (${meta.pixFmt}) -> H.264`;
+            : ` | SDR (${meta.pixFmt}) -> ${meta.copyTier === laneTier && !ACTIVE_SHARD ? meta.sourceCodec + ' copy candidate' : 'H.264'}`;
         const hiResTag = meta.hiResEligible
             ? ` + 🎧 Hi-Res ${meta.hiResBitDepth}-bit/${(meta.hiResSampleRate / 1000).toFixed(meta.hiResSampleRate % 1000 === 0 ? 0 : 1)}kHz ${meta.hiResFormat.toUpperCase()}`
             : '';
