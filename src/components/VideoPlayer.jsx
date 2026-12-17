@@ -1,6 +1,7 @@
 'use client';
 
 import BrowserMediaImage from '@/components/BrowserMediaImage';
+import { startupSeekTarget } from '@/lib/hlsStartup.mjs';
 import { useState, useRef, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { Play, Pause, Volume2, VolumeX, X, SkipBack, SkipForward } from 'lucide-react';
@@ -1270,6 +1271,13 @@ export default function VideoPlayer({
 
     const isHls = src.startsWith('blob:') || src.includes('.m3u8') || src.includes('playlist');
     let isMounted = true;
+    let startupTimer;
+    let startupFinished = false;
+    const finishStartup = () => {
+      startupFinished = true;
+      clearTimeout(startupTimer);
+    };
+    v.addEventListener('playing', finishStartup, { once: true });
 
     async function initHls() {
       if (isHls) {
@@ -1597,7 +1605,21 @@ export default function VideoPlayer({
                 else v.play().catch(() => {});
               }
             }
-            attemptAutoPlay();
+            const starting = !startupFinished && data.frag?.type === 'main' &&
+              data.frag.sn !== 'initSegment' && !audioSwitch && !hiResPlaybackRef.current;
+            attemptAutoPlay(starting);
+            if (starting && !startupTimer && shouldAutoplay && v.buffered.length > 0) {
+              startupTimer = setTimeout(() => {
+                finishStartup();
+                if (!isMounted || video.current !== v || !isActiveRef.current ||
+                    isSwitchingVideoRef.current || isUserPausedRef.current || isEndedRef.current ||
+                    isScrubbingRef.current || hiResPlaybackRef.current || document.hidden) return;
+                const target = startupSeekTarget(v, targetInitialTime);
+                if (target === null) return;
+                v.currentTime = target;
+                getPlaybackOptions().attemptAutoPlay(true);
+              }, 1800);
+            }
           });
 
           hls.on(Hls.Events.ERROR, (event, data) => {
@@ -1677,6 +1699,8 @@ export default function VideoPlayer({
 
     return () => {
       isMounted = false;
+      finishStartup();
+      v.removeEventListener('playing', finishStartup);
       autoplayAttemptRef.current = null;
       recoverHdrPlaybackRef.current = null;
       hlsNetworkActivityRef.current = null;
