@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getRenditionDimensions, supportsRendition } from '../src/lib/transcodeResolution.mjs';
 
-const thresholds = { 720: 5, 1080: 10, 1440: 15, 2160: 20 };
+const minCopyMbps = {
+  h264: { 720: 5, 1080: 10, 1440: 15, 2160: 20 },
+  hevc: { 720: 3, 1080: 6, 1440: 10, 2160: 12 },
+};
 
 export function copyTier(video, bps) {
   const avc = video.codec_name === 'h264' && video.pix_fmt === 'yuv420p' &&
@@ -17,7 +20,7 @@ export function copyTier(video, bps) {
     if (!supportsRendition(width, height, tier)) continue;
     const target = getRenditionDimensions(width, height, tier);
     return width === target.width && height === target.height &&
-      bps >= thresholds[tier] * 1_000_000 ? tier : null;
+      bps >= minCopyMbps[video.codec_name][tier] * 1_000_000 ? tier : null;
   }
   return null;
 }

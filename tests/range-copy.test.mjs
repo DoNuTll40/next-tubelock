@@ -13,15 +13,23 @@ import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mj
 import { computeLaneShardPlan, parseHlsShardManifest, mergeHlsShardManifests } from '../src/lib/uhdShards.mjs';
 
 test('inclusive native AVC and HEVC thresholds, no upper cap or lower-tier copy', () => {
-  for (const [width, height, mbps] of [[1280,720,5], [1920,1080,10], [2560,1440,15], [3840,2160,20]]) {
+  for (const [width, height, mbps, hevcMbps] of [
+    [1280, 720, 5, 3],
+    [1920, 1080, 10, 6],
+    [2560, 1440, 15, 10],
+    [3840, 2160, 20, 12],
+  ]) {
     const v = { width, height, codec_name: 'h264', pix_fmt: 'yuv420p', profile: 'High' };
     assert.equal(copyTier(v, mbps * 1e6 - 1), null);
     assert.equal(copyTier(v, mbps * 1e6), height);
     assert.equal(copyTier(v, 100e6), height);
     const hevc = { ...v, codec_name: 'hevc', profile: 'Main 10', pix_fmt: 'yuv420p10le' };
-    assert.equal(copyTier(hevc, mbps * 1e6 - 1), null);
-    assert.equal(copyTier(hevc, mbps * 1e6), height);
-    assert.equal(copyTier(hevc, 100e6), height);
+    assert.equal(copyTier(v, hevcMbps * 1e6), null);
+    for (const track of [hevc, { ...hevc, profile: 'Main', pix_fmt: 'yuv420p' }]) {
+      assert.equal(copyTier(track, hevcMbps * 1e6 - 1), null);
+      assert.equal(copyTier(track, hevcMbps * 1e6), height);
+      assert.equal(copyTier(track, 100e6), height);
+    }
     assert.equal(copyTier({ ...hevc, pix_fmt: 'yuv444p' }, 100e6), null);
   }
   const plan = durationSec => computeLaneShardPlan({ lane: 'hd', durationSec });
