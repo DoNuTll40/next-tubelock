@@ -39,18 +39,16 @@ export default function PlayerScrubber({
         if (!isMobileView && e?.pointerType !== 'touch' && !showSettingsMenu) setIsHoveringSeek?.(true);
       }}
       onMouseLeave={() => setIsHoveringSeek?.(false)}
-      className={`relative flex cursor-pointer touch-none group/seek ${
-        flushBottom ? 'h-4 items-end py-0' : 'h-6 sm:h-5 items-center py-1'
-      }`}
+      className={`relative flex cursor-pointer touch-none group/seek ${flushBottom ? 'h-4 items-end py-0' : 'h-6 sm:h-5 items-center'
+        }`}
     >
       {/* YouTube-Style Timeline Scrub Preview: Desktop = Thumbnail + Time; Mobile = Crisp Floating Time Badge (full-frame storyboard renders in VideoPlayer!) */}
       <div
         ref={scrubPreviewRef}
-        className={`left-0 absolute ${
-          flushBottom ? 'bottom-[calc(100%+10px)]' : 'bottom-[calc(100%+14px)]'
-        } -translate-x-1/2 flex flex-col items-center pointer-events-none z-50 transition-opacity duration-150 ease-out ${showPreview
-          ? (isMobileView ? 'opacity-100 scale-100 translate-y-0' : 'opacity-100 scale-100 translate-y-10 sm:translate-y-2')
-          : (isMobileView ? 'opacity-0 scale-95 translate-y-1 pointer-events-none' : 'opacity-0 scale-90 translate-y-10 sm:translate-y-5 pointer-events-none')
+        className={`left-0 absolute ${flushBottom ? 'bottom-[calc(100%+10px)]' : 'bottom-[calc(100%+14px)]'
+          } -translate-x-1/2 flex flex-col items-center pointer-events-none z-50 transition-opacity duration-150 ease-out ${showPreview
+            ? (isMobileView ? 'opacity-100 scale-100 translate-y-0' : 'opacity-100 scale-100 translate-y-10 sm:translate-y-2')
+            : (isMobileView ? 'opacity-0 scale-95 translate-y-1 pointer-events-none' : 'opacity-0 scale-90 translate-y-10 sm:translate-y-5 pointer-events-none')
           }`}
       >
         {/* Preview Frame Thumbnail Card (Desktop only — revealed once a real SD frame is decoded; never falls back to poster) */}
@@ -84,18 +82,16 @@ export default function PlayerScrubber({
 
       {/* Progress Background Track */}
       <div
-        className={`w-full bg-white/25 overflow-hidden relative pointer-events-none transition-all duration-150 ${
-          flushBottom ? 'h-[3px] rounded-none' : 'h-1 group-hover/seek:h-1.5 rounded-full'
-        }`}
+        className={`w-full bg-white/25 overflow-hidden relative pointer-events-none transition-all duration-150 ${flushBottom ? 'h-[3px] rounded-none' : 'h-1 group-hover/seek:h-1.5 rounded-full'
+          }`}
       >
         {/* Buffer Track (Direct DOM) */}
         <div ref={bufferBarRef} className="absolute left-0 top-0 bottom-0 w-0 bg-white/40" />
         {/* Hover Preview Track (Direct DOM) */}
         <div
           ref={hoverBarRef}
-          className={`absolute left-0 top-0 bottom-0 w-0 bg-white/30 transition-opacity duration-75 ${
-            isHoveringSeek && !isScrubbing && !showSettingsMenu ? 'opacity-100' : 'opacity-0'
-          }`}
+          className={`absolute left-0 top-0 bottom-0 w-0 bg-white/30 transition-opacity duration-75 ${isHoveringSeek && !isScrubbing && !showSettingsMenu ? 'opacity-100' : 'opacity-0'
+            }`}
         />
         {/* Playback Progress (Direct DOM - TubeLock Orange) */}
         <div ref={progressBarRef} className="absolute left-0 top-0 bottom-0 w-0 bg-brand-progress" />
@@ -104,15 +100,14 @@ export default function PlayerScrubber({
       {/* Scrubber Knob (Direct DOM - TubeLock Orange) */}
       <div
         ref={scrubberKnobRef}
-        className={`left-0 absolute -translate-x-1/2 z-50 bg-brand-bright rounded-full shadow-md pointer-events-none transition-transform duration-100 ${
-          flushBottom
+        className={`left-0 absolute -translate-x-1/2 z-50 bg-brand-bright rounded-full shadow-md pointer-events-none transition-transform duration-100 ${flushBottom
             ? 'bottom-[1.5px] translate-y-1/2 w-3.5 h-3.5 shadow-[0_0_8px_rgba(255,122,0,0.85)]'
             : 'w-3.5 h-3.5 ring-2 ring-white/90'
-        } ${isScrubbing
-          ? 'scale-125'
-          : showSettingsMenu
-            ? 'scale-0'
-            : 'scale-100 sm:scale-0 sm:group-hover/seek:scale-100'
+          } ${isScrubbing
+            ? 'scale-125'
+            : showSettingsMenu
+              ? 'scale-0'
+              : 'scale-100 sm:scale-0 sm:group-hover/seek:scale-100'
           }`}
       />
     </div>

@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const INNER_AMBIENT = {
+// Fullscreen only. Keep mobile tuning independent of desktop and the page halo.
+const MOBILE_FULLSCREEN_AMBIENT = {
+  canvasClassName: 'left-1/2 top-1/2 h-auto -translate-x-1/2 -translate-y-1/2',
+  filter: 'blur(60px) saturate(1.2) brightness(0.9)',
+  transform: 'scale(1.2) translateZ(0)',
+  opacity: 0.55,
+};
+
+const DESKTOP_FULLSCREEN_AMBIENT = {
   canvasClassName: 'left-1/2 top-1/2 h-auto -translate-x-1/2 -translate-y-1/2',
   filter: 'blur(100px) saturate(1) brightness(0.70)',
   transform: 'scale(0.9, 0.9) translateZ(0)',
@@ -22,6 +30,7 @@ export default function AmbientLight({
   poster = null,
   enabled = true,
   variant = 'halo',
+  isMobileView = false,
   aspectRatio = 16 / 9,
   backdropWidth = 0,
   preferStoryboardOnly = false,
@@ -302,7 +311,9 @@ export default function AmbientLight({
 
   if (!isEnabled) return null;
 
-  const appearance = isBackdrop ? INNER_AMBIENT : OUTER_AMBIENT;
+  const appearance = isBackdrop
+    ? (isMobileView ? MOBILE_FULLSCREEN_AMBIENT : DESKTOP_FULLSCREEN_AMBIENT)
+    : OUTER_AMBIENT;
   // The small bitmap carries a normalized frame. Display it at the video's aspect ratio.
   const backdropSize = isBackdrop
     ? { width: backdropWidth || '100%', aspectRatio }

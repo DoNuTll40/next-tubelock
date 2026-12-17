@@ -86,7 +86,9 @@ export default function PlayerBottomBar({
       className={`absolute bottom-0 left-0 right-0 ${
         isMobilePortrait
           ? 'px-0 pb-0 pt-6 flex-col-reverse gap-0'
-          : 'px-2.5 sm:px-6 pb-[calc(0.5rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col gap-0 sm:gap-0.5'
+          : isMobileView
+            ? 'px-2.5 sm:px-6 pb-[calc(0.25rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col'
+            : 'px-2.5 sm:px-6 pb-[calc(0.5rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col gap-0 sm:gap-0.5'
       } bg-gradient-to-t from-black/75 via-black/30 to-transparent flex z-30 ${isMobileView
         ? `${styles.fade} pointer-events-none ${isVisible ? '[&_button]:pointer-events-auto [&>[data-player-seek]]:pointer-events-auto' : ''}`
         : `transition-all duration-200 ${isVisible
@@ -389,7 +391,7 @@ export default function PlayerBottomBar({
         /* ============================================================ */
         /* MOBILE FULLSCREEN BOTTOM BAR                                 */
         /* ============================================================ */
-        <div className="flex items-center justify-between text-white text-xs pt-1 px-1">
+        <div className="flex items-center justify-between text-white text-xs px-1">
           {/* Left Action Buttons */}
           <div className="flex items-center gap-2 sm:gap-3">
             <span

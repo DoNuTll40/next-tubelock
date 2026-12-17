@@ -1,5 +1,6 @@
 'use client';
 
+import MobileHoldSurface from './player/MobileHoldSurface';
 import BrowserMediaImage from '@/components/BrowserMediaImage';
 import { startupSeekTarget } from '@/lib/hlsStartup.mjs';
 import { useState, useRef, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo } from 'react';
@@ -2432,6 +2433,7 @@ export default function VideoPlayer({
   // YouTube-Style Right-Click Context Menu
   const handleContextMenu = (e) => {
     e.preventDefault();
+    if (isMobileView) return;
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     const x = Math.min(e.clientX - rect.left, rect.width - 250);
@@ -3096,7 +3098,7 @@ export default function VideoPlayer({
     isActive &&
     !isMiniplayer &&
     !isSwitchingVideo &&
-    isFullscreen &&
+    effectiveFullscreen &&
     !isCurrentLevelHdr &&
     aspectMode === 'fit'
   );
@@ -3165,6 +3167,7 @@ export default function VideoPlayer({
         enabled={showInnerAmbientBackdrop}
         preferStoryboardOnly={isCurrentLevelHdr}
         variant="backdrop"
+        isMobileView={isMobileView}
         aspectRatio={frameRatio}
         backdropWidth={coverFrameWidth}
       />
@@ -3691,10 +3694,20 @@ export default function VideoPlayer({
         )
       ) : (
         <>
-          <div
-            onClick={handlePlayerOverlayClick}
-            className="absolute inset-0 z-10 touch-manipulation"
-          />
+          {isMobileView ? (
+            <MobileHoldSurface
+              key={videoId ?? src}
+              video={video}
+              disabled={isScrubbing || showSettingsMenu || isSwitchingVideo || isMobileEndPromptOpen}
+              onClick={handlePlayerOverlayClick}
+              onHold={() => {
+                clearTimeout(singleClickTimerRef.current);
+                clickStateRef.current = { time: 0, zone: null };
+              }}
+            />
+          ) : (
+            <div onClick={handlePlayerOverlayClick} className="absolute inset-0 z-10 touch-manipulation" />
+          )}
 
           {/* Top Bar: Fullscreen / Mobile */}
           <PlayerTopBar
@@ -3820,6 +3833,8 @@ export default function VideoPlayer({
           showSettingsMenu={showSettingsMenu}
           setShowSettingsMenu={handleSetShowSettingsMenu}
           settingsMenuRef={settingsMenuRef}
+          showStats={showStats}
+          setShowStats={setShowStats}
           settingsPlacement={settingsPlacement}
           isMobileView={isMobileView}
           isFullscreen={effectiveFullscreen}
@@ -3880,7 +3895,10 @@ export default function VideoPlayer({
           <div
             className="absolute z-25 flex justify-center pointer-events-none transition-all duration-200"
             style={{
-              bottom: `${subtitleLayout.bottomPx}px`,
+              // Keep captions above the fullscreen seek track and phone home indicator.
+              bottom: isMobileView && effectiveFullscreen && (controlsVisible || isScrubbing)
+                ? `max(${subtitleLayout.bottomPx}px, calc(4.5rem + var(--player-safe-bottom, 0px)))`
+                : `${subtitleLayout.bottomPx}px`,
               left: `${subtitleLayout.sideInsetPx}px`,
               right: `${subtitleLayout.sideInsetPx}px`,
             }}

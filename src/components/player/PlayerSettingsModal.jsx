@@ -7,7 +7,7 @@ import {
   animate, AnimatePresence, motion, useDragControls, useMotionValue, useReducedMotion, useTransform,
 } from 'framer-motion';
 import {
-  ChevronRight, Check, ArrowLeft, X, Sliders, Gauge, Maximize2, RotateCcw, Layers, Headphones, Volume2, VolumeX, PictureInPicture2
+  Activity, ChevronRight, Check, ArrowLeft, X, Sliders, Gauge, Maximize2, RotateCcw, Layers, Headphones, Volume2, VolumeX, PictureInPicture2
 } from 'lucide-react';
 import AmbientModeIcon from '../icons/AmbientModeIcon';
 import CcSubtitleIcon from '../icons/CcSubtitleIcon';
@@ -98,6 +98,8 @@ export default function PlayerSettingsModal({
   showSettingsMenu,
   setShowSettingsMenu,
   settingsMenuRef,
+  showStats = false,
+  setShowStats,
   settingsPlacement = 'bottom',
   isMobileView = false,
   isFullscreen = false,
@@ -419,7 +421,7 @@ export default function PlayerSettingsModal({
       <AnimatePresence>
         {showSettingsMenu && (
           <div
-            className={`${isFullscreen ? 'absolute' : 'fixed'} inset-0 z-[9999] flex flex-col justify-end overflow-hidden overscroll-none`}
+            className={`${isFullscreen ? 'absolute' : 'fixed'} inset-0 z-[9999] flex flex-col justify-end landscape:justify-center overflow-hidden overscroll-none px-3 py-[max(0.75rem,env(safe-area-inset-bottom))] landscape:py-2`}
           >
             <motion.div
               initial={{ opacity: 0 }}
@@ -431,7 +433,7 @@ export default function PlayerSettingsModal({
               onPointerDown={(event) => event.stopPropagation()}
               onClick={closeSheet}
             >
-              <motion.div className="absolute inset-0 bg-black/60" style={{ opacity: dragScrimOpacity }} />
+              <motion.div className="absolute inset-0 bg-black/35" style={{ opacity: dragScrimOpacity }} />
             </motion.div>
 
             <motion.div
@@ -451,13 +453,13 @@ export default function PlayerSettingsModal({
               dragConstraints={{ top: 0 }}
               dragElastic={0}
               onDragEnd={finishSheetDrag}
-              className="relative z-10 mx-auto flex max-h-[calc(100%_-_max(0.5rem,env(safe-area-inset-top)))] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border-t border-white/15 bg-[#181818] pb-[max(0.5rem,env(safe-area-inset-bottom))] text-[#F1F1F1] shadow-xl select-none will-change-transform"
+              className="relative z-10 mx-auto flex max-h-[65%] landscape:max-h-[86%] w-full max-w-[360px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#202020] pb-1.5 text-[#F1F1F1] shadow-xl select-none will-change-transform"
               onClick={(e) => e.stopPropagation()}
             >
               <div
                 aria-hidden="true"
                 onPointerDown={startSheetDrag}
-                className="flex h-7 shrink-0 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
+                className="flex h-5 shrink-0 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
               >
                 <div className="h-1 w-9 rounded-full bg-white/30" />
               </div>
@@ -465,7 +467,7 @@ export default function PlayerSettingsModal({
               {/* Sheet Header */}
               <div
                 onPointerDown={startSheetDrag}
-                className="flex shrink-0 touch-none items-center justify-between border-b border-white/10 px-4 pb-2"
+                className={`flex shrink-0 touch-none items-center justify-between border-b border-white/10 px-4 pb-1.5 ${activeMenuTab === 'main' ? 'landscape:hidden' : ''}`}
               >
                 <div className="flex items-center gap-2">
                   {activeMenuTab !== 'main' && (
@@ -528,18 +530,18 @@ export default function PlayerSettingsModal({
                       <button
                         type="button"
                         onClick={() => setActiveMenuTab?.('version')}
-                        className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition cursor-pointer"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition cursor-pointer"
                       >
                         <div className="flex items-center gap-3.5">
                           <Layers className="w-5 h-5 text-zinc-300 shrink-0" />
                           <span className="text-[14px] text-zinc-200 font-medium">เวอร์ชันวิดีโอ</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-zinc-400 max-w-[52%]">
-                          <span className="text-[13px] text-[#FF7A00] font-semibold truncate">
+                          <span className="text-[13px] text-zinc-400 font-medium truncate">
                             {isSwitchingVersion ? 'กำลังสลับ...' : (activeVersion?.label || activeVersionBadgeOrLabel)}
                           </span>
                           {!isSwitchingVersion && activeVersion?.badge && (
-                            <span className="text-[9.5px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-brand-deep text-on-brand shrink-0">
+                            <span className="text-[9.5px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 shrink-0">
                               {activeVersion.badge}
                             </span>
                           )}
@@ -553,7 +555,7 @@ export default function PlayerSettingsModal({
                       type="button"
                       disabled={levels.length <= 1}
                       onClick={() => setActiveMenuTab?.('quality')}
-                      className={`w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition disabled:opacity-50 cursor-pointer ${
+                      className={`w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition disabled:opacity-50 cursor-pointer ${
                         hasMultipleVersions ? 'border-t border-white/5' : ''
                       }`}
                     >
@@ -562,7 +564,7 @@ export default function PlayerSettingsModal({
                         <span className="text-[14px] text-zinc-200 font-medium">คุณภาพ</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-zinc-400">
-                        <span className="text-[13px] text-[#FF7A00] font-semibold font-mono">
+                        <span className="text-[13px] text-zinc-400 font-medium font-mono">
                           {currentLevelIndex === -1 ? `อัตโนมัติ (${activeLevelLabel})` : activeLevelLabel}
                         </span>
                         {levels.length > 1 && <ChevronRight className="w-4 h-4 text-zinc-400" />}
@@ -574,15 +576,15 @@ export default function PlayerSettingsModal({
                       <button
                         type="button"
                         onClick={() => setActiveMenuTab?.('audio')}
-                        className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                       >
                         <div className="flex items-center gap-3.5">
-                          <Headphones className={`w-5 h-5 shrink-0 ${isSpecialAudioSelected ? 'text-amber-400' : 'text-zinc-300'}`} />
+                          <Headphones className="w-5 h-5 shrink-0 text-zinc-300" />
                           <span className="text-[14px] text-zinc-200 font-medium">คุณภาพเสียง</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-zinc-400">
                           {summaryBadge ? (
-                            <span className="text-right text-[12px] font-bold px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 font-mono">
+                            <span className="text-right text-[12px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 border border-white/10 font-mono">
                               {summaryBadge}
                             </span>
                           ) : (
@@ -597,14 +599,14 @@ export default function PlayerSettingsModal({
                     <button
                       type="button"
                       onClick={() => setActiveMenuTab?.('subtitles')}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                     >
                       <div className="flex items-center gap-3.5">
                         <CcSubtitleIcon active={false} className="w-5 h-5 text-zinc-300 shrink-0" />
                         <span className="text-[14px] text-zinc-200 font-medium">คำบรรยาย</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-zinc-400">
-                        <span className="text-[13px] text-[#FF7A00] font-semibold">
+                        <span className="text-[13px] text-zinc-400 font-medium">
                           {isCcActive && hasSubtitles ? (activeSubTrack?.label || 'ไทย (สร้างอัตโนมัติ)') : 'ปิด'}
                         </span>
                         <ChevronRight className="w-4 h-4 text-zinc-400" />
@@ -615,14 +617,14 @@ export default function PlayerSettingsModal({
                     <button
                       type="button"
                       onClick={() => setActiveMenuTab?.('speed')}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                     >
                       <div className="flex items-center gap-3.5">
                         <Gauge className="w-5 h-5 text-zinc-300 shrink-0" />
                         <span className="text-[14px] text-zinc-200 font-medium">ความเร็วในการเล่น</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-zinc-400">
-                        <span className="text-[13px] text-[#FF7A00] font-semibold font-mono">
+                        <span className="text-[13px] text-zinc-400 font-medium font-mono">
                           {playbackRate === 1 ? 'ปกติ' : `${playbackRate}x`}
                         </span>
                         <ChevronRight className="w-4 h-4 text-zinc-400" />
@@ -633,14 +635,14 @@ export default function PlayerSettingsModal({
                     <button
                       type="button"
                       onClick={() => setActiveMenuTab?.('aspect')}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                     >
                       <div className="flex items-center gap-3.5">
                         <Maximize2 className="w-5 h-5 text-zinc-300 shrink-0" />
                         <span className="text-[14px] text-zinc-200 font-medium">สัดส่วนวิดีโอ</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-zinc-400">
-                        <span className="text-[13px] text-[#FF7A00] font-semibold">
+                        <span className="text-[13px] text-zinc-400 font-medium">
                           {aspectMode === 'crop' ? 'ตัดขอบดำ' : aspectMode === 'fill' ? 'เต็มจอ' : 'พอดี'}
                         </span>
                         <ChevronRight className="w-4 h-4 text-zinc-400" />
@@ -655,10 +657,10 @@ export default function PlayerSettingsModal({
                         setAmbientMode?.(nextVal);
                         showToast?.(nextVal ? 'เปิดโหมด Ambient แล้ว' : 'ปิดโหมด Ambient แล้ว');
                       }}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                     >
                       <div className="flex items-center gap-3.5">
-                        <AmbientModeIcon className="w-5 h-5 text-[#FF7A00] shrink-0" />
+                        <AmbientModeIcon className="w-5 h-5 text-zinc-300 shrink-0" />
                         <span className="text-[14px] text-zinc-200 font-medium">โหมด Ambient</span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -676,17 +678,17 @@ export default function PlayerSettingsModal({
                       <button
                         type="button"
                         onClick={() => toggleMute()}
-                        className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                       >
                         <div className="flex items-center gap-3.5">
                           {isMuted || volume === 0 ? (
-                            <VolumeX className="w-5 h-5 text-[#FF7A00] shrink-0" />
+                            <VolumeX className="w-5 h-5 text-zinc-300 shrink-0" />
                           ) : (
                             <Volume2 className="w-5 h-5 text-zinc-300 shrink-0" />
                           )}
                           <span className="text-[14px] text-zinc-200 font-medium">เสียง</span>
                         </div>
-                        <span className={`text-[13px] font-semibold ${isMuted || volume === 0 ? 'text-[#FF7A00]' : 'text-zinc-400'}`}>
+                        <span className="text-[13px] text-zinc-400">
                           {isMuted || volume === 0 ? 'ปิดเสียง' : 'เปิดเสียง'}
                         </span>
                       </button>
@@ -700,7 +702,7 @@ export default function PlayerSettingsModal({
                           setShowSettingsMenu?.(false);
                           togglePiP();
                         }}
-                        className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
                       >
                         <div className="flex items-center gap-3.5">
                           <PictureInPicture2 className="w-5 h-5 text-zinc-300 shrink-0" />
@@ -709,6 +711,24 @@ export default function PlayerSettingsModal({
                         <ChevronRight className="w-4 h-4 text-zinc-400" />
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      aria-pressed={showStats}
+                      onClick={() => {
+                        setShowStats(!showStats);
+                        closeSheet();
+                      }}
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 transition border-t border-white/5 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-3.5 text-[14px] text-zinc-200 font-medium">
+                        <Activity className="w-5 h-5 text-zinc-300 shrink-0" />
+                        สถิติสำหรับเด็กเนิร์ด
+                      </span>
+                      <span className="text-[13px] text-zinc-400">
+                        {showStats ? 'เปิด' : 'ปิด'}
+                      </span>
+                    </button>
                   </motion.div>
                 )}
 
@@ -728,7 +748,7 @@ export default function PlayerSettingsModal({
                         setShowSettingsMenu?.(false);
                         resetControlsTimer?.();
                       }}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer"
                     >
                       <span className={`text-[14px] ${!isCcActive ? 'text-[#FF7A00] font-bold' : 'text-zinc-200'}`}>
                         ปิด
@@ -772,7 +792,7 @@ export default function PlayerSettingsModal({
                       <button
                         type="button"
                         disabled
-                        className="w-full flex items-center justify-between px-5 py-3.5 text-left border-t border-white/5 opacity-40"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 text-left border-t border-white/5 opacity-40"
                       >
                         <div className="flex flex-col">
                           <span className="text-[14px] text-zinc-400">
@@ -787,7 +807,7 @@ export default function PlayerSettingsModal({
                     <button
                       type="button"
                       onClick={() => setActiveMenuTab?.('subtitle_options')}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/10"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/10"
                     >
                       <span className="text-[14px] text-zinc-200 font-medium">
                         ตัวเลือกคำบรรยาย (ปรับแต่งรูปแบบตัวอักษร)
@@ -886,7 +906,7 @@ export default function PlayerSettingsModal({
                               handleSelectQuality?.(lvl.index);
                               setShowSettingsMenu?.(false);
                             }}
-                            className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition font-mono cursor-pointer border-t border-white/5 first:border-t-0"
+                            className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition font-mono cursor-pointer border-t border-white/5 first:border-t-0"
                           >
                             <span className={`text-[14px] flex items-center gap-1.5 ${isSelected ? 'text-[#FF7A00] font-bold' : 'text-zinc-200'}`}>
                               <span>{lvl.label}</span>
@@ -907,7 +927,7 @@ export default function PlayerSettingsModal({
                         handleSelectQuality?.(-1);
                         setShowSettingsMenu?.(false);
                       }}
-                      className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5"
+                      className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5"
                     >
                       <div className="flex flex-col">
                         <span className={`text-[14px] ${currentLevelIndex === -1 ? 'text-[#FF7A00] font-bold' : 'text-zinc-200'}`}>
@@ -937,7 +957,7 @@ export default function PlayerSettingsModal({
                         onSelectAudioMode?.('hires');
                         setShowSettingsMenu?.(false);
                       }}
-                      className={`w-full flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer${showAtmosOption ? ' border-t border-white/5' : ''}`}
+                      className={`w-full flex items-center justify-between gap-3 px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer${showAtmosOption ? ' border-t border-white/5' : ''}`}
                     >
                       <div className="flex flex-col min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -962,7 +982,7 @@ export default function PlayerSettingsModal({
                         onSelectAudioMode?.('standard');
                         setShowSettingsMenu?.(false);
                       }}
-                      className="w-full flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5"
+                      className="w-full flex items-center justify-between gap-3 px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5"
                     >
                       <div className="flex flex-col min-w-0">
                         <span className={`text-[14px] ${standardSelected ? 'text-[#FF7A00] font-bold' : 'text-zinc-200 font-medium'}`}>
@@ -995,7 +1015,7 @@ export default function PlayerSettingsModal({
                           setShowSettingsMenu?.(false);
                           resetControlsTimer?.();
                         }}
-                        className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition font-mono cursor-pointer border-t border-white/5 first:border-t-0"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition font-mono cursor-pointer border-t border-white/5 first:border-t-0"
                       >
                         <span className={`text-[14px] ${playbackRate === rate ? 'text-[#FF7A00] font-bold' : 'text-zinc-200'}`}>
                           {rate === 1 ? 'ปกติ (1.0x)' : `${rate}x`}
@@ -1027,7 +1047,7 @@ export default function PlayerSettingsModal({
                           setShowSettingsMenu?.(false);
                           resetControlsTimer?.();
                         }}
-                        className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5 first:border-t-0"
+                        className="w-full flex items-center justify-between px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5 first:border-t-0"
                       >
                         <div className="flex flex-col">
                           <span className={`text-[14px] ${aspectMode === item.key ? 'text-[#FF7A00] font-bold' : 'text-zinc-200'}`}>
@@ -1066,7 +1086,7 @@ export default function PlayerSettingsModal({
                             setShowSettingsMenu?.(false);
                             resetControlsTimer?.();
                           }}
-                          className="w-full flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5 first:border-t-0 disabled:opacity-60"
+                          className="w-full flex items-center justify-between gap-3 px-4 py-2.5 min-h-11 hover:bg-white/10 active:bg-white/15 text-left transition cursor-pointer border-t border-white/5 first:border-t-0 disabled:opacity-60"
                         >
                           <div className="flex flex-col min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
