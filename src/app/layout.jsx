@@ -33,8 +33,6 @@ export const metadata = {
   },
   appleWebApp: { capable: true, title: "TubeLock", statusBarStyle: "default" },
   icons: {
-    icon: "/images/TubeLock.png",
-    shortcut: "/images/TubeLock.png",
     apple: { url: "/images/pwa-180.png", sizes: "180x180", type: "image/png" },
   },
   openGraph: {
@@ -70,7 +68,6 @@ export default async function RootLayout({ children }) {
   return (
     <html lang="th" className="h-full antialiased" suppressHydrationWarning>
       <head>
-        <link rel="icon" href="/images/TubeLock.png" type="image/png" />
         <link rel="preconnect" href="https://donut-font.vercel.app" crossOrigin="anonymous" />
         <link rel="dns-prefetch" href="https://donut-font.vercel.app" />
         <link

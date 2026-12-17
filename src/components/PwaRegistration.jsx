@@ -40,9 +40,26 @@ export default function PwaRegistration() {
   useEffect(() => {
     if (process.env.NODE_ENV !== 'production' || !('serviceWorker' in navigator)) return;
 
-    navigator.serviceWorker.register('/sw.js').catch((error) => {
+    const worker = navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+    worker.catch((error) => {
       console.warn('TubeLock service worker registration failed:', error);
     });
+
+    // Installed PWAs and long-lived tabs can stay open across deployments.
+    let lastCheck = Date.now();
+    function checkForUpdate() {
+      if (document.hidden || !navigator.onLine || Date.now() - lastCheck < 60_000) return;
+      lastCheck = Date.now();
+      worker.then(registration => registration.update()).catch(error => {
+        console.warn('TubeLock service worker update failed:', error);
+      });
+    }
+    document.addEventListener('visibilitychange', checkForUpdate);
+    const timer = window.setInterval(checkForUpdate, 15 * 60_000);
+    return () => {
+      document.removeEventListener('visibilitychange', checkForUpdate);
+      window.clearInterval(timer);
+    };
   }, []);
 
   return <script dangerouslySetInnerHTML={{ __html: captureInstallPrompt }} />;

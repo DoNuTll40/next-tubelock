@@ -8,7 +8,7 @@ import { usePathname } from 'next/navigation';
 import { useSidebar } from '@/context/SidebarContext';
 import {
   Menu, Home, PlusSquare, UsersRound,
-  History, PlaySquare, Settings, Gauge, ChevronRight, X, ListOrdered, Activity, ListVideo, Clock, ThumbsUp
+  History, PlaySquare, Settings, ChevronRight, X, ListOrdered, ListVideo, Clock, ThumbsUp
 } from 'lucide-react';
 import { APP_VERSION_LABEL } from '@/lib/version';
 
@@ -45,8 +45,7 @@ export default function SidebarDrawer() {
     { label: 'หน้าแรก', path: '/', icon: Home, exact: true },
     { label: 'การติดตาม', path: '/subscriptions', icon: UsersRound, exact: true, prefetch: false },
     { label: 'อัปโหลด', path: '/upload', icon: PlusSquare, exact: true },
-    { label: 'คิวแปลงไฟล์', path: '/upload/queue', icon: ListOrdered, exact: true },
-    { label: 'สถานะการหั่น', path: '/upload/queue/dashboard', icon: Activity, exact: true },
+    { label: 'คิวแปลงไฟล์', path: '/upload/queue', icon: ListOrdered, exact: false },
   ];
 
   const userItems = [
@@ -59,7 +58,6 @@ export default function SidebarDrawer() {
 
   const systemItems = [
     { label: 'การตั้งค่า', path: '/settings', icon: Settings, exact: false },
-    { label: 'เบนช์มาร์ก', path: '/benchmark', icon: Gauge, exact: false },
   ];
 
   const isItemActive = (item) => {
@@ -79,7 +77,7 @@ export default function SidebarDrawer() {
 
       {/* Drawer Panel (YouTube Style Slide-Over) */}
       <aside
-        className="relative z-10 w-64 max-w-[85vw] h-full bg-[#FBF9F5] dark:bg-[#0F0F0F] shadow-2xl flex flex-col border-r border-[#EFECE6] dark:border-white/10 overflow-y-auto animate-slideRight text-[#212529] dark:text-[#F1F1F1]"
+        className="relative z-10 w-64 max-w-[85vw] h-full bg-[#FBF9F5] dark:bg-[#0F0F0F] shadow-2xl flex flex-col border-r border-[#EFECE6] dark:border-white/10 overflow-hidden animate-slideRight text-[#212529] dark:text-[#F1F1F1]"
       >
         {/* Drawer Header: Hamburger + TubeLock Logo */}
         <div className="h-14 px-4 flex items-center gap-3 border-b border-[#EFECE6] dark:border-white/10 shrink-0">
@@ -115,7 +113,7 @@ export default function SidebarDrawer() {
         </div>
 
         {/* Navigation Content */}
-        <div className="flex-1 py-2 px-3 overflow-y-auto">
+        <div className="min-h-0 flex-1 py-2 px-3 overflow-y-auto overscroll-contain">
           {/* Main Links */}
           <div className="flex flex-col gap-0.5 pb-3 border-b border-[#EFECE6] dark:border-white/10">
             {mainItems.map((item) => {
