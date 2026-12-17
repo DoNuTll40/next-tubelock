@@ -13,6 +13,7 @@
  */
 
 import { videoPlan, planExtras } from './video-plan.mjs';
+import { createUploadLimiter, DIRECT_UPLOAD_LIMIT, retryAfterMs } from './upload-limiter.mjs';
 import { assertAudioSamples } from './audio-check.mjs';
 import { driveCooldown } from './drive-cooldown.mjs';
 import { downloadFullSource, openRangeSource } from './range-source.mjs';
@@ -112,9 +113,6 @@ const ACTIVE_SHARD =
             endSec: Number.isFinite(SHARD_END) && SHARD_END > SHARD_START ? SHARD_END : null,
         }
         : null;
-
-// จำกัดการอัปโหลดต่อเครื่องเพื่อป้องกัน Microsoft Graph 429
-const UPLOAD_CONCURRENCY = ACTIVE_SHARD ? 2 : IS_PARALLEL_LANE ? 3 : 8;
 
 const LANE_DISPLAY_LABELS = {
     sd_extras: 'Hi-Res / Dolby',
@@ -264,16 +262,17 @@ async function ensureDbSchemaOnce() {
 }
 
 // Network Resilience: รองรับ Retry เมื่อเจอ Rate Limit (429), Lock (423) หรือ Timeout (503/504)
-async function fetchWithRetry(url, options = {}, retries = 6, delay = 2000) {
+async function fetchWithRetry(url, { uploadLimiter, ...options } = {}, retries = 6, delay = 2000) {
     for (let i = 0; i < retries; i++) {
         try {
-            const res = await fetch(url, {
+            const send = () => fetch(url, {
                 ...options,
                 signal: AbortSignal.timeout(90000),
             });
+            const res = uploadLimiter ? await uploadLimiter.run(send, delay) : await send();
             if ((res.status === 423 || res.status === 429 || res.status === 503 || res.status === 504) && i < retries - 1) {
-                const retryAfterSec = parseInt(res.headers.get('Retry-After') || '3', 10);
-                const waitMs = Math.max(delay, (Number.isFinite(retryAfterSec) ? retryAfterSec : 3) * 1000);
+                const waitMs = Math.max(delay, retryAfterMs(res));
+                await res.body?.cancel().catch(() => {});
                 console.warn(`⏳ [HTTP ${res.status}] Rate limited/locked. Waiting ${(waitMs / 1000).toFixed(1)}s before retry ${i + 1}/${retries}...`);
                 await new Promise((r) => setTimeout(r, waitMs));
                 delay = Math.min(delay * 1.5, 20000);
@@ -1016,11 +1015,12 @@ async function ensureFolderExists(driveId, folderPath) {
 }
 
 async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, options = {}) {
+    const { uploadLimiter } = options;
     const maxConflictRetries = options.retryConflict === false ? 0 : 4;
     const stat = await fs.promises.stat(filePath);
     const fileSize = stat.size;
 
-    if (fileSize < 4 * 1024 * 1024) {
+    if (fileSize <= DIRECT_UPLOAD_LIMIT) {
         const fileBuffer = await fs.promises.readFile(filePath);
         const lowerName = fileName.toLowerCase();
         const contentType = lowerName.endsWith('.m3u8')
@@ -1043,6 +1043,7 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
         for (let conflictTry = 0; conflictTry <= maxConflictRetries; conflictTry++) {
             const token = await getGraphToken();
             const res = await fetchWithRetry(url, {
+                uploadLimiter,
                 method: 'PUT',
                 headers: {
                     Authorization: `Bearer ${token}`,
@@ -1066,12 +1067,13 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
         }
     }
 
-    // Files >= 4MB use chunked upload sessions streamed directly from disk.
+    // Files above 64 MiB use chunked upload sessions streamed directly from disk.
     const sessionUrl = `https://graph.microsoft.com/v1.0/drives/${driveId}/items/${folderId}:/${encodeURIComponent(fileName)}:/createUploadSession`;
     let sessionRes = null;
     for (let conflictTry = 0; conflictTry <= maxConflictRetries; conflictTry++) {
         const token = await getGraphToken();
         sessionRes = await fetchWithRetry(sessionUrl, {
+            uploadLimiter,
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${token}`,
@@ -1114,6 +1116,7 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
             const chunk = chunkBuf.subarray(0, bytesRead);
 
             const putRes = await fetchWithRetry(uploadUrl, {
+                uploadLimiter,
                 method: 'PUT',
                 headers: {
                     'Content-Length': bytesRead.toString(),
@@ -1141,23 +1144,24 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
 
 // อัปโหลดไฟล์ทั้งหมดใน Pass แบบ Parallel Concurrency โดยอัปโหลด .ts/.jpg/.vtt ก่อน แล้วค่อยอัปโหลด variant .m3u8 ปิดท้ายเสมอ
 // (master.m3u8 จะอัปโหลดแยกผ่าน registerQualitiesAndPublishMaster เพื่อกัน race condition ข้าม Lane)
-async function uploadBatchFilesAndCleanup(driveId, folderId, hlsOutputDir, fileNames, cleanupTsAfterUpload = true, passLabel = '') {
+async function uploadBatchFilesAndCleanup(driveId, folderId, hlsOutputDir, fileNames, cleanupTsAfterUpload = true, passLabel = '', copy = false) {
+    const uploadLimiter = createUploadLimiter(copy);
     const filtered = fileNames.filter((f) => f !== 'master.m3u8');
     const segmentAndAssetFiles = filtered.filter((f) => !f.endsWith('.m3u8'));
     const playlistFiles = filtered.filter((f) => f.endsWith('.m3u8'));
 
     if (passLabel) {
         await logger.log(
-            `⬆️ ${passLabel}: กำลังอัปโหลด ${segmentAndAssetFiles.length} เซกเมนต์ + ${playlistFiles.length} playlist ขึ้น OneDrive (${UPLOAD_CONCURRENCY}x parallel)...`,
+            `⬆️ ${passLabel}: กำลังอัปโหลด ${segmentAndAssetFiles.length} เซกเมนต์ + ${playlistFiles.length} playlist ขึ้น OneDrive (${uploadLimiter.max}x parallel)...`,
             { toDb: false }
         );
     }
 
     let uploadedCount = 0;
     let lastUploadLogAt = Date.now();
-    await runWithConcurrency(segmentAndAssetFiles, UPLOAD_CONCURRENCY, async (f) => {
+    await runWithConcurrency(segmentAndAssetFiles, uploadLimiter.max, async (f) => {
         const fullPath = path.join(hlsOutputDir, f);
-        await uploadFileToOneDrive(driveId, folderId, f, fullPath);
+        await uploadFileToOneDrive(driveId, folderId, f, fullPath, { uploadLimiter });
         uploadedCount++;
         if (Date.now() - lastUploadLogAt > 5000 && segmentAndAssetFiles.length > 10) {
             lastUploadLogAt = Date.now();
@@ -1172,7 +1176,7 @@ async function uploadBatchFilesAndCleanup(driveId, folderId, hlsOutputDir, fileN
     });
 
     for (const f of playlistFiles) {
-        await uploadFileToOneDrive(driveId, folderId, f, path.join(hlsOutputDir, f));
+        await uploadFileToOneDrive(driveId, folderId, f, path.join(hlsOutputDir, f), { uploadLimiter });
     }
 }
 
@@ -1982,6 +1986,7 @@ async function runHighQualityPass({
 
     const copy = !isShardedPass && !needsScale && !isHdr && meta.copyTier === tier;
     const hevcInit = copy && meta.sourceCodec === 'hevc' ? initFileName : null;
+    let copied = false;
     let hevcCodec;
     await logger.log(
         copy ? effectivePassLabel + ' • ' + meta.sourceCodec + ' stream copy' : encodeAsHdr
@@ -2082,6 +2087,7 @@ async function runHighQualityPass({
                 hevcCodec = formatHevcCodec(readHevcConfiguration(init));
             }
             manifestBitrate = checkCopyPlaylist(hlsOutputDir, playlistFileName, duration);
+            copied = true;
         } catch (error) {
             hevcCodec = null;
             await logger.log('Copy failed, encoding instead: ' + error.message, { level: 'warn' });
@@ -2172,7 +2178,7 @@ async function runHighQualityPass({
                 f.startsWith(`stream_${qualityName}_`)
         );
 
-    await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, passFiles, true, passLabel);
+    await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, passFiles, true, passLabel, copied);
 
     const merged = await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
         {
@@ -2248,7 +2254,7 @@ async function publishDolbyVisionRendition({ driveId, streamFolderId, hlsOutputD
         start += duration;
     }
     if (meta.hasAudio) await assertAudioSamples(path.join(hlsOutputDir, playlist), label);
-    await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, verified.files, true, label);
+    await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, verified.files, true, label, true);
     await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [{
         name, width: meta.srcWidth, height: meta.srcHeight, bitrate: verified.bandwidth,
         is_hdr: true, is_fmp4: true, hdr_type: verified.videoRange, hdr_codec: 'hevc',
@@ -2310,7 +2316,7 @@ async function publishAtmosAudio({ driveId, streamFolderId, hlsOutputDir, rawFil
     }
     await assertAudioSamples(path.join(hlsOutputDir, playlist), 'Dolby Atmos');
     await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir,
-        ['init_atmos.mp4', ...segments.map((segment) => segment[2]), playlist], true, 'Dolby Atmos');
+        ['init_atmos.mp4', ...segments.map((segment) => segment[2]), playlist], true, 'Dolby Atmos', true);
     await registerQualitiesAndPublishMaster(driveId, streamFolderId, hlsOutputDir, [
         {
             name, width: meta.srcWidth, height: meta.srcHeight, bitrate: bandwidth, is_fmp4: true,
