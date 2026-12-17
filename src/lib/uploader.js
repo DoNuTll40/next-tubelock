@@ -1,3 +1,4 @@
+import { readSourceTracks } from './sourceTracks.mjs';
 import { retryDelay, uploadPolicy } from './uploadConcurrency.mjs';
 import { classifyResolution } from './videoUtils.js';
 
@@ -8,7 +9,7 @@ import { classifyResolution } from './videoUtils.js';
 const CHUNK_SIZE = 320 * 1024 * 32;
 
 /**
- * Extract client-side video metadata (duration, dimensions, resolution, thumbnail, exact fps)
+ * Extract client-side video metadata (duration, dimensions, resolution, thumbnail and sampled fps)
  * Safely skips on Mobile to avoid Android ContentResolver stream lock (NotReadableError)
  */
 export async function extractVideoMetadata(file) {
@@ -23,13 +24,28 @@ export async function extractVideoMetadata(file) {
       width: 0,
       height: 0,
       resolution: 'Original / Auto',
-      fps: 30,
+      fps: 0,
       thumbnailDataUrl: null,
       thumbnailOptions: [],
     };
   }
 
-  const detectedFps = 30;
+  const [preview, tracks] = await Promise.all([
+    capturePreview(file),
+    readSourceTracks(file).catch(() => ({})),
+  ]);
+  const width = tracks.width || preview.width;
+  const height = tracks.height || preview.height;
+  return {
+    ...preview, ...tracks, width, height,
+    duration: Number.isFinite(tracks.duration) && tracks.duration > 0
+      ? tracks.duration : Number.isFinite(preview.duration) ? preview.duration : 0,
+    resolution: width && height ? classifyResolution(width, height) : '',
+  };
+}
+
+function capturePreview(file) {
+  let timeoutId;
 
   return new Promise((resolve) => {
     let isResolved = false;
@@ -69,7 +85,6 @@ export async function extractVideoMetadata(file) {
         width: 0,
         height: 0,
         resolution: 'Original / Auto',
-        fps: detectedFps,
         thumbnailDataUrl: null,
         thumbnailOptions: [],
       }, video, blobUrl);
@@ -77,13 +92,12 @@ export async function extractVideoMetadata(file) {
     }
 
     // 3. Timeout Fallback: 3.5 seconds so 3-segment capture finishes cleanly
-    const timeoutId = setTimeout(() => {
+    timeoutId = setTimeout(() => {
       safeResolve({
         duration: 0,
         width: 0,
         height: 0,
         resolution: 'Original / Auto',
-        fps: detectedFps,
         thumbnailDataUrl: null,
         thumbnailOptions: [],
       }, video, blobUrl);
@@ -113,7 +127,6 @@ export async function extractVideoMetadata(file) {
           width,
           height,
           resolution,
-          fps: detectedFps,
           thumbnailDataUrl: preferred?.dataUrl || null,
           thumbnailOptions: capturedOptions,
         }, video, blobUrl);
@@ -168,7 +181,6 @@ export async function extractVideoMetadata(file) {
         width: 0,
         height: 0,
         resolution: 'Original / Auto',
-        fps: detectedFps,
         thumbnailDataUrl: null,
         thumbnailOptions: [],
       }, video, blobUrl);
@@ -376,7 +388,8 @@ export async function uploadVideoFile(file, options = {}) {
         fileSize: file.size,
         duration: meta.duration,
         resolution: meta.resolution,
-        fps: 30,
+        fps: meta.fps || 0,
+        codec: meta.codec || '',
         thumbnailUrl: meta.thumbnailDataUrl || '',
       },
     }),

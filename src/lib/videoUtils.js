@@ -37,66 +37,9 @@ export function formatAspectRatio(width, height) {
   return `${w} x ${h} (${ratio.toFixed(2)}:1)`;
 }
 
-/**
- * Detect Resolution Label according to Engineering Spec:
- * Accounts for orientation and handles client-side hardware decode downscale limits
- * (e.g. 4K AV1/HEVC downscaled to 1920 by HTML5 Video Element).
- */
-export function detectResolutionLabel(width = 0, height = 0, options = {}) {
-  const w = Number(width) || 0;
-  const h = Number(height) || 0;
-  const { fileSize = 0, codec = '' } = options;
-
-  const isLargeFile = fileSize >= 50 * 1024 * 1024;
-  const codecLower = String(codec).toLowerCase();
-  const isModernCodec = ['av1', 'av01', 'hevc', 'hvc1', 'hev1', 'h.265'].some((c) =>
-    codecLower.includes(c)
-  );
-
-  if (w > 0 || h > 0) {
-    // Client-side decode limit fallback: file is large, modern codec, but browser reported 1920 or lower
-    if (isLargeFile && isModernCodec && w <= 1920 && h <= 1080) {
-      return '4K (Source ตรวจพบ)';
-    }
-
-    return SOURCE_RESOLUTION_LABELS[getSourceResolutionLabel(w, h)];
-  }
-
-  if (isLargeFile && isModernCodec) {
-    return '4K (Source ตรวจพบ)';
-  }
-
-  return 'รอผลวิเคราะห์จาก Server';
-}
-
-/**
- * Fast inspection of file header (first 128KB) to detect true video codec
- * without needing browser HTML5 video decoder.
- */
-export async function detectCodecFromHeader(file) {
-  if (!file || typeof file.slice !== 'function') return '';
-  try {
-    const slice = file.slice(0, 131072);
-    const buffer = await slice.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let str = '';
-    for (let i = 0; i < bytes.length; i++) {
-      const code = bytes[i];
-      if (code >= 32 && code <= 126) {
-        str += String.fromCharCode(code);
-      } else {
-        str += ' ';
-      }
-    }
-    const lower = str.toLowerCase();
-    if (lower.includes('av01') || lower.includes('av1')) return 'av1';
-    if (lower.includes('hvc1') || lower.includes('hev1') || lower.includes('hevc')) return 'hevc';
-    if (lower.includes('vp09') || lower.includes('vp9')) return 'vp9';
-    if (lower.includes('avc1') || lower.includes('h264')) return 'h264';
-    return '';
-  } catch {
-    return '';
-  }
+export function detectResolutionLabel(width = 0, height = 0) {
+  if (!(width > 0 && height > 0)) return '';
+  return SOURCE_RESOLUTION_LABELS[getSourceResolutionLabel(width, height)] || '';
 }
 
 /**

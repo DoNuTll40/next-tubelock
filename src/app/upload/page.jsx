@@ -27,7 +27,6 @@ import { stageDescriptionImages } from '@/lib/descriptionImageUpload.mjs';
 import {
   formatAspectRatio,
   detectResolutionLabel,
-  detectCodecFromHeader,
   decodeUploadId,
   encodeUploadId,
 } from '@/lib/videoUtils';
@@ -59,6 +58,27 @@ function formatDuration(sec) {
 
 function formatBytes(bytes) {
   return formatDetailedBytes(bytes);
+}
+
+function sourceDetails(job, prev) {
+  const probe = job.sourceProbe;
+  const width = probe?.srcWidth || prev.width;
+  const height = probe?.srcHeight || prev.height;
+  const [num, den] = String(probe?.sourceFrameRate || '').split('/').map(Number);
+  const fps = num > 0 && den > 0 ? Number((num / den).toFixed(3)) : 0;
+  const bytes = Number(job.fileSizeBytes || prev.sizeBytes);
+  return {
+    width, height,
+    resolution: width && height ? `${width} x ${height} (${detectResolutionLabel(width, height)})` : '',
+    aspectRatio: width && height ? formatAspectRatio(width, height) : '',
+    approxBitrate: bytes && job.duration > 0
+      ? `${(bytes * 8 / job.duration / 1e6).toFixed(2)} Mbps` : prev.approxBitrate,
+    fps: fps || prev.fps || 0,
+    estimatedFps: !fps && prev.estimatedFps,
+    codec: probe?.sourceCodec || prev.codec || '',
+    audioCodec: probe?.audioCodec || prev.audioCodec || '',
+    audioBitrate: probe?.audioCodec === 'none' ? 0 : probe?.audioBitrate || prev.audioBitrate || 0,
+  };
 }
 
 export default function UploadPage() {
@@ -185,9 +205,9 @@ export default function UploadPage() {
     aspectRatio: '',
     durationSec: 0,
     durationFormatted: '0:00',
-    approxBitrate: '0 Mbps',
-    fps: 30,
-    codec: 'h264',
+    approxBitrate: '',
+    fps: 0,
+    codec: '',
     mimeType: 'video/mp4',
     lastModified: '',
   });
@@ -387,9 +407,7 @@ export default function UploadPage() {
               ...prev,
               durationSec: prev.durationSec || vid.duration,
               durationFormatted: prev.durationSec ? prev.durationFormatted : formatDuration(vid.duration),
-              resolution: prev.resolution || vid.resolution,
-              fps: prev.fps || vid.fps,
-              codec: prev.codec || vid.codec,
+              ...sourceDetails(vid, prev),
             }));
           }
 
@@ -642,9 +660,7 @@ export default function UploadPage() {
           sizeFormatted: `${(Number(job.fileSizeBytes) / 1048576).toFixed(1)} MB`,
           durationSec: job.duration,
           durationFormatted: formatDuration(job.duration),
-          resolution: job.resolution,
-          fps: job.fps,
-          codec: job.codec,
+          ...sourceDetails(job, {}),
         }));
         setErrorMsg(job.errorMessage || (job.status === 'UPLOADING' && !job.rawUploaded
           ? 'ไฟล์ต้นทางยังอัปโหลดไม่ครบ เปิดงานในแท็บเดิมเพื่ออัปโหลดต่อ หรือเริ่มอัปโหลดใหม่'
@@ -986,13 +1002,13 @@ export default function UploadPage() {
       sizeBytes: selectedFile.size,
       width: 0,
       height: 0,
-      resolution: 'Original / Auto',
-      aspectRatio: 'Auto',
+      resolution: '',
+      aspectRatio: '',
       durationSec: 0,
       durationFormatted: '0:00',
       approxBitrate: 'คำนวณตอน Transcode',
-      fps: 30,
-      codec: 'Source / H.264',
+      fps: 0,
+      codec: '',
       mimeType: detectedMime,
       lastModified: lastModifiedDate,
     });
@@ -1022,20 +1038,14 @@ export default function UploadPage() {
     startImmediateOneDriveUpload(activeFile, cleanBaseName, defaultDesc);
 
     try {
-      const headerCodec = await detectCodecFromHeader(selectedFile);
-      const meta = await extractVideoMetadata(selectedFile);
+      const meta = await extractVideoMetadata(activeFile);
+      if (fileRef.current !== activeFile) return;
       const dur = Math.round(meta.duration || 0);
       const w = meta.width || 0;
       const h = meta.height || 0;
-      const activeCodec = headerCodec ? headerCodec.toUpperCase() : 'H.264';
-      const resLabel =
-        w && h
-          ? detectResolutionLabel(w, h, { fileSize: selectedFile.size, codec: headerCodec })
-          : headerCodec
-            ? detectResolutionLabel(0, 0, { fileSize: selectedFile.size, codec: headerCodec })
-            : 'Original / Auto';
-      const aspectLabel = w && h ? formatAspectRatio(w, h) : 'Auto';
-      const bitrateNum = dur > 0 ? ((selectedFile.size * 8) / dur / 1000000).toFixed(2) : '0';
+      const resLabel = detectResolutionLabel(w, h);
+      const aspectLabel = w && h ? formatAspectRatio(w, h) : '';
+      const bitrateNum = meta.duration > 0 ? ((activeFile.size * 8) / meta.duration / 1000000).toFixed(2) : '';
 
       setFileDetails({
         name: selectedFile.name,
@@ -1047,9 +1057,12 @@ export default function UploadPage() {
         aspectRatio: aspectLabel,
         durationSec: dur,
         durationFormatted: formatDuration(dur),
-        approxBitrate: dur > 0 ? `${bitrateNum} Mbps` : 'คำนวณตอน Transcode',
-        fps: meta.fps || 30,
-        codec: `${activeCodec} / Source`,
+        approxBitrate: bitrateNum ? `${bitrateNum} Mbps` : 'คำนวณตอน Transcode',
+        fps: meta.fps || 0,
+        estimatedFps: meta.estimatedFps,
+        codec: meta.codec || '',
+        audioCodec: meta.audioCodec,
+        audioBitrate: meta.audioBitrate,
         mimeType: detectedMime,
         lastModified: lastModifiedDate,
       });

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatSourceCodec, formatSourceAudio } from '@/lib/sourceTracks.mjs';
 import { useState } from 'react';
 import {
   CheckCircle2,
@@ -167,7 +168,7 @@ export default function UploadSidebar({
           </div>
           <div className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A] mt-0.5 flex items-center justify-between font-mono">
             <span>{totalBytes > 0 ? formatDetailedBytes(totalBytes) : fileDetails.sizeFormatted}</span>
-            <span>{fileDetails.codec}</span>
+            <span>{formatSourceCodec(fileDetails.codec)}</span>
           </div>
         </div>
 
@@ -424,28 +425,29 @@ export default function UploadSidebar({
 
         {showTechDetails && (
           <div className="p-3 rounded-xl bg-[#F4F0E8] dark:bg-[#222222] border border-[#EFECE6] dark:border-white/10 text-[11px] space-y-1.5 font-mono text-[#6C655D] dark:text-[#AAAAAA]">
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-x-2">
               <span>ขนาดไฟล์</span>
               <span className="text-[#212529] dark:text-[#F1F1F1]">
                 {totalBytes > 0 ? formatDetailedBytes(totalBytes) : fileDetails.sizeFormatted}
               </span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-x-2">
               <span>ความละเอียด / FPS</span>
               <span className="text-[#212529] dark:text-[#F1F1F1]">
-                {fileDetails.resolution} • {fileDetails.fps} fps
+                {fileDetails.resolution || 'รอตรวจ'} • {fileDetails.fps > 0
+                  ? `${fileDetails.estimatedFps ? '≈ ' : ''}${fileDetails.fps} fps` : 'รอตรวจ FPS'}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span>สัดส่วน / บิตเรต</span>
+            <div className="flex flex-wrap justify-between gap-x-2">
+              <span>สัดส่วน / บิตเรตรวมเฉลี่ย</span>
               <span className="text-[#212529] dark:text-[#F1F1F1]">
-                {fileDetails.aspectRatio} • {fileDetails.approxBitrate}
+                {fileDetails.aspectRatio || 'รอตรวจ'} • {fileDetails.approxBitrate || 'รอตรวจ'}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span>โคเดก / เสียง</span>
+            <div className="flex flex-wrap justify-between gap-x-2">
+              <span>ภาพ / เสียงต้นฉบับ</span>
               <span className="text-[#212529] dark:text-[#F1F1F1]">
-                {fileDetails.codec} • AAC 192kbps
+                {formatSourceCodec(fileDetails.codec)} • {formatSourceAudio(fileDetails)}
               </span>
             </div>
             {runnerSpecs && (

@@ -22,7 +22,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { extractVideoMetadata, uploadFileDirectToSession } from '@/lib/uploader';
-import { detectCodecFromHeader, formatAspectRatio } from '@/lib/videoUtils';
+import { formatAspectRatio } from '@/lib/videoUtils';
 import { normalizeSubtitleTracks } from '@/lib/videoEditorUtils';
 import { invalidateClientVideoCache } from '@/lib/playbackResolver';
 
@@ -285,12 +285,8 @@ export default function StudioVersionsTab({
 
     setIsInspectingFile(true);
     try {
-      const [meta, codec] = await Promise.all([
-        extractVideoMetadata(file),
-        detectCodecFromHeader(file),
-      ]);
-      const fullMeta = { ...meta, codec };
-      setFileMeta(fullMeta);
+      const meta = await extractVideoMetadata(file);
+      setFileMeta(meta);
       if (!newAspectLabel.trim() && meta.width && meta.height) {
         setNewAspectLabel(suggestCompactAspectLabel(meta.width, meta.height));
       }
@@ -321,11 +317,7 @@ export default function StudioVersionsTab({
     try {
       let meta = fileMeta;
       if (!meta) {
-        const [extracted, codec] = await Promise.all([
-          extractVideoMetadata(selectedFile),
-          detectCodecFromHeader(selectedFile),
-        ]);
-        meta = { ...extracted, codec };
+        meta = await extractVideoMetadata(selectedFile);
         setFileMeta(meta);
       }
 
@@ -370,7 +362,7 @@ export default function StudioVersionsTab({
           clientMeta: {
             duration: meta?.duration || 0,
             resolution: meta?.resolution || '',
-            fps: meta?.fps || 30,
+            fps: meta?.fps || 0,
             codec: meta?.codec || '',
             thumbnailDataUrl: meta?.thumbnailDataUrl || '',
           },
