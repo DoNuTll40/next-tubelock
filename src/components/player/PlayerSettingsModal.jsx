@@ -511,7 +511,7 @@ export default function PlayerSettingsModal({
                 tab={activeMenuTab}
                 slideDir={slideDir}
                 reduceMotion={reduceMotion}
-                className="min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y"
+                className="no-scrollbar min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y"
               >
                 {/* Tab: Main Menu */}
                 {activeMenuTab === 'main' && (

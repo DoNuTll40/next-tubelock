@@ -83,17 +83,16 @@ export default function PlayerBottomBar({
   return (
     <div
       inert={!isVisible}
-      className={`absolute bottom-0 left-0 right-0 ${
-        isMobilePortrait
-          ? 'px-0 pb-0 pt-6 flex-col-reverse gap-0'
-          : isMobileView
-            ? 'px-2.5 sm:px-6 pb-[calc(0.25rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col'
-            : 'px-2.5 sm:px-6 pb-[calc(0.5rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col gap-0 sm:gap-0.5'
-      } bg-gradient-to-t from-black/75 via-black/30 to-transparent flex z-30 ${isMobileView
-        ? `${styles.fade} pointer-events-none ${isVisible ? '[&_button]:pointer-events-auto [&>[data-player-seek]]:pointer-events-auto' : ''}`
-        : `transition-all duration-200 ${isVisible
-          ? 'opacity-100 translate-y-0 pointer-events-auto'
-          : 'opacity-0 pointer-events-none translate-y-1'}`}`}
+      className={`absolute bottom-0 left-0 right-0 ${isMobilePortrait
+        ? 'px-0 pb-0 pt-6 flex-col-reverse gap-0'
+        : isMobileView
+          ? 'px-5.5 sm:px-9 pb-[calc(0.25rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col'
+          : 'px-2.5 sm:px-6 pb-[calc(0.5rem+var(--player-safe-bottom,0px))] pt-0 sm:pt-8 flex-col gap-0 sm:gap-0.5'
+        } bg-gradient-to-t from-black/75 via-black/30 to-transparent flex z-30 ${isMobileView
+          ? `${styles.fade} pointer-events-none ${isVisible ? '[&_button]:pointer-events-auto [&>[data-player-seek]]:pointer-events-auto' : ''}`
+          : `transition-all duration-200 ${isVisible
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 pointer-events-none translate-y-1'}`}`}
       onClick={(e) => e.stopPropagation()}
     >
       {/* Seekbar with Direct DOM Updates */}
@@ -307,13 +306,12 @@ export default function PlayerBottomBar({
                   setIsCcActive(next);
                   showToast?.(next ? 'เปิดคำบรรยาย: ไทย (สร้างอัตโนมัติ)' : 'ปิดคำบรรยาย');
                 }}
-                className={`relative p-2 rounded-xl transition cursor-pointer ${
-                  isCcActive && hasSubtitles
-                    ? 'text-white bg-white/15 hover:bg-white/25'
-                    : hasSubtitles
+                className={`relative p-2 rounded-xl transition cursor-pointer ${isCcActive && hasSubtitles
+                  ? 'text-white bg-white/15 hover:bg-white/25'
+                  : hasSubtitles
                     ? 'text-zinc-100 hover:text-white hover:bg-white/15'
                     : 'text-zinc-300/80 hover:text-white hover:bg-white/15'
-                }`}
+                  }`}
               >
                 <CcSubtitleIcon active={Boolean(isCcActive && hasSubtitles)} className="w-5.5 h-5.5" />
                 {isCcActive && hasSubtitles && (
@@ -391,29 +389,15 @@ export default function PlayerBottomBar({
         /* ============================================================ */
         /* MOBILE FULLSCREEN BOTTOM BAR                                 */
         /* ============================================================ */
-        <div className="flex items-center justify-between text-white text-xs px-1">
+        <div className="flex items-center justify-between text-white text-xs pb-2">
           {/* Left Action Buttons */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex bg-black/25 rounded-full p-0.5">
             <span
               ref={timeDisplayRef}
-              className="px-2.5 py-1 rounded-full bg-[#1f1f1f]/70 border border-white/15 backdrop-blur-md text-[11.5px] sm:text-xs font-mono font-semibold text-white/95 shadow-sm select-none shrink-0"
+              className="hover:bg-white/15 active:bg-white/15 p-1.5 px-2.5 rounded-full"
             >
               0:00 / 0:00
             </span>
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={isMuted || volume === 0 ? 'เปิดเสียง' : 'ปิดเสียง'}
-              title={isMuted || volume === 0 ? 'เปิดเสียง' : 'ปิดเสียง'}
-              className={`p-1.5 rounded-full border backdrop-blur-md transition active:scale-90 cursor-pointer shadow-sm shrink-0 flex items-center justify-center ${
-                isMuted || volume === 0
-                  ? 'bg-[#FF7A00]/90 border-[#FF7A00] text-white'
-                  : 'bg-[#1f1f1f]/70 hover:bg-white/15 border-white/15 text-white/95'
-              }`}
-            >
-              {isMuted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
 
             {/* <button
               type="button"
@@ -492,23 +476,23 @@ export default function PlayerBottomBar({
           </div>
 
           {/* Right: Rotate + Exit Fullscreen */}
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex bg-black/25 rounded-full p-0.5">
             {toggleOrientation && (
               <button
                 type="button"
                 onClick={toggleOrientation}
-                className="p-2 rounded-xl bg-black/25 hover:bg-white/15 border border-white/15 backdrop-blur-md text-white transition active:scale-90 cursor-pointer shadow-xs"
+                className="hover:bg-white/15 active:bg-white/15 p-1.5 rounded-full"
               >
-                <RotateCw className="w-5 h-5" />
+                <RotateCw size={20} />
               </button>
             )}
 
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="p-2 rounded-xl bg-black/25 hover:bg-white/15 border border-white/15 backdrop-blur-md text-white transition active:scale-90 cursor-pointer shadow-xs"
+              className="hover:bg-white/15 active:bg-white/15 py-1.5 px-1.5 rounded-full"
             >
-              {isNativeFullscreen ? <Minimize className="w-5.5 h-5.5" /> : <Maximize className="w-5.5 h-5.5" />}
+              {isNativeFullscreen ? <Minimize size={20} /> : <Maximize size={22} />}
             </button>
           </div>
         </div>
@@ -517,9 +501,8 @@ export default function PlayerBottomBar({
         /* MOBILE PORTRAIT BOTTOM BAR (Ultra-Clean: Time + Fullscreen!) */
         /* ============================================================ */
         <div
-          className={`flex items-center justify-between px-3 -mb-2 pb-0 text-white text-xs transition-opacity duration-100 ${
-            isScrubbing ? 'opacity-0 pointer-events-none' : 'opacity-100'
-          }`}
+          className={`flex items-center justify-between px-3 -mb-2 pb-0 text-white text-xs transition-opacity duration-100 ${isScrubbing ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
         >
           <span
             ref={timeDisplayRef}
