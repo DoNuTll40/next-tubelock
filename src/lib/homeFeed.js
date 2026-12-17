@@ -1,9 +1,10 @@
+import { homePage } from './homePagination';
 import { isMatureVideo, isMusicVideo, protectVideoPoster } from './videoUtils';
 import { buildUserTasteProfile, rankHomeFeedVideos } from './recommendationEngine';
 import { resolveServerMaturePreference } from './matureAccess';
 import { listPublicFeedPlaylists } from './playlists';
 
-export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists = false } = {}) {
+export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists = false, homeCategory = null, ids = null } = {}) {
   // ⚡ Ultra-fast Slim Projection with personalized watch_history + slim version badges
   const fetchVideos = async () => {
     if (userId) {
@@ -42,7 +43,8 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
           FROM video_versions vv
           WHERE vv.video_id = v.id AND (vv.status = 'READY' OR vv.status IS NULL)
         ) vv_meta ON TRUE
-        WHERE (v.status = 'READY' OR v.status IS NULL)
+        WHERE (${ids}::int[] IS NULL OR v.id = ANY(${ids}::int[]))
+          AND (v.status = 'READY' OR v.status IS NULL)
           AND COALESCE(v.visibility, 'public') = 'public'
         ORDER BY v.created_at DESC;
       `;
@@ -80,7 +82,8 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
         FROM video_versions vv
         WHERE vv.video_id = v.id AND (vv.status = 'READY' OR vv.status IS NULL)
       ) vv_meta ON TRUE
-      WHERE (v.status = 'READY' OR v.status IS NULL)
+      WHERE (${ids}::int[] IS NULL OR v.id = ANY(${ids}::int[]))
+          AND (v.status = 'READY' OR v.status IS NULL)
         AND COALESCE(v.visibility, 'public') = 'public'
       ORDER BY v.created_at DESC;
     `;
@@ -106,6 +109,16 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
     : maturePref.showInFeed
       ? sanitizedRows
       : sanitizedRows.filter((v) => !isMatureVideo(v));
+
+  // A scroll request hydrates only the requested cards, in the original ranking.
+  if (ids) {
+    const ignored = userId ? await sql`
+      SELECT video_id FROM user_video_feedback WHERE user_id = ${userId} AND video_id = ANY(${ids}::int[])
+    ` : [];
+    const cards = new Map(visibleRows.map(row => [Number(row.id), row]));
+    for (const row of ignored) cards.delete(Number(row.video_id));
+    return { videos: ids.map(id => cards.get(id)).filter(Boolean), matureMode: maturePref.mode };
+  }
 
   let rankedRows = visibleRows;
   try {
@@ -136,6 +149,7 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
         includeMature: maturePref.showInFeed,
         onlyMature: Boolean(maturePref.onlyMature),
         seed,
+        limit: homeCategory ? visibleRows.length : 200,
       });
     } else {
       rankedRows = rankHomeFeedVideos(visibleRows, null, {
@@ -143,6 +157,7 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
         includeMature: false,
         onlyMature: false,
         seed,
+        limit: homeCategory ? visibleRows.length : 200,
       });
     }
   } catch (rankErr) {
@@ -153,7 +168,7 @@ export async function loadHomeFeed(sql, cookieStore, userId, { includePlaylists 
     const playlists = await listPublicFeedPlaylists(sql, maturePref).catch(() => []);
     const playlistSeed = Math.floor(Math.random() * 0x7fffffff) || 1;
     return {
-      videos: rankedRows,
+      ...(homeCategory ? homePage(rankedRows, homeCategory) : { videos: rankedRows }),
       playlists,
       playlistSeed,
       matureMode: maturePref.mode,

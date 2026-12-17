@@ -621,7 +621,7 @@ function MatureContentModalDialog({
                   setAcceptedTerms(e.target.checked);
                   setErrorMsg('');
                 }}
-                className="mt-0.5 w-4 h-4 rounded accent-[#FF7A00] cursor-pointer shrink-0"
+                className="mt-0.5"
               />
               <span className="text-[11px] sm:text-xs text-[#3A352F] dark:text-[#CCCCCC] leading-relaxed">
                 {isOnlyTarget

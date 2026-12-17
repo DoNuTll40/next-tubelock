@@ -654,7 +654,8 @@ export function rankHomeFeedVideos(
     return fallback ? list.find((e) => !usedIds.has(e.sig.id)) : null;
   };
 
-  while (result.length < targetLen) {
+  // Keep the expensive diversity scan bounded for very large catalogs.
+  while (result.length < Math.min(200, targetLen)) {
     const slot = result.length;
     let chosen = null;
     if (slot < 15 && slot % 5 === 1) chosen = pickNextFrom(recent);
@@ -665,6 +666,14 @@ export function rankHomeFeedVideos(
     result.push(chosen.sig);
   }
 
+  if (result.length < targetLen) {
+    for (const { sig } of scored) {
+      if (usedIds.has(sig.id)) continue;
+      result.push(sig);
+      usedIds.add(sig.id);
+      if (result.length === targetLen) break;
+    }
+  }
   return result.map((sig) => sig.video);
 }
 

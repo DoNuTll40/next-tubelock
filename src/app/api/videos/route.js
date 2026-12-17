@@ -1,3 +1,4 @@
+import { parseHomeIds } from '@/lib/homePagination';
 import { apiError } from '@/lib/apiError';
 import { protectVideoPoster } from '@/lib/videoUtils';
 import { NextResponse } from 'next/server';
@@ -95,6 +96,15 @@ export async function GET(request) {
       });
 
       return NextResponse.json({ success: true, data: studioData }, { headers: noCacheHeaders });
+    }
+
+    if (searchParams.get('home') === '1') {
+      const ids = searchParams.has('ids') ? parseHomeIds(searchParams.get('ids')) : null;
+      if (searchParams.has('ids') && !ids) return NextResponse.json({ error: 'Invalid video IDs' }, { status: 400 });
+      const feed = await loadHomeFeed(sql, cookieStore, userId, {
+        includePlaylists: !ids, homeCategory: searchParams.get('category') || 'all', ids,
+      });
+      return NextResponse.json({ ...feed, viewerId: userId }, { headers: noCacheHeaders });
     }
 
     const includePlaylists = searchParams.get('includePlaylists') === '1';

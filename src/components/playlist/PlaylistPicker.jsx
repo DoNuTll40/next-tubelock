@@ -2,7 +2,6 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import {
-  Check,
   ChevronDown,
   Clock,
   Globe,
@@ -43,11 +42,7 @@ export function PlaylistChoice({ playlist, checked, disabled, compact = false, o
         checked={checked}
         disabled={disabled}
         onChange={onChange}
-        className="peer sr-only"
       />
-      <span className="grid size-5 shrink-0 place-items-center rounded border border-[#8C857B] peer-checked:border-[#FF7A00] peer-checked:bg-[#FF7A00] peer-focus-visible:ring-2 peer-focus-visible:ring-[#FF7A00] peer-focus-visible:ring-offset-2 dark:border-white/35" aria-hidden="true">
-        {checked && <Check className="size-3.5 text-white" strokeWidth={3} />}
-      </span>
       {KindIcon && <KindIcon className="size-4 shrink-0 text-[#6C655D] dark:text-[#AAAAAA]" aria-hidden="true" />}
       <span className="min-w-0 flex-1 truncate font-medium" title={playlist.title}>{playlist.title}</span>
       <span className="flex shrink-0 items-center gap-1 text-xs text-[#6C655D] dark:text-[#AAAAAA]" title={label}>

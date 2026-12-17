@@ -1,19 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { BellRing, Check, Smartphone } from 'lucide-react';
+import { BellRing, Smartphone } from 'lucide-react';
 import { pushGroups, pushKinds } from '@/lib/pushKinds';
-
-function RoundCheckbox(props) {
-  return (
-    <span className="relative inline-flex shrink-0">
-      <input type="checkbox" {...props}
-        className="peer size-5 cursor-pointer appearance-none rounded-full border border-current/40 transition-colors checked:border-brand checked:bg-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed forced-colors:appearance-auto" />
-      <Check aria-hidden="true" strokeWidth={3.2}
-        className="pointer-events-none absolute inset-0 m-auto size-3.5 text-[#201409] opacity-0 peer-checked:opacity-100 forced-colors:hidden" />
-    </span>
-  );
-}
 
 async function deviceRequest(action, subscription, kinds, preview) {
   const response = await fetch('/api/notifications/push', {
@@ -104,12 +93,12 @@ export default function PushSettings() {
           <legend className="px-1 text-xs font-bold">ความเป็นส่วนตัว</legend>
           <label className="flex min-h-10 cursor-pointer items-center justify-between">
             แสดงรายละเอียด
-            <RoundCheckbox checked={!!device.showDetails}
+            <input type="checkbox" checked={!!device.showDetails}
               onChange={event => save(device.kinds, event.target.checked, false)} />
           </label>
           <label className="flex min-h-10 items-center justify-between has-disabled:opacity-50">
             แสดงภาพปกวิดีโอ
-            <RoundCheckbox disabled={!device.showDetails} checked={!!device.showPoster}
+            <input type="checkbox" disabled={!device.showDetails} checked={!!device.showPoster}
               onChange={event => save(device.kinds, true, event.target.checked)} />
           </label>
           <p className="text-xs leading-5 text-[#666] dark:text-[#bbb]">{device.showDetails
@@ -122,7 +111,7 @@ export default function PushSettings() {
           return (
             <label key={label} className="flex min-h-11 cursor-pointer items-center justify-between gap-3 border-t border-black/5 dark:border-white/10">
               {label}
-              <RoundCheckbox disabled={busy} checked={checked}
+              <input type="checkbox" disabled={busy} checked={checked}
                 onChange={() => save(checked ? device.kinds.filter(kind => !kinds.includes(kind)) : [...device.kinds, ...kinds])} />
             </label>
           );
