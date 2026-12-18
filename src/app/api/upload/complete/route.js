@@ -270,8 +270,17 @@ export async function POST(request) {
     }
     const finalVisibility = normalizeVideoVisibility(visibility);
 
-    // Handle manual subtitle upload if provided
-    const hasManualSub = subtitleMode === 'manual' && (manualSubtitleSrt || manualSubtitleVtt);
+    // SQL CASE WHEN needs a boolean. Keep subtitle text in the value parameters only.
+    const hasManualSub = subtitleMode === 'manual';
+    if (hasManualSub && (
+      typeof manualSubtitleSrt !== 'string' || typeof manualSubtitleVtt !== 'string' ||
+      (!manualSubtitleSrt.trim() && !manualSubtitleVtt.trim())
+    )) {
+      return NextResponse.json(
+        { success: false, error: 'ไม่พบข้อความในไฟล์คำบรรยาย กรุณาเลือกไฟล์ .SRT หรือ .VTT อีกครั้ง' },
+        { status: 400 },
+      );
+    }
     const rawDurNum = Number(clientMeta?.duration || 0);
     const safeDuration = Number.isFinite(rawDurNum) && rawDurNum > 0 ? Math.floor(rawDurNum) : 0;
     const rawFpsNum = Number(clientMeta?.fps || 0);
