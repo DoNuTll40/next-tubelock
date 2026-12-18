@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { getMediaBufferAhead } from '@/lib/hiResAudio.mjs';
-import { samplePlaybackFrames } from '@/lib/playbackFrames.mjs';
+import { diagnosePlayback, samplePlaybackFrames } from '@/lib/playbackFrames.mjs';
 import { getHlsTrackColorInfo, isHdrLevel } from '@/lib/playerQuality.mjs';
 import { encodeVideoSlug } from '@/lib/videoUtils';
 import styles from './PlayerStatsModal.module.css';
@@ -57,6 +57,7 @@ export default function PlayerStatsModal({
   hlsRef,
   hlsNetworkActivityRef,
   containerRef,
+  ambientEnabled = false,
   hasTopBar = false,
   isMobileView = false,
   displayBelow = false,
@@ -118,7 +119,30 @@ export default function PlayerStatsModal({
 
     let inView = true;
     let previousFrames = samplePlaybackFrames(v);
-    const resetFps = () => { previousFrames = null; };
+    let lastHeight = v.videoHeight;
+    let waiting = false;
+    let tasks = null;
+    let longest = 0;
+    const collect = entries => {
+      for (const entry of entries) {
+        if (previousFrames?.time != null && entry.startTime >= previousFrames.time) {
+          longest = Math.max(longest, entry.duration);
+        }
+      }
+    };
+    if (isMobileView && window.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) {
+      tasks = new PerformanceObserver(list => collect(list.getEntries()));
+      tasks.observe({ type: 'longtask' });
+    }
+    const onWaiting = () => { waiting = true; };
+    const resetFps = () => {
+      previousFrames = null;
+      waiting = false;
+      longest = 0;
+    };
+    v.addEventListener('waiting', onWaiting);
+    v.addEventListener('ratechange', resetFps);
+    v.addEventListener('emptied', resetFps);
     v.addEventListener('pause', resetFps);
     v.addEventListener('seeking', resetFps);
     document.addEventListener('visibilitychange', resetFps);
@@ -155,7 +179,7 @@ export default function PlayerStatsModal({
       const hiResBufferHealth = isHiResActive ? getMediaBufferAhead(audio, v.currentTime) : 0;
 
       const frames = samplePlaybackFrames(v, previousFrames);
-      previousFrames = frames;
+      const baseline = previousFrames;
       const { dropped, total } = frames;
 
       const isHls = src?.startsWith('blob:') || src?.includes('.m3u8') || src?.includes('playlist');
@@ -181,6 +205,20 @@ export default function PlayerStatsModal({
         bandwidthBps = navigator.connection.downlink * 1000 * 1000;
       }
       const connectionSpeedKbps = bandwidthBps > 0 ? Math.round(bandwidthBps / 1000) : null;
+      if (tasks) collect(tasks.takeRecords());
+      const diagnostic = isMobileView ? diagnosePlayback(baseline, frames, {
+        at: Number(v.currentTime.toFixed(2)), height: v.videoHeight, codec: activeCodec,
+        rate: v.playbackRate, ambient: ambientEnabled, hdr: isHdrLevel(currentLevel),
+        buffer: Number(bufferHealth.toFixed(2)), waiting: waiting || v.readyState < 3,
+        switched: Boolean(lastHeight && lastHeight !== v.videoHeight),
+        longTaskMs: tasks ? Math.round(longest) : null,
+        kbps: hls?.bandwidthEstimate > 0 ? connectionSpeedKbps : null,
+        bitrate: videoBitrateKbps, loadedKB: activity?.history?.at(-1) ?? null,
+      }) : null;
+      previousFrames = frames;
+      lastHeight = v.videoHeight;
+      waiting = false;
+      longest = 0;
       const sample = { connectionSpeedKbps, bufferHealth };
 
       const activeAudioEl = isHiResActive && audio ? audio : v;
@@ -195,6 +233,10 @@ export default function PlayerStatsModal({
         bufferHealth,
         hiResBufferHealth,
         realtimeFps: frames.fps,
+        diagnostic,
+        dropEvents: diagnostic?.dropped
+          ? [...(prev.dropEvents || []).slice(-14), diagnostic]
+          : prev.dropEvents,
         droppedFrames: dropped,
         totalFrames: total,
         dropRate,
@@ -217,11 +259,15 @@ export default function PlayerStatsModal({
     return () => {
       clearInterval(interval);
       observer?.disconnect();
+      tasks?.disconnect();
+      v.removeEventListener('waiting', onWaiting);
+      v.removeEventListener('ratechange', resetFps);
+      v.removeEventListener('emptied', resetFps);
       v.removeEventListener('pause', resetFps);
       v.removeEventListener('seeking', resetFps);
       document.removeEventListener('visibilitychange', resetFps);
     };
-  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef]);
+  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef, isMobileView, ambientEnabled]);
 
   const displayVideoId = useMemo(() => {
     if (videoSlug && videoSlug !== 'undefined' && videoSlug !== 'null') return videoSlug;
@@ -303,6 +349,10 @@ export default function PlayerStatsModal({
       ...(isHiResActive ? [`Hi-Res Buffer: ${stats.hiResBufferHealth.toFixed(2)} s`] : []),
       `Live FPS: ${realtimeFps} / ${fps || 30} fps`,
       `Date: ${stats.date || new Date().toString()}`,
+      ...(isMobileView ? [
+        'Recent drops (media seconds, newest last, null = unavailable):',
+        ...(stats.dropEvents || []).map(event => JSON.stringify(event)),
+      ] : []),
     ].join('\n');
 
     try {
@@ -320,7 +370,16 @@ export default function PlayerStatsModal({
   const fpsTone = isPlaying && currentFpsNumber > 0 && currentFpsNumber < targetFpsNumber - 4 ? 'low' : undefined;
   const viewportLabel = `${stats.viewport.replace('x', '×')}@${stats.dpr}×`;
   const droppedLabel = `${stats.droppedFrames ?? '—'}/${stats.totalFrames ?? '—'} (${stats.dropRate})`;
-  const droppedTone = stats.droppedFrames > 10 ? 'low' : undefined;
+  const live = stats.diagnostic;
+  const last = stats.dropEvents?.at(-1);
+  const droppedTone = (isMobileView ? live?.dropped : stats.droppedFrames > 10) ? 'low' : undefined;
+  const liveLabel = live?.total ? `+${live.dropped}/${live.total} (${live.percent}%)`
+    : stats.droppedFrames == null && hasSample ? 'ไม่รองรับ' : '—';
+  const lastTime = last ? `${Math.floor(last.at / 60)}:${String(Math.floor(last.at % 60)).padStart(2, '0')}` : '';
+  const diagnosis = live?.dropped ? live.signal
+    : live?.waiting ? live.signal
+    : last ? `${lastTime} · ตก ${last.dropped} · ${last.signal}`
+    : live?.total ? 'ยังไม่พบเฟรมตก' : 'รอข้อมูลขณะเล่น';
   const audioLabel = audioDisplay.text.replace(' Surround', '').replace(' (Lossless)', '');
   const currentResolution = `${stats.currentRes}@${targetFpsNumber}`;
   const optimalResolution = `${stats.optimalRes}@${targetFpsNumber}`;
@@ -352,7 +411,8 @@ export default function PlayerStatsModal({
     ['Video Bitrate', bitrateLabel],
     ...hiResRows,
     audioRow,
-    dateRow,
+    ['รอบล่าสุด', liveLabel, droppedTone],
+    ['วิเคราะห์', diagnosis, droppedTone],
   ] : [
     idRow,
     ['Viewport / Dropped', hasSample ? `${viewportLabel} · ${droppedLabel}` : '—', droppedTone],
@@ -390,7 +450,7 @@ export default function PlayerStatsModal({
         <div className={styles.actions}>
           {isMobileView && stats.isHeavyCodec && (
             <span className={styles.compactWarning} aria-label={av1Warning} title={av1Warning}>
-              <AlertTriangle aria-hidden="true" /> AV1 · CPU
+              <AlertTriangle aria-hidden="true" /> AV1
             </span>
           )}
           <button
@@ -412,7 +472,7 @@ export default function PlayerStatsModal({
       <div>
         <dl className={styles.rows}>
           {rows.map(([label, value, tone, metric]) => (
-            <div key={label} data-wide={Boolean(metric) || label === 'Video ID / sCPN' || label === 'Audio' || label === 'Date' || undefined}>
+            <div key={label} data-wide={Boolean(metric) || label === 'Video ID / sCPN' || label === 'Audio' || label === 'Date' || label === 'วิเคราะห์' || label === 'รอบล่าสุด' || undefined}>
               <dt>{label}</dt>
               <dd data-tone={tone} className={metric ? styles.graphCell : undefined}>
                 {metric && (

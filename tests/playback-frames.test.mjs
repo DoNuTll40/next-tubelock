@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { samplePlaybackFrames } from '../src/lib/playbackFrames.mjs';
+import { diagnosePlayback, samplePlaybackFrames } from '../src/lib/playbackFrames.mjs';
 
 function makeVideo(total, dropped) {
   return {
@@ -63,4 +63,34 @@ test('legacy counters supply both counts and missing metrics stay unknown', () =
   assert.equal(missing.fps, null);
   assert.equal(missing.total, null);
   assert.equal(missing.dropped, null);
+});
+
+test('diagnosis uses fresh drops only and records concurrent signals', () => {
+  const prev = samplePlaybackFrames(makeVideo(500, 100), null, 0);
+  const frames = samplePlaybackFrames(makeVideo(560, 106), prev, 1000);
+  const event = diagnosePlayback(prev, frames, { buffer: 8, rate: 1, longTaskMs: 123, switched: true });
+  assert.equal(event.dropped, 6);
+  assert.equal(event.percent, 10);
+  assert.equal(event.fps, 54);
+  assert.match(event.signal, /123ms/);
+  assert.match(event.signal, /เปลี่ยนคุณภาพ/);
+  const stable = samplePlaybackFrames(makeVideo(620, 106), frames, 2000);
+  assert.equal(diagnosePlayback(frames, stable, { buffer: 10, rate: 1 }).dropped, 0);
+  assert.equal(diagnosePlayback(null, prev, {}), null);
+});
+
+test('low buffer and throughput are distinct from healthy buffering or unavailable metrics', () => {
+  const prev = samplePlaybackFrames(makeVideo(10, 0), null, 0);
+  const frames = samplePlaybackFrames(makeVideo(80, 8), prev, 1400);
+  const metrics = { rate: 2, kbps: 6000, bitrate: 4000, longTaskMs: null };
+  const low = diagnosePlayback(prev, frames, { ...metrics, buffer: 0.2 });
+  assert.match(low.signal, /บัฟเฟอร์ต่ำ/);
+  assert.match(low.signal, /บิตเรต/);
+  assert.match(low.signal, /400ms/);
+  const full = diagnosePlayback(prev, frames, { ...metrics, buffer: 10 });
+  assert.doesNotMatch(full.signal, /บิตเรต|งานหน้าเว็บ/);
+  const stalled = diagnosePlayback(prev, samplePlaybackFrames(makeVideo(10, 0), prev, 1000),
+    { waiting: true, rate: 1, buffer: 0 });
+  assert.equal(stalled.percent, null);
+  assert.equal(stalled.dropped, 0);
 });

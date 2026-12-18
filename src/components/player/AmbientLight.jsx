@@ -45,7 +45,6 @@ export default function AmbientLight({
   const canvasRef1 = useRef(null);
   const activeLayerRef = useRef(0);
   const lastKeyRef = useRef('');
-  const imageCacheRef = useRef(new Map());
   const canUseDirectVideoRef = useRef(true);
   const corsCheckedRef = useRef(false);
 
@@ -120,29 +119,19 @@ export default function AmbientLight({
     return null;
   }, [storyboard]);
 
-  const loadImage = (url) => {
-    if (imageCacheRef.current.has(url)) {
-      return Promise.resolve(imageCacheRef.current.get(url));
-    }
-    return new Promise((resolve, reject) => {
+  const loadImage = (url) =>
+    new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        imageCacheRef.current.set(url, img);
-        resolve(img);
-      };
+      img.onload = () => resolve(img);
       img.onerror = () => {
         const fallbackImg = new Image();
-        fallbackImg.onload = () => {
-          imageCacheRef.current.set(url, fallbackImg);
-          resolve(fallbackImg);
-        };
+        fallbackImg.onload = () => resolve(fallbackImg);
         fallbackImg.onerror = reject;
         fallbackImg.src = url;
       };
       img.src = url;
     });
-  };
 
   const drawToNextCanvas = (drawCallback) => {
     const nextIdx = activeLayerRef.current === 0 ? 1 : 0;
@@ -171,6 +160,10 @@ export default function AmbientLight({
     }
 
     let disposed = false;
+    // Videos can share this player for hours. Retain only the current sheet,
+    // including its in-flight request, for the lifetime of this effect.
+    let sheet = null;
+    let revision = 0;
 
     const updateAmbient = async (forceInitial = false) => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -188,6 +181,7 @@ export default function AmbientLight({
         return;
       }
 
+      const request = ++revision;
       // 1. ดึงจาก <video> โดยตรงเฉพาะคลิปความละเอียดต่ำกว่า 1080p และไม่ใช่ HDR
       //    สำหรับ 1080p / 2K / 4K / HDR ให้ข้ามไปใช้ Storyboard/Poster แทนเพื่อป้องกัน GPU Readback stall (drop frames)
       //    และรักษา Hardware HDR Overlay บน Windows DX11 / Android SurfaceFlinger ให้ทำงานเต็มประสิทธิภาพ
@@ -199,6 +193,7 @@ export default function AmbientLight({
       );
       const avoidVideoReadback =
         preferStoryboardOnly ||
+        (isMobileView && Boolean(storyboard?.cuesSD?.length || storyboard?.cues?.length)) ||
         (hasStoryboardOrPoster && (video.videoWidth >= 1920 || video.videoHeight >= 1080));
 
       if (!avoidVideoReadback && canUseDirectVideoRef.current && video.readyState >= 2 && video.videoWidth > 0) {
@@ -233,8 +228,9 @@ export default function AmbientLight({
       if (tileKey === lastKeyRef.current) return;
 
       try {
-        const img = await loadImage(tile.url);
-        if (disposed) return;
+        if (sheet?.url !== tile.url) sheet = { url: tile.url, image: loadImage(tile.url) };
+        const img = await sheet.image;
+        if (disposed || request !== revision || document.hidden) return;
         const ok = drawToNextCanvas((ctx, w, h) => {
           if (tile.isSprite) {
             const tileW = img.naturalWidth / tile.cols;
@@ -278,7 +274,7 @@ export default function AmbientLight({
           lastKeyRef.current = tileKey;
         }
       } catch (e) {
-        // ข้ามหากโหลดรูปไม่สำเร็จ
+        if (request === revision) sheet = null;
       }
     };
 
@@ -307,7 +303,7 @@ export default function AmbientLight({
       video?.removeEventListener('seeked', onPlayOrSeek);
       video?.removeEventListener('loadeddata', onLoaded);
     };
-  }, [isEnabled, isBackdrop, aspectRatio, videoRef, storyboard, resolveTile, poster, preferStoryboardOnly]);
+  }, [isEnabled, isBackdrop, aspectRatio, videoRef, storyboard, resolveTile, poster, preferStoryboardOnly, isMobileView]);
 
   if (!isEnabled) return null;
 

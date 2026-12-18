@@ -419,8 +419,9 @@ export default function VideoPlayer({
   const effectiveFullscreen = isFullscreen || isMobileLandscape;
 
   useEffect(() => {
-    onFullscreenChange?.(isFullscreen);
-  }, [isFullscreen, onFullscreenChange]);
+    // Landscape phones use the fullscreen backdrop even without the Fullscreen API.
+    onFullscreenChange?.(effectiveFullscreen);
+  }, [effectiveFullscreen, onFullscreenChange]);
 
   useEffect(() => {
     if (typeof document === 'undefined' || !isActive || !isMobileLandscape) return;
@@ -3789,6 +3790,7 @@ export default function VideoPlayer({
           video={video}
           hlsRef={hlsInstanceRef}
           hlsNetworkActivityRef={hlsNetworkActivityRef}
+          ambientEnabled={effectiveFullscreen ? showInnerAmbientBackdrop : ambientMode && !isMiniplayer}
           containerRef={containerRef}
           hasTopBar={topBarVisible}
           isMobileView={isMobileView}

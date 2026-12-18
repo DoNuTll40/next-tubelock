@@ -20,3 +20,29 @@ export function samplePlaybackFrames(video, previous = null, now = performance.n
   }
   return sample;
 }
+
+// Correlations over one visible playback interval, not CPU/GPU attribution.
+export function diagnosePlayback(previous, frames, context) {
+  if (frames.fps == null || previous?.time == null) return null;
+  const dropped = frames.dropped - previous.dropped;
+  const total = frames.total - previous.total;
+  const elapsedMs = Math.round(frames.time - previous.time);
+  const { waiting, buffer, kbps, bitrate, longTaskMs, switched, rate } = context;
+  const signals = [];
+  if (waiting || buffer < 0.5 * rate) {
+    signals.push(buffer < 0.5 * rate ? 'บัฟเฟอร์ต่ำ' : 'รอข้อมูล');
+    if (kbps > 0 && bitrate > 0 && kbps < bitrate * rate) signals.push('ความเร็วโหลดต่ำกว่าบิตเรต');
+  }
+  if (switched) signals.push('เปลี่ยนคุณภาพ');
+  if (longTaskMs >= 50) signals.push(`งานหน้าเว็บ ${Math.round(longTaskMs)}ms`);
+  if (elapsedMs > 1250) signals.push(`จับเวลาช้า ${elapsedMs - 1000}ms`);
+  if (rate > 1) signals.push(`เล่น ${rate}×`);
+  if (!signals.length && dropped) {
+    signals.push(buffer >= 2 * rate ? 'บัฟเฟอร์พอ · ลองลดความละเอียด' : 'ยังระบุสาเหตุไม่ได้');
+  }
+  return {
+    ...context, elapsedMs, dropped, total, fps: Number(frames.fps.toFixed(1)),
+    percent: total ? Number((100 * dropped / total).toFixed(1)) : null,
+    signal: signals.join(' · '),
+  };
+}
