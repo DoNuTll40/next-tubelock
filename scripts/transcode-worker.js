@@ -2422,7 +2422,7 @@ async function runSdSlice(ctx, shard) {
         keyframes: buildHlsKeyframeArgs(meta, true),
         toneMap: meta.isHdr ? ',' + buildHdrToSdrToneMapChain(meta) : '',
     });
-    const label = 'SD + Storyboard ' + shard.label;
+    const label = (plan.storyboardArgs ? 'SD HLS ' : 'SD + Storyboard ') + shard.label;
     await logger.log(label + ' • ' + formatTime(shard.startSec) + '–' + formatTime(shard.startSec + plan.seconds));
     let lastUpdate = 0;
     const completed = Number(process.env.SD_COMPLETED || 0);
@@ -2437,6 +2437,9 @@ async function runSdSlice(ctx, shard) {
     }, label, plan.seconds, { cwd: hlsOutputDir });
     if (meta.hasAudio) {
         for (const { name } of plan.qualities) await assertAudioSamples(path.join(hlsOutputDir, name + '.m3u8'), name);
+    }
+    if (plan.storyboardArgs) {
+        await runFFmpeg(plan.storyboardArgs, null, 'Storyboard HD ' + shard.label, plan.seconds, { cwd: hlsOutputDir });
     }
     const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID);
     if (shard.index === 0 && SD_GROUP !== 'standard') {

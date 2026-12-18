@@ -25,6 +25,7 @@ test('SD slices produce continuous HLS and numbered storyboard sheets at the 500
     const shard = { count: 2, index, startSec: index * 500, endSec: index ? null : 500 };
     const plan = sdSliceArgs({ group, input, meta, shard, toneMap: '', audio: ['-c:a','aac'], keyframes: ['-g','8'] });
     run(dir, plan.args);
+    if (plan.storyboardArgs) run(dir, plan.storyboardArgs);
     for (const file of stageSdSlice(dir, plan, shard, meta, 'run')) {
       fs.copyFileSync(path.join(dir, file), path.join(root, file), fs.constants.COPYFILE_EXCL);
     }
@@ -55,4 +56,17 @@ test('SD slices produce continuous HLS and numbered storyboard sheets at the 500
     assert.match(fs.readFileSync(path.join(root, playlist), 'utf8'), /#EXT-X-DISCONTINUITY/);
     assert.match(run(root, ['-i',playlist,'-map','0:v','-map','0:a','-progress','pipe:1','-f','null','-']), /frame=1016\b/);
   }
+});
+
+test('4000s standard cut bounds each HLS output independently of 32 HD tiles', () => {
+  const plan = sdSliceArgs({
+    group: 'standard', input: 'local.mp4', toneMap: '', audio: ['-c:a','aac'], keyframes: ['-g','60'],
+    meta: { duration: 7491, srcWidth: 1920, srcHeight: 1080, videoBitrate: 4097000, hasAudio: true },
+    shard: { index: 0, count: 2, startSec: 0, endSec: 4000 },
+  });
+  assert.equal(plan.args.includes('-frames:v'), false);
+  assert.equal(plan.args.filter(arg => arg === '-t').length, 3);
+  assert.equal(plan.sprites.length, 32);
+  assert.equal(plan.storyboardArgs[plan.storyboardArgs.indexOf('-frames:v') + 1], '32');
+  assert.equal(plan.storyboardArgs.includes('hls'), false);
 });

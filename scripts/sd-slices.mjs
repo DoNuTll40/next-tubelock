@@ -20,7 +20,13 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   const sheets = [['sd','160:90',10,3], ['hd','320:180',5,2]]
     .filter(([label]) => !group || label === (group === 'preview' ? 'sd' : 'hd'));
   const outputs = [];
-  const filters = ['[0:v]split=' + (tiers.length + sheets.length) + tiers.map(t => '[v' + t + ']').join('') + sheets.map(([label]) => '[' + label + ']').join('')];
+  // A tile has a 125s clock. Keep its frame limit and progress clock out of
+  // bounded standard HLS cuts. Both passes use the same local source and seek.
+  const separate = group === 'standard' && endSec != null;
+  const sharedSheets = separate ? [] : sheets;
+  const filters = ['[0:v]split=' + (tiers.length + sharedSheets.length) + tiers.map(t => '[v' + t + ']').join('') + sharedSheets.map(([label]) => '[' + label + ']').join('')];
+  const sheetFilters = separate ? [] : filters;
+  const sheetOutputs = separate ? [] : outputs;
   const qualities = tiers.map(tier => {
     const name = tier + 'p';
     const dims = getRenditionDimensions(width, height, tier);
@@ -34,6 +40,8 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
       ...(Number.isFinite(profile.crf) ? ['-crf', String(profile.crf)] : ['-b:v', plan.bitrateK + 'k']),
       '-maxrate', plan.maxrateK + 'k', '-bufsize', plan.bufsizeK + 'k',
       ...(isHdr ? ['-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv'] : []),
+      ...(separate && !keyframes.includes('-fps_mode') ? ['-fps_mode', 'cfr'] : []),
+      ...(separate ? ['-t', String(seconds)] : []),
       ...audio, '-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_flags','independent_segments',
       ...(isHdr ? ['-hls_segment_type','fmp4','-avoid_negative_ts','disabled',
         '-hls_segment_options','movflags=+negative_cts_offsets',
@@ -48,14 +56,18 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
     const span = grid * grid * 5;
     const first = 1 + startSec / span;
     const count = Math.ceil(seconds / span);
-    filters.push(`[${label}]fps=1/5:round=up,scale=${size}${toneMap},format=yuvj420p,tile=${grid}x${grid}[o${label}]`);
-    outputs.push('-map', '[o' + label + ']', '-fps_mode', 'passthrough', '-q:v', String(quality),
+    sheetFilters.push(`[${separate ? '0:v' : label}]fps=1/5:round=up,scale=${size}${toneMap},format=yuvj420p,tile=${grid}x${grid}[o${label}]`);
+    sheetOutputs.push('-map', '[o' + label + ']', '-fps_mode', 'passthrough', '-q:v', String(quality),
       '-frames:v', String(count), '-start_number', String(first), 'sprite_' + label + '_%03d.jpg');
     for (let i = first; i < first + count; i++) sprites.push(`sprite_${label}_${String(i).padStart(3, '0')}.jpg`);
   }
-  const args = ['-y', '-xerror', '-ss', String(startSec), ...(endSec == null ? [] : ['-t', String(seconds)]),
-    '-i', input, '-filter_complex', filters.join(';'), ...outputs];
-  return { args, qualities, seconds, sprites };
+  const seek = ['-y', '-xerror', '-ss', String(startSec)];
+  const limit = endSec == null ? [] : ['-t', String(seconds)];
+  const args = [...seek, ...(separate ? [] : limit), '-i', input, '-filter_complex', filters.join(';'), ...outputs];
+  const storyboardArgs = separate
+    ? [...seek, ...limit, '-i', input, '-filter_complex', sheetFilters.join(';'), ...sheetOutputs]
+    : null;
+  return { args, storyboardArgs, qualities, seconds, sprites };
 }
 
 export function stageSdSlice(dir, plan, shard, meta, runId) {
@@ -69,7 +81,9 @@ export function stageSdSlice(dir, plan, shard, meta, runId) {
     const parsed = parseHlsShardManifest(fs.readFileSync(playlist, 'utf8'), {
       qualityName: quality.name, shardIndex: shard.index, shardCount: shard.count, isFmp4: meta.isHdr,
     });
-    if (Math.abs(parsed.totalDurationSec - plan.seconds) > 2) throw Error('Truncated SD shard');
+    const summary = `${quality.name} shard ${shard.index + 1}/${shard.count}: ${parsed.totalDurationSec}s vs expected ${plan.seconds}s (${parsed.segments.length} segments)`;
+    console.log('[SD check]', summary);
+    if (Math.abs(parsed.totalDurationSec - plan.seconds) > 2) throw Error('SD duration mismatch: ' + summary);
     const manifest = { ...parsed, qualityMeta: quality, runId,
       sdTiers: plan.qualities.map(q => q.tier), startSec: shard.startSec, seconds: plan.seconds,
       videoMeta: { duration: meta.duration, resolution: meta.resolutionLabel, fps: meta.fps,
