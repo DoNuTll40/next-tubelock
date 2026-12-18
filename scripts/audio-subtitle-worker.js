@@ -1488,20 +1488,30 @@ async function downloadHlsAudioSource(driveId, folderId, masterName, tempDir, lo
 async function main() {
   const vidNum = Number(VIDEO_ID);
   const jobId = process.env.SUBTITLE_JOB_ID || '';
-  if (!jobId.endsWith('-ai') && !jobId.endsWith('-auto')) {
+  const audioOnly = jobId.endsWith('-audio');
+  if (!audioOnly && !jobId.endsWith('-ai') && !jobId.endsWith('-auto')) {
     console.log('ข้ามงานซับที่ไม่มีรหัสงานจากหน้าอัปโหลด');
     return;
   }
 
   await ensureAudioSubtitleColumns();
-  const [video] = await sql`
-    UPDATE videos
-    SET subtitle_status = 'processing', updated_at = NOW()
-    WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}
-      AND subtitle_status = 'extracting' AND audio_status IN ('extracting', 'ready')
-    RETURNING id, title, raw_file_name, onedrive_folder_id, master_playlist_path,
-      COALESCE(source_language, '') AS source_language
-  `;
+  const [video] = audioOnly
+    ? await sql`
+      UPDATE videos
+      SET updated_at = NOW()
+      WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}
+        AND audio_status = 'extracting'
+      RETURNING id, title, raw_file_name, onedrive_folder_id, master_playlist_path,
+        COALESCE(source_language, '') AS source_language
+    `
+    : await sql`
+      UPDATE videos
+      SET subtitle_status = 'processing', updated_at = NOW()
+      WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}
+        AND subtitle_status = 'extracting' AND audio_status IN ('extracting', 'ready')
+      RETURNING id, title, raw_file_name, onedrive_folder_id, master_playlist_path,
+        COALESCE(source_language, '') AS source_language
+    `;
   if (!video) {
     const [cur] = await sql`
       SELECT subtitle_job_id, subtitle_status, audio_status FROM videos WHERE id = ${vidNum} LIMIT 1
@@ -1520,7 +1530,7 @@ async function main() {
   fs.mkdirSync(tempDir, { recursive: true });
   const logger = createWorkerLogger(sql, vidNum, 'sub', 'เสียง & ซับไตเติล AI');
 
-  if (sourceLangMeta?.isNone) {
+  if (!audioOnly && sourceLangMeta?.isNone) {
     await logger.log('⏭️ ข้ามการสร้างซับอัตโนมัติ (ตั้งค่าภาษาเสียงพูดเป็นไม่มีเสียงพูด)', { toDb: true });
     await sql`
       UPDATE videos
@@ -1537,31 +1547,35 @@ async function main() {
   let currentPhase = 'audio';
 
   try {
-    const primaryModel = sourceLangMeta?.isThai
-      ? TRANSCRIBE_MODEL
-      : `${TRANSCRIBE_MODEL} + ${TRANSLATE_MODEL}`;
-    const langBanner = sourceLangMeta ? ` • ภาษาตั้งต้น: ${sourceLangMeta.label}` : ' • ภาษา: ตรวจอัตโนมัติ';
-    const modeBanner = RESUME_MODE === 'fresh' ? ' • โหมดเริ่มใหม่' : '';
-    await logger.log(`🎬 เริ่มงานสกัดเสียงและสร้างซับไตเติล (วิดีโอ #${vidNum}, โมเดล ${primaryModel}${langBanner}${modeBanner})...`, { toDb: true });
+    if (audioOnly) {
+      await logger.log(`🎵 เริ่มงานสกัดไฟล์เสียง audio.mp3 อย่างเดียว (วิดีโอ #${vidNum} • ไม่บูตเสียงและไม่ส่งให้ AI)...`, { toDb: true });
+    } else {
+      const primaryModel = sourceLangMeta?.isThai
+        ? TRANSCRIBE_MODEL
+        : `${TRANSCRIBE_MODEL} + ${TRANSLATE_MODEL}`;
+      const langBanner = sourceLangMeta ? ` • ภาษาตั้งต้น: ${sourceLangMeta.label}` : ' • ภาษา: ตรวจอัตโนมัติ';
+      const modeBanner = RESUME_MODE === 'fresh' ? ' • โหมดเริ่มใหม่' : '';
+      await logger.log(`🎬 เริ่มงานสกัดเสียงและสร้างซับไตเติล (วิดีโอ #${vidNum}, โมเดล ${primaryModel}${langBanner}${modeBanner})...`, { toDb: true });
 
-    await saveSubtitleMeta(vidNum, {
-      state: 'running',
-      phase: 'audio',
-      model: TRANSCRIBE_MODEL,
-      translateModel: TRANSLATE_MODEL,
-      sourceLanguage: sourceLangMeta?.code || '',
-      sourceLanguageLabel: sourceLangMeta ? sourceLangMeta.label : 'ตรวจอัตโนมัติ',
-      completedChunks: 0,
-      totalChunks: 0,
-      nextChunkIndex: 1,
-      completedDurationSec: 0,
-      totalDurationSec: 0,
-      cuesCount: 0,
-      hasCheckpoint: false,
-      checkpointFile: SUBTITLE_CHECKPOINT_FILE,
-      resumedFromChunk: 0,
-      issue: null,
-    });
+      await saveSubtitleMeta(vidNum, {
+        state: 'running',
+        phase: 'audio',
+        model: TRANSCRIBE_MODEL,
+        translateModel: TRANSLATE_MODEL,
+        sourceLanguage: sourceLangMeta?.code || '',
+        sourceLanguageLabel: sourceLangMeta ? sourceLangMeta.label : 'ตรวจอัตโนมัติ',
+        completedChunks: 0,
+        totalChunks: 0,
+        nextChunkIndex: 1,
+        completedDurationSec: 0,
+        totalDurationSec: 0,
+        cuesCount: 0,
+        hasCheckpoint: false,
+        checkpointFile: SUBTITLE_CHECKPOINT_FILE,
+        resumedFromChunk: 0,
+        issue: null,
+      });
+    }
 
     await logger.log('🔑 กำลังยืนยันตัวตนกับ Microsoft OneDrive...', { toDb: false });
     const driveId = await getUserDriveId();
@@ -1612,27 +1626,40 @@ async function main() {
         sourceOptions = ['-protocol_whitelist', 'file'];
       }
     }
-    await prepareSubtitleAudio({
-      source: audioSource, sourceOptions, seekAudioPath,
-      cachePath: reuseAudio ? null : localAudioPath,
-      durationSec: await probeMediaDuration(audioSource, sourceOptions), logger,
-    });
+    if (!audioOnly || !reuseAudio) {
+      await prepareSubtitleAudio({
+        source: audioSource, sourceOptions,
+        seekAudioPath: audioOnly ? null : seekAudioPath,
+        cachePath: reuseAudio ? null : localAudioPath,
+        durationSec: await probeMediaDuration(audioSource, sourceOptions), logger,
+      });
+    }
     if (audioSource === localVideoPath) await fs.promises.rm(localVideoPath, { force: true });
     if (sourceOptions.length) await fs.promises.rm(path.dirname(audioSource), { recursive: true, force: true });
-    const audioDurationSec = await probeMediaDuration(seekAudioPath) || await probeMediaDuration(localAudioPath);
+    const audioDurationSec = (audioOnly ? 0 : await probeMediaDuration(seekAudioPath)) || await probeMediaDuration(localAudioPath);
     const audioStat = await fs.promises.stat(localAudioPath);
     const audioMB = (audioStat.size / 1048576).toFixed(2);
     if (!reuseAudio) {
-      await logger.log(`⬆️ กำลังบันทึก audio.mp3 (${audioMB} MB) ลง OneDrive ก่อนถอดซับ...`, { toDb: true });
+      await logger.log(
+        audioOnly
+          ? `⬆️ กำลังบันทึก audio.mp3 (${audioMB} MB) ลง OneDrive...`
+          : `⬆️ กำลังบันทึก audio.mp3 (${audioMB} MB) ลง OneDrive ก่อนถอดซับ...`,
+        { toDb: true }
+      );
       await uploadSmallOrChunkedFile(driveId, streamFolderId, 'audio.mp3', localAudioPath, 'audio/mpeg');
     }
 
     await sql`
       UPDATE videos
       SET audio_status = 'ready',
+          subtitle_job_id = CASE WHEN ${audioOnly} THEN '' ELSE subtitle_job_id END,
           updated_at = NOW()
       WHERE id = ${vidNum};
     `;
+    if (audioOnly) {
+      await logger.log(`✅ audio.mp3 (${audioMB} MB) พร้อมใช้งานแล้ว (ข้ามการบูตเสียงและไม่ส่งถอดซับ AI)`, { level: 'success', toDb: true });
+      return;
+    }
     await logger.log(`✅ audio.mp3 (${audioMB} MB) พร้อมถอดซับ`, { level: 'success', toDb: true });
 
     // 3. Generate AI Subtitles via Gemini (Strict gemini-3.5-transcribe ASR with OneDrive Checkpoint + gemini-4-neon Translation)
@@ -1769,6 +1796,21 @@ async function main() {
     );
   } catch (err) {
     console.error('❌ [Audio & Subtitle Worker Error]:', err);
+    if (audioOnly) {
+      await logger.log(`❌ สกัดไฟล์เสียง audio.mp3 ไม่สำเร็จ: ${err.message}`, { level: 'error', toDb: true });
+      try {
+        await sql`
+          UPDATE videos
+          SET audio_status = CASE WHEN audio_status = 'ready' THEN 'ready' ELSE 'failed' END,
+              subtitle_job_id = '',
+              updated_at = NOW()
+          WHERE id = ${vidNum};
+        `;
+      } catch (_) {}
+      void activeDriveId;
+      void activeStreamFolderId;
+      process.exit(1);
+    }
     const errCtx = err?.subtitleContext || {
       phase: currentPhase,
       model: currentPhase === 'translate' ? TRANSLATE_MODEL : TRANSCRIBE_MODEL,

@@ -21,15 +21,22 @@ export async function canReuseSubtitleAudio(file) {
   }
 }
 
-export async function prepareSubtitleAudio({ source, sourceOptions = [], seekAudioPath, cachePath, durationSec, logger }) {
+export async function prepareSubtitleAudio({ source, sourceOptions = [], seekAudioPath = null, cachePath, durationSec, logger }) {
   const audio = filter => ['-map', '0:a:0', '-af', filter, '-ac', '1', '-ar', '16000'];
+  if (!seekAudioPath && !cachePath) return;
   // audio.mp3 is also used for editing and future runs. Never store the boost there.
   await runFFmpegWithProgress([
     '-y', ...sourceOptions, '-i', source,
-    ...audio(speechFilter), '-c:a', 'pcm_s16le', seekAudioPath,
+    ...(seekAudioPath ? [...audio(speechFilter), '-c:a', 'pcm_s16le', seekAudioPath] : []),
     ...(cachePath ? [...audio(sync), '-c:a', 'libmp3lame', '-b:a', '32k', cachePath] : []),
-  ], { durationSec, stepLabel: 'เตรียมเสียงถอดซับ • เพิ่มเสียงเบาสูงสุด 4 dB และจำกัดพีค', logger });
-  await assertAudioSamples(seekAudioPath, 'subtitle WAV');
+  ], {
+    durationSec,
+    stepLabel: seekAudioPath
+      ? 'เตรียมเสียงถอดซับ • เพิ่มเสียงเบาสูงสุด 4 dB และจำกัดพีค'
+      : 'สกัดไฟล์เสียง audio.mp3 (ไม่บูตเสียง)',
+    logger,
+  });
+  if (seekAudioPath) await assertAudioSamples(seekAudioPath, 'subtitle WAV');
   if (cachePath) await assertAudioSamples(cachePath, 'new audio.mp3');
 }
 

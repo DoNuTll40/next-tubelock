@@ -22,6 +22,18 @@ test('reject a header-only MP3 and reuse its validated replacement', {
   assert.equal(await canReuseSubtitleAudio(cachePath), true);
 });
 
+test('audio-only mode extracts unboosted audio.mp3 without creating boosted WAV', {
+  skip: spawnSync('ffmpeg', ['-version']).status !== 0,
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audio-only-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cachePath = path.join(dir, 'audio.mp3');
+  const source = path.join(dir, 'pcm.wav');
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','sine=d=1','-ar','48000','-ac','2',source]);
+  await prepareSubtitleAudio({ source, seekAudioPath: null, cachePath });
+  assert.equal(await canReuseSubtitleAudio(cachePath), true);
+});
+
 const rate = 16000;
 function decode(file) {
   const bytes = execFileSync('ffmpeg', [

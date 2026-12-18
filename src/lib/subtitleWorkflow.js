@@ -87,9 +87,11 @@ async function findRun(github, video) {
 export async function markSubtitleDispatchFailed(sql, videoId, jobId, previousAudioStatus) {
   await sql`
     UPDATE videos
-    SET subtitle_status = 'failed',
-        audio_status = ${previousAudioStatus === 'ready' ? 'ready' : 'failed'}
-    WHERE id = ${videoId} AND subtitle_job_id = ${jobId} AND subtitle_status = 'extracting'
+    SET subtitle_status = CASE WHEN subtitle_status = 'extracting' THEN 'failed' ELSE subtitle_status END,
+        audio_status = ${previousAudioStatus === 'ready' ? 'ready' : 'failed'},
+        subtitle_job_id = CASE WHEN subtitle_status <> 'extracting' THEN '' ELSE subtitle_job_id END
+    WHERE id = ${videoId} AND subtitle_job_id = ${jobId}
+      AND (subtitle_status = 'extracting' OR audio_status = 'extracting')
   `;
 }
 
@@ -129,7 +131,7 @@ export async function reconcileSubtitleWorkflow(sql, video, { cancel = false } =
   const subtitleStatus = cancel || run?.conclusion === 'cancelled' ? 'cancelled' : 'failed';
   const [updated] = await sql`
     UPDATE videos v
-    SET subtitle_status = ${subtitleStatus},
+    SET subtitle_status = CASE WHEN subtitle_status IN ('extracting', 'processing') THEN ${subtitleStatus} ELSE subtitle_status END,
         audio_status = CASE WHEN audio_status = 'extracting' THEN ${subtitleStatus} ELSE audio_status END,
         updated_at = NOW()
     WHERE id = ${video.id}

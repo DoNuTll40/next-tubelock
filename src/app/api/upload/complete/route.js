@@ -357,21 +357,61 @@ export async function POST(request) {
       }, { status: 503 });
     }
 
-    // Claim subtitle generation once, during initial upload completion (skip if source language is 'none').
-    const shouldDispatchAudioSub =
+    // Claim audio/subtitle generation once during initial upload completion.
+    // Manual subtitles and 'none' source language still extract audio.mp3 without boost or AI transcription.
+    const shouldDispatchAiSub =
       currentVideo.status === 'UPLOADING' && !hasManualSub &&
       !selectedLangMeta.isNone &&
       currentVideo.subtitle_status !== 'ready' &&
       !isSubtitleWorkflowActive(currentVideo);
+    const shouldDispatchAudioOnly =
+      currentVideo.status === 'UPLOADING' &&
+      (hasManualSub || selectedLangMeta.isNone) &&
+      currentVideo.audio_status !== 'ready' &&
+      !isSubtitleWorkflowActive(currentVideo);
 
     let dispatchedAudioSub = false;
-    if (selectedLangMeta.isNone && !hasManualSub && currentVideo.status === 'UPLOADING') {
-      await appendWorkerLog(sql, videoId, {
-        source: 'subtitles',
-        label: 'Audio & Sub',
-        message: '⏭️ ข้ามการสร้างซับอัตโนมัติ (ตั้งค่าภาษาเสียงพูดเป็นไม่มีเสียงพูด)',
-      });
-    } else if (shouldDispatchAudioSub) {
+    if (shouldDispatchAudioOnly) {
+      const audioJobId = `${Date.now()}-${randomUUID()}-audio`;
+      const skipReason = hasManualSub ? 'ใช้ไฟล์ซับที่อัปโหลดเอง' : 'ตั้งค่าภาษาเสียงพูดเป็นไม่มีเสียงพูด';
+      try {
+        const claimedAudio = await sql`
+          UPDATE videos
+          SET audio_status = 'extracting',
+              subtitle_job_id = ${audioJobId},
+              updated_at = NOW()
+          WHERE id = ${videoId} AND (${admin} OR user_id = ${userId})
+            AND COALESCE(subtitle_job_id, '') = ''
+            AND COALESCE(audio_status, '') NOT IN ('extracting', 'ready')
+          RETURNING id;
+        `;
+        if (claimedAudio.length) {
+          await triggerGitHubWorkflow('extract-audio-subtitles.yml', {
+            job_id: audioJobId,
+            video_id: String(videoId),
+            raw_file_name: String(finalRawFileName),
+            source_language: String(finalSourceLanguage),
+            custom_prompt: '',
+          });
+          dispatchedAudioSub = true;
+          await appendWorkerLog(sql, videoId, {
+            source: 'subtitles',
+            label: 'Audio & Sub',
+            message: `🎵 ส่งคำสั่งสกัดไฟล์เสียง audio.mp3 อย่างเดียวเข้าคิว GitHub Actions (${skipReason} • ไม่บูตเสียงและไม่ส่งถอดซับ AI)`,
+          });
+        }
+      } catch (audioErr) {
+        await markSubtitleDispatchFailed(sql, videoId, audioJobId, currentVideo.audio_status)
+          .catch((error) => console.warn('[Audio-only dispatch status]', error.message));
+        console.warn('[Auto-dispatch Audio-only Warning]:', audioErr);
+        await appendWorkerLog(sql, videoId, {
+          source: 'subtitles',
+          label: 'Audio & Sub',
+          level: 'warn',
+          message: '⚠️ ส่งคำสั่งสกัดไฟล์เสียง audio.mp3 ไม่สำเร็จ',
+        });
+      }
+    } else if (shouldDispatchAiSub) {
       const requestedAi = subtitleMode === 'requested-ai';
       const subtitleJobId = `${Date.now()}-${randomUUID()}-${requestedAi ? 'ai' : 'auto'}`;
       const primarySubtitleModel = 'gemini-transcribe-1';
