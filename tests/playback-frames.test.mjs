@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { diagnosePlayback, samplePlaybackFrames } from '../src/lib/playbackFrames.mjs';
+import { diagnosePlayback, samplePlaybackFrames, summarizePlaybackWindows } from '../src/lib/playbackFrames.mjs';
 
 function makeVideo(total, dropped) {
   return {
@@ -93,4 +93,37 @@ test('low buffer and throughput are distinct from healthy buffering or unavailab
     { waiting: true, rate: 1, buffer: 0 });
   assert.equal(stalled.percent, null);
   assert.equal(stalled.dropped, 0);
+});
+
+test('a 720p24 drop with healthy buffer only flags an overlapping Ambient fade', () => {
+  const prev = samplePlaybackFrames(makeVideo(1072, 40), null, 1000);
+  const frames = samplePlaybackFrames(makeVideo(1096, 41), prev, 2000);
+  const metrics = { rate: 1, buffer: 122.05, bitrate: 4068, kbps: 94410, ambient: true };
+  const fade = { start: 700, end: 2500 };
+  const sample = diagnosePlayback(prev, frames, metrics, fade);
+  assert.equal(sample.fps, 23);
+  assert.equal(sample.percent, 4.2);
+  assert.match(sample.signal, /Ambient/);
+  for (const transition of [null, { start: 0, end: 1000 }, { start: 2000, end: 3800 }]) {
+    const other = diagnosePlayback(prev, frames, metrics, transition);
+    assert.equal(other.ambientFade, false);
+    assert.doesNotMatch(other.signal, /Ambient|ลดความละเอียด/);
+  }
+  assert.equal(diagnosePlayback(prev, frames, { ...metrics, ambient: false }, fade).ambientFade, false);
+});
+
+test('comparison includes clean frames, separating exposure and ignoring interrupted playback', () => {
+  const good = { height: 720, codec: 'avc1', rate: 1, ambient: true, total: 24, dropped: 0, buffer: 10 };
+  const windows = [
+    good, { ...good, dropped: 1 }, { ...good, ambientFade: true, dropped: 1 },
+    { ...good, ambient: false }, { ...good, height: 1080 }, { ...good, codec: 'hvc1' },
+    { ...good, waiting: true }, { ...good, switched: true }, { ...good, buffer: 0.1 }, { ...good, rate: 2 },
+  ];
+  assert.deepEqual(summarizePlaybackWindows(windows), [
+    '720p avc1 Ambient=on: 1/48 (2.08%)',
+    '720p avc1 Ambient=fade: 1/24 (4.17%)',
+    '720p avc1 Ambient=off: 0/24 (0.00%)',
+    '1080p avc1 Ambient=on: 0/24 (0.00%)',
+    '720p hvc1 Ambient=on: 0/24 (0.00%)',
+  ]);
 });

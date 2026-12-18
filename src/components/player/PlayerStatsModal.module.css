@@ -1,4 +1,5 @@
 .panel {
+  contain: layout paint;
   --stats-gutter: clamp(0.5rem, 1.25%, 0.875rem);
   --stats-top: calc(var(--stats-gutter) + var(--player-safe-top, 0px));
   --stats-bottom: calc(3.125rem + var(--player-safe-bottom, 0px));

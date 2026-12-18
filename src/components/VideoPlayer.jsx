@@ -386,6 +386,12 @@ export default function VideoPlayer({
 
   // Responsive device view & popup placement
   const [isMobileView, setIsMobileView] = useState(false);
+  // Mount effects may preload sprites before the first responsive state update.
+  const mobileViewRef = useRef(false);
+  const ambientTransitionRef = useRef(null);
+  const recordAmbientTransition = useCallback((transition) => {
+    ambientTransitionRef.current = transition;
+  }, []);
   const [isMobileLandscape, setIsMobileLandscape] = useState(false);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [settingsPlacement, setSettingsPlacement] = useState('bottom'); // 'bottom' | 'top'
@@ -404,7 +410,8 @@ export default function VideoPlayer({
       const isLandscapePhone = Boolean(isTouchOrMobileUA && vw > vh && vh <= 520 && vw <= 1024);
       const isSmall = vw < 768;
       const isMediumTouch = Boolean(isTouchOrMobileUA && vw < 1024);
-      setIsMobileView(isSmall || isMediumTouch || isLandscapePhone);
+      mobileViewRef.current = isSmall || isMediumTouch || isLandscapePhone;
+      setIsMobileView(mobileViewRef.current);
       setIsMobileLandscape(isLandscapePhone);
     };
     checkIsMobile();
@@ -969,9 +976,12 @@ export default function VideoPlayer({
     }
   }, [defaultVolume, defaultSpeed, video]);
 
-  // Direct DOM Buffer Progress Update (Zero React re-render overhead!)
+  // Portrait and mini players keep a visible progress line. Only the hidden
+  // fullscreen controls can stop writing layout properties during playback.
+  const skipHiddenProgress = isMobileView && effectiveFullscreen && !isMiniplayer && !showControls;
+
   const updateBufferProgress = useCallback(() => {
-    if (!video.current || !bufferBarRef.current) return;
+    if (skipHiddenProgress || !video.current || !bufferBarRef.current) return;
     const b = video.current.buffered;
     const cur = video.current.currentTime;
     const dur = video.current.duration || duration;
@@ -984,7 +994,7 @@ export default function VideoPlayer({
         return;
       }
     }
-  }, [video, duration]);
+  }, [video, duration, skipHiddenProgress]);
 
   // ZERO-RE-RENDER Playback Progress via Direct DOM Updates!
   const handleNativeTimeUpdate = (e) => {
@@ -1032,7 +1042,7 @@ export default function VideoPlayer({
       lastReportedSecondRef.current = curSecFloor;
     }
 
-    if (dur > 0) {
+    if (!skipHiddenProgress && dur > 0) {
       const pct = (cur / dur) * 100;
       if (progressBarRef.current) {
         progressBarRef.current.style.width = `${pct}%`;
@@ -1967,6 +1977,10 @@ export default function VideoPlayer({
       if (existing.failed && priority === 'high' && retry) {
         sheets.delete(url);
       } else {
+        if (mobileViewRef.current) {
+          sheets.delete(url);
+          sheets.set(url, existing);
+        }
         return existing;
       }
     }
@@ -1974,11 +1988,20 @@ export default function VideoPlayer({
     const image = new Image();
     const sheet = { image, ready: false, failed: false };
     sheets.set(url, sheet);
+    if (mobileViewRef.current) {
+      // Keep the pending SD/HD pair and a small working set for nearby seeks.
+      for (const key of sheets.keys()) {
+        if (sheets.size <= 4) break;
+        if (key !== pendingScrubSdRef.current?.url && key !== pendingScrubHdRef.current?.url) {
+          sheets.delete(key);
+        }
+      }
+    }
     image.fetchPriority = priority;
     image.decoding = 'async';
     image.src = url;
     image.decode().then(() => {
-      if (sheets !== scrubSheetImagesRef.current) return;
+      if (sheets !== scrubSheetImagesRef.current || sheets.get(url) !== sheet) return;
       sheet.ready = true;
       sheet.failed = false;
 
@@ -1993,12 +2016,12 @@ export default function VideoPlayer({
         Object.assign(scrubThumbHdRef.current.style, pendingHd.style);
       }
     }).catch(() => {
-      if (sheets !== scrubSheetImagesRef.current) return;
+      if (sheets !== scrubSheetImagesRef.current || sheets.get(url) !== sheet) return;
       const isPending =
         pendingScrubSdRef.current?.url === url || pendingScrubHdRef.current?.url === url;
       if (retry && isPending) {
         setTimeout(() => {
-          if (sheets !== scrubSheetImagesRef.current) return;
+          if (sheets !== scrubSheetImagesRef.current || sheets.get(url) !== sheet) return;
           const stillPending =
             pendingScrubSdRef.current?.url === url || pendingScrubHdRef.current?.url === url;
           if (!stillPending) return;
@@ -2013,10 +2036,9 @@ export default function VideoPlayer({
     return sheet;
   }, [markScrubFrameReady]);
 
-  // Preload lightweight Tier-1 SD storyboard sheets for every video so fast scrubbing
-  // swaps smoothly without blank frames or falling back to the video poster.
+  // Avoid decoding an entire set of preview sheets while mobile playback starts.
   useEffect(() => {
-    for (const url of getStoryboardSdPreloadUrls(storyboard, 8)) {
+    for (const url of getStoryboardSdPreloadUrls(storyboard, mobileViewRef.current ? 1 : 8)) {
       loadScrubSheet(url, 'low');
     }
 
@@ -3010,6 +3032,7 @@ export default function VideoPlayer({
   // Keep DOM scrubber/timer refs synchronized immediately when bottom bar layout changes (Mobile <-> Desktop <-> Fullscreen)
   useLayoutEffect(() => {
     const v = video.current;
+    if (skipHiddenProgress || (isMobileView && effectiveFullscreen && (isScrubbingRef.current || isSeekingRef.current))) return;
     const dur = isSwitchingVideo ? 0 : (v?.duration || duration || 0);
     const startSec = targetInitialTime > 0 ? targetInitialTime : 0;
     const cur = isSwitchingVideo ? 0 : (v?.currentTime ?? startSec);
@@ -3035,7 +3058,7 @@ export default function VideoPlayer({
         bufferBarRef.current.style.width = `${bufPct}%`;
       }
     }
-  }, [isMobileView, effectiveFullscreen, isMiniplayer, isSwitchingVideo, duration, src, targetInitialTime]);
+  }, [isMobileView, effectiveFullscreen, isMiniplayer, isSwitchingVideo, duration, src, targetInitialTime, skipHiddenProgress]);
 
   const finishPlayback = () => {
     if (isActive && repeatPlaylistVideo) {
@@ -3101,7 +3124,8 @@ export default function VideoPlayer({
     !isSwitchingVideo &&
     effectiveFullscreen &&
     !isCurrentLevelHdr &&
-    aspectMode === 'fit'
+    aspectMode === 'fit' &&
+    (!isMobileView || Math.abs(containerSize.width - fullHeightFrameWidth) > 1)
   );
 
   return (
@@ -3171,6 +3195,7 @@ export default function VideoPlayer({
         isMobileView={isMobileView}
         aspectRatio={frameRatio}
         backdropWidth={coverFrameWidth}
+        onTransition={recordAmbientTransition}
       />
 
       {/* Hi-Res lossless audio track */}
@@ -3784,7 +3809,8 @@ export default function VideoPlayer({
       {/* Telemetry HUD (Stats for Nerds — Lazy-loaded only when opened) */}
       {isActive && showStats && (
         <PlayerStatsModal
-          key={videoId}
+          key={`stats-${videoId}`}
+          ambientTransitionRef={ambientTransitionRef}
           showStats={showStats}
           setShowStats={setShowStats}
           video={video}

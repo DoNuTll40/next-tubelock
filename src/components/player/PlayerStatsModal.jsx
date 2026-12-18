@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { getMediaBufferAhead } from '@/lib/hiResAudio.mjs';
-import { diagnosePlayback, samplePlaybackFrames } from '@/lib/playbackFrames.mjs';
+import { diagnosePlayback, samplePlaybackFrames, summarizePlaybackWindows } from '@/lib/playbackFrames.mjs';
 import { getHlsTrackColorInfo, isHdrLevel } from '@/lib/playerQuality.mjs';
 import { encodeVideoSlug } from '@/lib/videoUtils';
 import styles from './PlayerStatsModal.module.css';
@@ -18,6 +18,17 @@ function SignalHistory({ values, metric, label }) {
   const firstSlot = HISTORY_SECONDS - values.length;
   const baseline = GRAPH_HEIGHT - GRAPH_PADDING;
   const maxBarHeight = baseline - GRAPH_PADDING;
+  // Batch all history bars into two strokes instead of reconciling 84 SVG nodes.
+  let bars = '';
+  let idle = '';
+  values.forEach((value, index) => {
+    if (value == null) return;
+    const x = firstSlot + index + 0.5;
+    const height = value === 0 ? 0.1 : Math.max(1, (value / peak) * maxBarHeight);
+    const path = `M${x} ${baseline}v-${height.toFixed(2)}`;
+    if (value === 0) idle += path;
+    else bars += path;
+  });
 
   return (
     <svg
@@ -29,23 +40,8 @@ function SignalHistory({ values, metric, label }) {
       aria-label={`${label} ย้อนหลัง ${HISTORY_SECONDS} วินาที`}
     >
       <title>{`${label} · 1 แท่งต่อวินาที`}</title>
-      {values.map((value, index) => {
-        if (value == null) return null;
-        const x = firstSlot + index + 0.5;
-        const height = value === 0 ? 0.1 : Math.max(1, (value / peak) * maxBarHeight);
-
-        return (
-          <line
-            key={x}
-            x1={x}
-            x2={x}
-            y1={baseline - height}
-            y2={baseline}
-            vectorEffect="non-scaling-stroke"
-            data-idle={value === 0 || undefined}
-          />
-        );
-      })}
+      {bars && <path d={bars} fill="none" vectorEffect="non-scaling-stroke" />}
+      {idle && <path d={idle} fill="none" vectorEffect="non-scaling-stroke" data-idle />}
     </svg>
   );
 }
@@ -58,6 +54,7 @@ export default function PlayerStatsModal({
   hlsNetworkActivityRef,
   containerRef,
   ambientEnabled = false,
+  ambientTransitionRef,
   hasTopBar = false,
   isMobileView = false,
   displayBelow = false,
@@ -108,6 +105,7 @@ export default function PlayerStatsModal({
 
   const scpnRef = useRef('');
   const copyTimeoutRef = useRef(null);
+  const recentWindows = useRef([]);
 
   useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
 
@@ -214,7 +212,11 @@ export default function PlayerStatsModal({
         longTaskMs: tasks ? Math.round(longest) : null,
         kbps: hls?.bandwidthEstimate > 0 ? connectionSpeedKbps : null,
         bitrate: videoBitrateKbps, loadedKB: activity?.history?.at(-1) ?? null,
-      }) : null;
+      }, ambientTransitionRef?.current) : null;
+      if (diagnostic) {
+        recentWindows.current.push(diagnostic);
+        if (recentWindows.current.length > 60) recentWindows.current.shift();
+      }
       previousFrames = frames;
       lastHeight = v.videoHeight;
       waiting = false;
@@ -267,7 +269,7 @@ export default function PlayerStatsModal({
       v.removeEventListener('seeking', resetFps);
       document.removeEventListener('visibilitychange', resetFps);
     };
-  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef, isMobileView, ambientEnabled]);
+  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef, isMobileView, ambientEnabled, ambientTransitionRef]);
 
   const displayVideoId = useMemo(() => {
     if (videoSlug && videoSlug !== 'undefined' && videoSlug !== 'null') return videoSlug;
@@ -350,6 +352,8 @@ export default function PlayerStatsModal({
       `Live FPS: ${realtimeFps} / ${fps || 30} fps`,
       `Date: ${stats.date || new Date().toString()}`,
       ...(isMobileView ? [
+        'Last 60 playback intervals (1×, buffered, stable quality, fade = overlapping Ambient transition):',
+        ...summarizePlaybackWindows(recentWindows.current),
         'Recent drops (media seconds, newest last, null = unavailable):',
         ...(stats.dropEvents || []).map(event => JSON.stringify(event)),
       ] : []),
