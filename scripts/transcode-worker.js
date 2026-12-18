@@ -24,6 +24,7 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { neon } from '@neondatabase/serverless';
+import { retryWorkerSql } from './worker-sql-retry.mjs';
 import {
     getRenditionBitratePlan,
     getRenditionDimensions,
@@ -161,7 +162,7 @@ if (!DATABASE_URL || !AZURE_TENANT_ID || !AZURE_CLIENT_ID || !AZURE_CLIENT_SECRE
 
 // 2. Initialize Database Client
 const dbUrl = (DATABASE_URL || '').trim();
-const sql = neon(dbUrl);
+const sql = retryWorkerSql(neon(dbUrl));
 const logger = createWorkerLogger(sql, vidNum, 'hls', LANE_DISPLAY_LABELS[TRANSCODE_LANE] || 'HLS Engine', {
     versionId: versionNum,
 });
