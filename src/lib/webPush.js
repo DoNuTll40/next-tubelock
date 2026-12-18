@@ -33,16 +33,16 @@ export function validSubscription(sub, kinds) {
 }
 
 const templates = {
-  new_video: ['🎬 วิดีโอใหม่จากช่องที่ติดตาม', 'มีคลิปใหม่ให้ดูแล้ว', 'watch'],
-  new_follower: ['👋 ผู้ติดตามใหม่', 'มีคนเริ่มติดตามช่องของคุณ', 'channel'],
-  like: ['❤️ มีคนชอบวิดีโอของคุณ', 'ดูความเคลื่อนไหวล่าสุดในกระดิ่ง', 'watch'],
-  comment: ['💬 ความคิดเห็นใหม่', 'มีคนแสดงความคิดเห็นในวิดีโอของคุณ', 'watch'],
-  reply: ['💬 มีคนตอบกลับ', 'เปิดวิดีโอเพื่อดูบทสนทนา', 'watch'],
-  transcode_ready: ['✅ แปลงวิดีโอเสร็จแล้ว', 'วิดีโอพร้อมรับชมแล้ว', 'watch'],
-  transcode_failed: ['⚠️ การแปลงวิดีโอมีปัญหา', 'ตรวจสอบงานที่ล้มเหลวและเลือกซ่อมได้', 'repair'],
-  subtitle_ready: ['✅ คำบรรยายพร้อมแล้ว', 'เปิดเพื่อตรวจทานคำบรรยาย', 'subtitles'],
-  subtitle_failed: ['⚠️ สร้างคำบรรยายไม่สำเร็จ', 'ตรวจสอบสาเหตุและลองอีกครั้ง', 'subtitles'],
-  announcement: ['🔔 ประกาศจาก TubeLock', 'เปิดกระดิ่งเพื่ออ่านประกาศล่าสุด', 'inbox'],
+  new_video: ['วิดีโอใหม่จากช่องที่ติดตาม', 'มีคลิปใหม่ให้ดูแล้ว', 'watch'],
+  new_follower: ['ผู้ติดตามใหม่', 'มีคนเริ่มติดตามช่องของคุณ', 'channel'],
+  like: ['มีคนชอบวิดีโอของคุณ', 'ดูความเคลื่อนไหวล่าสุดในกระดิ่ง', 'watch'],
+  comment: ['ความคิดเห็นใหม่', 'มีคนแสดงความคิดเห็นในวิดีโอของคุณ', 'watch'],
+  reply: ['มีคนตอบกลับ', 'เปิดวิดีโอเพื่อดูบทสนทนา', 'watch'],
+  transcode_ready: ['แปลงวิดีโอเสร็จแล้ว', 'วิดีโอพร้อมรับชมแล้ว', 'watch'],
+  transcode_failed: ['การแปลงวิดีโอมีปัญหา', 'ตรวจสอบงานที่ล้มเหลวและเลือกซ่อมได้', 'repair'],
+  subtitle_ready: ['คำบรรยายพร้อมแล้ว', 'เปิดเพื่อตรวจทานคำบรรยาย', 'subtitles'],
+  subtitle_failed: ['สร้างคำบรรยายไม่สำเร็จ', 'ตรวจสอบสาเหตุและลองอีกครั้ง', 'subtitles'],
+  announcement: ['ประกาศจาก TubeLock', 'เปิดกระดิ่งเพื่ออ่านประกาศล่าสุด', 'inbox'],
 };
 
 function excerpt(value, limit) {
@@ -57,8 +57,8 @@ export function pushPayload(row) {
   if (['new_video', 'reply'].includes(row.kind) && !(publicClip && playable)) return null;
   let [title, body, action] = templates[row.kind];
   if (row.kind === 'new_follower' && !row.actor_handle) action = 'inbox';
-  if (row.kind === 'transcode_failed' && row.message) title = '⚠️ พร้อมรับชมบางความละเอียด';
-  if (row.kind === 'subtitle_failed' && row.message) title = '⏸️ พักการสร้างคำบรรยาย';
+  if (row.kind === 'transcode_failed' && row.message) title = 'พร้อมรับชมบางความละเอียด';
+  if (row.kind === 'subtitle_failed' && row.message) title = 'พักการสร้างคำบรรยาย';
   if (row.show_details) {
     if (row.kind === 'announcement') body = excerpt(row.message, 120) || body;
     if (row.kind === 'new_follower') body = excerpt(row.actor_name, 48) || body;
@@ -69,8 +69,8 @@ export function pushPayload(row) {
     }
   }
   if (row.kind === 'announcement' && row.is_test) {
-    title = '🔔 ทดสอบการแจ้งเตือน';
-    body = 'รับ Push ได้แล้ว แม้ปิดหน้าเว็บอยู่ 🎉';
+    title = 'ทดสอบการแจ้งเตือน';
+    body = 'รับ Push ได้แล้ว แม้ปิดหน้าเว็บอยู่';
   }
   const payload = { id: String(row.notification_id), title, body, action };
   if (row.show_details && row.show_poster && publicClip && playable && row.video_id) {
