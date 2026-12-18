@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo, useId } from 'react';
+import React, { useState, useEffect, useEffectEvent, useRef, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { getMediaBufferAhead } from '@/lib/hiResAudio.mjs';
@@ -106,6 +106,9 @@ export default function PlayerStatsModal({
   const scpnRef = useRef('');
   const copyTimeoutRef = useRef(null);
   const recentWindows = useRef([]);
+  // Ambient can be temporarily hidden while the viewport changes. Keep the
+  // same frame baseline across that change so we can see the actual drops.
+  const readAmbient = useEffectEvent(() => ambientEnabled);
 
   useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
 
@@ -119,6 +122,20 @@ export default function PlayerStatsModal({
     let previousFrames = samplePlaybackFrames(v);
     let lastHeight = v.videoHeight;
     let waiting = false;
+    let fullscreenChange = null;
+    let rotated = false;
+    const orientation = isMobileView ? window.matchMedia('(orientation: landscape)') : null;
+    const onRotation = () => { rotated = true; };
+    const onFullscreen = () => {
+      const full = document.fullscreenElement || document.webkitFullscreenElement;
+      if (!full || full === containerRef.current) fullscreenChange = full ? 'enter' : 'exit';
+    };
+    if (isMobileView) {
+      orientation.addEventListener?.('change', onRotation);
+      window.addEventListener('orientationchange', onRotation);
+      document.addEventListener('fullscreenchange', onFullscreen);
+      document.addEventListener('webkitfullscreenchange', onFullscreen);
+    }
     let tasks = null;
     let longest = 0;
     const collect = entries => {
@@ -134,6 +151,8 @@ export default function PlayerStatsModal({
     }
     const onWaiting = () => { waiting = true; };
     const resetFps = () => {
+      fullscreenChange = null;
+      rotated = false;
       previousFrames = null;
       waiting = false;
       longest = 0;
@@ -206,7 +225,8 @@ export default function PlayerStatsModal({
       if (tasks) collect(tasks.takeRecords());
       const diagnostic = isMobileView ? diagnosePlayback(baseline, frames, {
         at: Number(v.currentTime.toFixed(2)), height: v.videoHeight, codec: activeCodec,
-        rate: v.playbackRate, ambient: ambientEnabled, hdr: isHdrLevel(currentLevel),
+        rate: v.playbackRate, ambient: readAmbient(), hdr: isHdrLevel(currentLevel),
+        fullscreenChange, rotated,
         buffer: Number(bufferHealth.toFixed(2)), waiting: waiting || v.readyState < 3,
         switched: Boolean(lastHeight && lastHeight !== v.videoHeight),
         longTaskMs: tasks ? Math.round(longest) : null,
@@ -218,6 +238,8 @@ export default function PlayerStatsModal({
         if (recentWindows.current.length > 60) recentWindows.current.shift();
       }
       previousFrames = frames;
+      fullscreenChange = null;
+      rotated = false;
       lastHeight = v.videoHeight;
       waiting = false;
       longest = 0;
@@ -260,6 +282,10 @@ export default function PlayerStatsModal({
 
     return () => {
       clearInterval(interval);
+      orientation?.removeEventListener?.('change', onRotation);
+      window.removeEventListener('orientationchange', onRotation);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+      document.removeEventListener('webkitfullscreenchange', onFullscreen);
       observer?.disconnect();
       tasks?.disconnect();
       v.removeEventListener('waiting', onWaiting);
@@ -269,7 +295,7 @@ export default function PlayerStatsModal({
       v.removeEventListener('seeking', resetFps);
       document.removeEventListener('visibilitychange', resetFps);
     };
-  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef, isMobileView, ambientEnabled, ambientTransitionRef]);
+  }, [showStats, video, hlsRef, hlsNetworkActivityRef, containerRef, src, codec, fps, isHiResActive, hiResAudioRef, isMobileView, ambientTransitionRef]);
 
   const displayVideoId = useMemo(() => {
     if (videoSlug && videoSlug !== 'undefined' && videoSlug !== 'null') return videoSlug;

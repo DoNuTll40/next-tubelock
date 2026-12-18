@@ -1,8 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { createMobileAmbient } from '@/lib/mobileAmbient.mjs';
 
 const FADE_MS = 1800;
+const SETTLE_MS = 350;
 
 // Fullscreen only. Keep mobile tuning independent of desktop and the page halo.
 const MOBILE_FULLSCREEN_AMBIENT = {
@@ -43,12 +45,10 @@ export default function AmbientLight({
   const isEnabled = Boolean(enabled);
   const isBackdrop = variant === 'backdrop';
   const mobileBackdrop = isBackdrop && isMobileView;
-  const filterWidth = mobileBackdrop ? backdropWidth : 0;
+  // Read the latest geometry at paint time without restarting the sheet request on resize.
+  const displayWidth = useEffectEvent(() => backdropWidth || window.innerWidth);
   const [hasStarted, setHasStarted] = useState(false);
   const [activeLayer, setActiveLayer] = useState(0);
-  const [prefiltered, setPrefiltered] = useState(false);
-  const scratchRef = useRef(null);
-
   const canvasRef0 = useRef(null);
   const canvasRef1 = useRef(null);
   const activeLayerRef = useRef(0);
@@ -141,7 +141,7 @@ export default function AmbientLight({
       img.src = url;
     });
 
-  const drawToNextCanvas = useCallback((drawCallback) => {
+  const drawLayerPair = useCallback((drawCallback) => {
     const nextIdx = activeLayerRef.current === 0 ? 1 : 0;
     const canvas = nextIdx === 0 ? canvasRef0.current : canvasRef1.current;
     if (!canvas) return false;
@@ -152,42 +152,14 @@ export default function AmbientLight({
     try {
       const { width, height } = canvas;
       ctx.clearRect(0, 0, width, height);
-      // Bake the blur into the 48×27 bitmap once per tile. A CSS filter on the
-      // scaled layer otherwise covers millions of physical pixels on phones.
-      const bake = filterWidth > 0 && 'filter' in ctx;
-      if (bake) {
-        if (!scratchRef.current) {
-          const scratch = document.createElement('canvas');
-          scratch.width = width;
-          scratch.height = height;
-          scratchRef.current = scratch;
-        }
-        const scratch = scratchRef.current;
-        const input = scratch.getContext('2d');
-        input.clearRect(0, 0, width, height);
-        drawCallback(input, width, height);
-        const { blur, color } = MOBILE_FULLSCREEN_AMBIENT;
-        ctx.filter = `blur(${blur * width / filterWidth}px) ${color}`;
-        try {
-          ctx.drawImage(scratch, 0, 0);
-        } finally {
-          ctx.filter = 'none';
-        }
-      } else {
-        drawCallback(ctx, width, height);
-      }
-      setPrefiltered(bake);
-      if (onTransition && mobileBackdrop) {
-        const start = performance.now();
-        onTransition({ start, end: start + FADE_MS });
-      }
+      drawCallback(ctx, width, height);
       activeLayerRef.current = nextIdx;
       setActiveLayer(nextIdx);
       return true;
     } catch (err) {
       return false;
     }
-  }, [filterWidth, mobileBackdrop, onTransition]);
+  }, []);
 
   useEffect(() => {
     if (!isEnabled) {
@@ -198,6 +170,20 @@ export default function AmbientLight({
     }
 
     let disposed = false;
+    let settleTimer = null;
+    const renderer = mobileBackdrop
+      ? createMobileAmbient(canvasRef0.current, MOBILE_FULLSCREEN_AMBIENT, onTransition)
+      : null;
+    if (mobileBackdrop && !renderer) return;
+    const drawToNextCanvas = (paint) => {
+      if (!renderer) return drawLayerPair(paint);
+      try {
+        renderer.draw(paint, displayWidth(), Boolean(lastKeyRef.current));
+        return true;
+      } catch {
+        return false;
+      }
+    };
     // Videos can share this player for hours. Retain only the current sheet,
     // including its in-flight request, for the lifetime of this effect.
     let sheet = null;
@@ -205,7 +191,7 @@ export default function AmbientLight({
     const mobile = isMobileView || (!isBackdrop && window.matchMedia('(pointer: coarse)').matches);
 
     const updateAmbient = async (forceInitial = false) => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (disposed || settleTimer !== null || document.hidden) return;
 
       const video = videoRef?.current;
       if (!video) return;
@@ -237,9 +223,9 @@ export default function AmbientLight({
 
       if (!avoidVideoReadback && canUseDirectVideoRef.current && video.readyState >= 2 && video.videoWidth > 0) {
         const timeBucket = Math.floor(mobile ? video.currentTime / 5 : video.currentTime * 1.2);
-        const videoKey = `video_frame_${timeBucket}`;
+        const videoKey = `video_frame_${mobileBackdrop}_${timeBucket}`;
         if (lastKeyRef.current !== videoKey) {
-          const needsCorsCheck = !corsCheckedRef.current;
+          const needsCorsCheck = !mobileBackdrop && !corsCheckedRef.current;
           const ok = drawToNextCanvas((ctx, w, h) => {
             ctx.drawImage(video, 0, 0, w, h);
             if (needsCorsCheck) {
@@ -247,7 +233,7 @@ export default function AmbientLight({
             }
           });
           if (ok) {
-            corsCheckedRef.current = true;
+            if (needsCorsCheck) corsCheckedRef.current = true;
             lastKeyRef.current = videoKey;
             return;
           } else {
@@ -263,7 +249,7 @@ export default function AmbientLight({
       const tile = resolveTile(sec, poster);
       if (!tile) return;
       const cropPoster = isBackdrop && !tile.isSprite;
-      const tileKey = `${tile.key}_${filterWidth}_${cropPoster ? aspectRatio : ''}`;
+      const tileKey = `${tile.key}_${mobileBackdrop}_${cropPoster ? aspectRatio : ''}`;
       if (tileKey === lastKeyRef.current) return;
 
       try {
@@ -317,10 +303,29 @@ export default function AmbientLight({
       }
     };
 
-    updateAmbient(true);
+    // Android can emit several sizes between fullscreen entry and orientation lock.
+    // Keep the current image still until the viewport has stopped moving.
+    const settle = () => {
+      revision++;
+      renderer.stop();
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        updateAmbient(true);
+      }, SETTLE_MS);
+    };
+    if (renderer) {
+      window.addEventListener('resize', settle);
+      window.addEventListener('orientationchange', settle);
+      document.addEventListener('fullscreenchange', settle);
+      settle();
+    } else {
+      updateAmbient(true);
+    }
     const timer = setInterval(() => updateAmbient(false), 1500);
     const onVisibilityChange = () => {
-      if (!document.hidden) updateAmbient(true);
+      if (document.hidden) renderer?.stop();
+      else updateAmbient(true);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
@@ -336,13 +341,20 @@ export default function AmbientLight({
 
     return () => {
       disposed = true;
+      if (renderer) {
+        window.removeEventListener('resize', settle);
+        window.removeEventListener('orientationchange', settle);
+        document.removeEventListener('fullscreenchange', settle);
+        clearTimeout(settleTimer);
+        renderer.stop();
+      }
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       video?.removeEventListener('playing', onPlayOrSeek);
       video?.removeEventListener('seeked', onPlayOrSeek);
       video?.removeEventListener('loadeddata', onLoaded);
     };
-  }, [isEnabled, isBackdrop, aspectRatio, videoRef, storyboard, resolveTile, poster, preferStoryboardOnly, isMobileView, drawToNextCanvas, filterWidth, onTransition]);
+  }, [isEnabled, isBackdrop, aspectRatio, videoRef, storyboard, resolveTile, poster, preferStoryboardOnly, isMobileView, drawLayerPair, mobileBackdrop, onTransition]);
 
   if (!isEnabled) return null;
 
@@ -356,20 +368,18 @@ export default function AmbientLight({
 
   const canvasLayerStyle = (isActive) => ({
     ...backdropSize,
-    filter: mobileBackdrop
-      ? (prefiltered ? 'none' : `blur(${appearance.blur}px) ${appearance.color}`)
-      : appearance.filter,
+    filter: appearance.filter,
     transform: appearance.transform,
     opacity: isActive ? appearance.opacity : 0,
-    transitionDuration: `${FADE_MS}ms`,
+    transitionDuration: mobileBackdrop ? undefined : `${FADE_MS}ms`,
   });
 
-  const canvasClassName = `absolute ${appearance.canvasClassName} transition-opacity ease-in-out ${mobileBackdrop ? '' : 'will-change-[opacity]'}`;
+  const canvasClassName = `absolute ${appearance.canvasClassName} ${mobileBackdrop ? '' : 'transition-opacity ease-in-out will-change-[opacity]'}`;
 
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-0 z-0 select-none ${isBackdrop ? 'overflow-hidden' : 'overflow-visible'} transition-opacity duration-[2200ms] ease-out ${hasStarted ? 'opacity-100' : 'opacity-0'
+      className={`pointer-events-none absolute inset-0 z-0 select-none ${isBackdrop ? 'overflow-hidden' : 'overflow-visible'} ${mobileBackdrop ? '' : 'transition-opacity duration-[2200ms] ease-out'} ${hasStarted ? 'opacity-100' : 'opacity-0'
         } ${className}`}
     >
       {/* Layer 0 */}
@@ -378,17 +388,18 @@ export default function AmbientLight({
         width={48}
         height={27}
         className={canvasClassName}
-        style={canvasLayerStyle(activeLayer === 0)}
+        style={canvasLayerStyle(mobileBackdrop || activeLayer === 0)}
       />
 
-      {/* Layer 1 */}
-      <canvas
-        ref={canvasRef1}
-        width={48}
-        height={27}
-        className={canvasClassName}
-        style={canvasLayerStyle(activeLayer === 1)}
-      />
+      {!mobileBackdrop && (
+        <canvas
+          ref={canvasRef1}
+          width={48}
+          height={27}
+          className={canvasClassName}
+          style={canvasLayerStyle(activeLayer === 1)}
+        />
+      )}
     </div>
   );
 }

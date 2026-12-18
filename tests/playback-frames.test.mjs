@@ -127,3 +127,23 @@ test('comparison includes clean frames, separating exposure and ignoring interru
     '720p hvc1 Ambient=on: 0/24 (0.00%)',
   ]);
 });
+
+test('fullscreen, rotation and light changes can overlap without hiding drops or skewing steady playback', () => {
+  const prev = samplePlaybackFrames(makeVideo(12, 0), null, 0);
+  const frames = samplePlaybackFrames(makeVideo(36, 3), prev, 1000);
+  const metrics = { rate: 1, buffer: 80, ambient: true, height: 720, codec: 'avc1' };
+  const change = diagnosePlayback(prev, frames, {
+    ...metrics, fullscreenChange: 'enter', rotated: true,
+  }, { start: 660, end: 1140 });
+  assert.equal(change.dropped, 3);
+  assert.match(change.signal, /เข้าเต็มจอ.*หมุนจอ.*Ambient/);
+  const exit = diagnosePlayback(prev, frames, { ...metrics, fullscreenChange: 'exit' });
+  assert.match(exit.signal, /ออกจากเต็มจอ/);
+  assert.doesNotMatch(exit.signal, /หมุนจอ|Ambient/);
+  const steady = diagnosePlayback(prev, frames, metrics);
+  assert.deepEqual(summarizePlaybackWindows([change, exit, steady]), [
+    '720p avc1 Ambient=fade enter+rotate: 3/24 (12.50%)',
+    '720p avc1 Ambient=on exit: 3/24 (12.50%)',
+    '720p avc1 Ambient=on: 3/24 (12.50%)',
+  ]);
+});

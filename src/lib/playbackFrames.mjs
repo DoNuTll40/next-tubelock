@@ -36,6 +36,8 @@ export function diagnosePlayback(previous, frames, context, transition = null) {
     if (kbps > 0 && bitrate > 0 && kbps < bitrate * rate) signals.push('ความเร็วโหลดต่ำกว่าบิตเรต');
   }
   if (switched) signals.push('เปลี่ยนคุณภาพ');
+  if (dropped && context.fullscreenChange) signals.push(context.fullscreenChange === 'enter' ? 'เข้าเต็มจอ' : 'ออกจากเต็มจอ');
+  if (dropped && context.rotated) signals.push('หมุนจอ');
   if (longTaskMs >= 50) signals.push(`งานหน้าเว็บ ${Math.round(longTaskMs)}ms`);
   if (elapsedMs > 1250) signals.push(`จับเวลาช้า ${elapsedMs - 1000}ms`);
   if (rate > 1) signals.push(`เล่น ${rate}×`);
@@ -57,7 +59,8 @@ export function summarizePlaybackWindows(windows) {
   for (const sample of windows) {
     if (!sample.total || sample.switched || sample.waiting || sample.rate !== 1 || sample.buffer < 2) continue;
     const phase = !sample.ambient ? 'off' : sample.ambientFade ? 'fade' : 'on';
-    const key = `${sample.height}p ${sample.codec} Ambient=${phase}`;
+    const display = [sample.fullscreenChange, sample.rotated && 'rotate'].filter(Boolean).join('+');
+    const key = `${sample.height}p ${sample.codec} Ambient=${phase}${display ? ' ' + display : ''}`;
     const group = groups.get(key) || { dropped: 0, total: 0 };
     group.dropped += sample.dropped;
     group.total += sample.total;

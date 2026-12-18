@@ -196,6 +196,8 @@
 }
 
 .panel[data-mobile] {
+  /* Safe area and control offsets can both change during one rotation. */
+  transition: none;
   max-block-size: none;
   overflow: visible;
   padding: 0 0.3125rem 0.1875rem;

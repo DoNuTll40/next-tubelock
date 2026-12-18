@@ -397,6 +397,7 @@ export default function VideoPlayer({
   const [settingsPlacement, setSettingsPlacement] = useState('bottom'); // 'bottom' | 'top'
 
   useEffect(() => {
+    let landscape;
     const checkIsMobile = () => {
       if (typeof window === 'undefined') return;
       const isTouchOrMobileUA =
@@ -410,8 +411,11 @@ export default function VideoPlayer({
       const isLandscapePhone = Boolean(isTouchOrMobileUA && vw > vh && vh <= 520 && vw <= 1024);
       const isSmall = vw < 768;
       const isMediumTouch = Boolean(isTouchOrMobileUA && vw < 1024);
-      mobileViewRef.current = isSmall || isMediumTouch || isLandscapePhone;
-      setIsMobileView(mobileViewRef.current);
+      const mobile = isSmall || isMediumTouch || isLandscapePhone;
+      if (mobileViewRef.current === mobile && landscape === isLandscapePhone) return;
+      landscape = isLandscapePhone;
+      mobileViewRef.current = mobile;
+      setIsMobileView(mobile);
       setIsMobileLandscape(isLandscapePhone);
     };
     checkIsMobile();
@@ -439,40 +443,47 @@ export default function VideoPlayer({
     };
   }, [isActive, isMobileLandscape]);
 
-  // Measure actual rendered player box so subtitles stay inside the video frame on tall screens
+  // Let CSS resize the video immediately. Only recalculate subtitles, previews
+  // and lighting once the phone stops delivering intermediate fullscreen sizes.
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof window === 'undefined') return;
 
+    let pending;
     const updateSize = (nextW, nextH) => {
+      clearTimeout(pending);
       const w = Math.round(nextW || 0);
       const h = Math.round(nextH || 0);
-      setContainerSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      const commit = () => setContainerSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      if (mobileViewRef.current && el.dataset.playerFullscreen === 'true') {
+        pending = setTimeout(commit, 120);
+      } else {
+        commit();
+      }
     };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(([entry]) => {
+        if (entry) updateSize(entry.contentRect.width, entry.contentRect.height);
+      });
+      observer.observe(el);
+      return () => {
+        clearTimeout(pending);
+        observer.disconnect();
+      };
+    }
 
     const measure = () => {
       const rect = el.getBoundingClientRect();
       updateSize(rect.width, rect.height);
     };
-
     measure();
     window.addEventListener('resize', measure);
-
-    let observer = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        updateSize(entry.contentRect.width, entry.contentRect.height);
-      });
-      observer.observe(el);
-    }
-
     return () => {
+      clearTimeout(pending);
       window.removeEventListener('resize', measure);
-      if (observer) observer.disconnect();
     };
-  }, [effectiveFullscreen, videoRatio, isMobileView]);
+  }, []);
 
   // YouTube Mobile UI states & Subtitles (Direct from DB)
   const session = useSession();
@@ -3921,7 +3932,7 @@ export default function VideoPlayer({
         if (!displayCue || isEnded) return null;
         return (
           <div
-            className="absolute z-25 flex justify-center pointer-events-none transition-all duration-200"
+            className={`absolute z-25 flex justify-center pointer-events-none ${isMobileView ? '' : 'transition-all duration-200'}`}
             style={{
               // Keep captions above the fullscreen seek track and phone home indicator.
               bottom: isMobileView && effectiveFullscreen && (controlsVisible || isScrubbing)
@@ -3932,7 +3943,7 @@ export default function VideoPlayer({
             }}
           >
             <div
-              className="max-w-[92%] sm:max-w-[80%] text-center transition-all duration-150 inline-flex justify-center"
+              className={`max-w-[92%] sm:max-w-[80%] text-center inline-flex justify-center ${isMobileView ? '' : 'transition-all duration-150'}`}
               style={{
                 ...computedSubStyles.windowStyle,
                 ...(subtitleLayout.maxWidthPx ? { maxWidth: `${subtitleLayout.maxWidthPx}px` } : {}),
