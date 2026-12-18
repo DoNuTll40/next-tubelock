@@ -7,6 +7,39 @@ import yaml from 'js-yaml';
 import { videoPlan } from '../scripts/video-plan.mjs';
 
 const meta = { srcWidth: 3840, srcHeight: 2160, duration: 10800, fps: 60 };
+test('short #979 and targeted repairs use every configured slot, including both SD encoders', () => {
+  const clip = { ...meta, duration: 308, fps: 25, isHdr: false, copyTier: null };
+  const plan = videoPlan(clip);
+  assert.deepEqual(Object.values(plan).map(p => p.parallel), [1, 2, 2, 2, 4, 5]);
+  assert.deepEqual(plan.sd.matrix.map(part => part.startSec), [0, 156]);
+  assert.deepEqual(Object.values(videoPlan(clip, 'standard,fhd,uhd')).map(p => p.parallel), [2, 2, 5]);
+  for (const duration of [20, 22.6, 60, 125, 308, 499, 500, 501, 601, 1081]) {
+    const upload = videoPlan({ ...clip, duration });
+    assert.deepEqual(Object.values(upload).map(p => p.count), [1, 2, 2, 2, 4, 5]);
+    for (const { matrix } of Object.values(upload)) {
+      for (const [i, part] of matrix.entries()) {
+        assert.equal(part.startSec, i ? matrix[i - 1].endSec : 0);
+        assert.equal(part.startSec % 4, 0);
+        assert.ok((part.endSec || duration) - part.startSec >= 4);
+      }
+      assert.equal(matrix.at(-1).endSec, '');
+    }
+  }
+  const tiny = videoPlan({ ...clip, duration: 3.5 });
+  assert.ok(Object.values(tiny).every(p => p.count === 1));
+});
+
+test('short uploads only redistribute the slots freed by a native copy', () => {
+  for (const [height, slots] of [[720,[2,2,1]], [1080,[2,2,2,1]], [1440,[2,3,3,2,1]], [2160,[2,3,3,3,4,1]]]) {
+    const clip = { srcWidth: height * 16 / 9, srcHeight: height, duration: 308, fps: 25, copyTier: height };
+    const plans = Object.values(videoPlan(clip));
+    assert.deepEqual(plans.map(p => p.parallel), slots);
+    assert.deepEqual(plans.map(p => p.count), slots);
+    assert.equal(plans.at(-1).matrix[0].copy, true);
+    assert.ok(plans.slice(0, -1).every(p => p.matrix.every(part => !part.copy)));
+  }
+});
+
 test('repair #957 uses fixed per-lane limits and preserves the long-job guard', () => {
   const plan = videoPlan({ ...meta, duration: 9464, fps: 59.94 }, 'hd,fhd,uhd');
   assert.deepEqual(Object.keys(plan), ['hd', 'fhd', 'uhd']);

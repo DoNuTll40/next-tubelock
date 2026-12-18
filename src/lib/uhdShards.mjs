@@ -103,16 +103,20 @@ export function computeLaneShardPlan({
     const initial = sourceEdge >= 3840 ? 1000 : sourceEdge >= 2560 ? 1500 : 2500;
     const seconds = learned || initial / (isHighFps ? 2 : 1) / (isHdr ? 2 : 1);
     const baseSpan = Math.max(500, Math.round(seconds / 500) * 500, Math.ceil(duration / 96 / 500) * 500);
-    // Uploads and repairs share the same sheet boundaries and duration guard.
-    // Keep short slices for queue callers that do not specify a runner budget.
+    // Retain the time guard and prefer whole sheets when the load is balanced.
+    // A partial sheet belongs to the runner covering its first timestamp.
     const span = runnerSlots > 0
       ? Math.min(baseSpan * 6, Math.ceil(duration / runnerSlots / 500) * 500 || 500)
       : baseSpan;
     // Fold a tiny final slice into its predecessor, keeping all cuts aligned.
-    const count = Math.max(1, Math.ceil((duration - Math.min(120, span / 5)) / span));
+    const sheetCount = Math.max(1, Math.ceil((duration - Math.min(120, span / 5)) / span));
+    const rebalance = runnerSlots > 1 && (sheetCount < runnerSlots ||
+      (sheetCount === runnerSlots && duration - span * (sheetCount - 1) < span * 0.75));
+    const count = rebalance ? availableSlices(duration, runnerSlots, segDur) : sheetCount;
+    const boundary = i => rebalance ? alignedCut(duration, i, count, segDur) : i * span;
     const shards = Array.from({ length: count }, (_, index) => {
-      const startSec = index * span;
-      const endSec = index + 1 === count ? null : startSec + span;
+      const startSec = boundary(index);
+      const endSec = index + 1 === count ? null : boundary(index + 1);
       return { index, count, startSec, endSec, durationSec: (endSec ?? duration) - startSec,
         label: `${index + 1}/${count}` };
     });
@@ -131,7 +135,7 @@ export function computeLaneShardPlan({
   const sliceMinutes = { hd: 30, fhd: 18, qhd: 12, uhd: 8 }[normalizedLane];
   const span = learned || sliceMinutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
   const queued = queueSlices ? Math.min(96, Math.ceil(duration / span)) : 1;
-  if (duration <= 0 || (duration <= singleThresholdSec && queued <= 1) || cap === 1) {
+  if (duration <= 0 || (!runnerSlots && duration <= singleThresholdSec && queued <= 1) || cap === 1) {
     return {
       lane: normalizedLane,
       shardCount: 1,
@@ -157,19 +161,18 @@ export function computeLaneShardPlan({
   const safeSpan = minutes * 60 * (isHighFps ? 0.75 : 1) * (isHdr ? 0.5 : 1);
   const guardCount = guardJobDuration ? Math.min(64, Math.ceil(duration / safeSpan)) : 1;
   // Uploads and repairs can use one balanced slice per runner unless the time guard
-  // requires additional waves. SD keeps its fixed storyboard boundaries.
-  const desiredCount = runnerSlots > 0 ? Math.max(guardCount, runnerSlots) :
+  // requires additional waves. Only legacy queue callers use duration targets.
+  const desiredCount = runnerSlots > 0 ? availableSlices(duration, Math.max(guardCount, runnerSlots), segDur) :
     Math.max(queued, guardCount, queueSlices && learned ? 2 :
       Math.min(cap, Math.max(2, Math.ceil(duration / targetPerShardSec))));
-  const rawSpan = duration / desiredCount;
-  const align = (sec) => Math.max(segDur, Math.round(sec / segDur) * segDur);
-
   const boundaries = [0];
   for (let i = 1; i < desiredCount; i++) {
-    const candidate = align(rawSpan * i);
+    const candidate = runnerSlots > 0
+      ? alignedCut(duration, i, desiredCount, segDur)
+      : Math.round(duration / desiredCount * i / segDur) * segDur;
     const prev = boundaries[boundaries.length - 1];
-    // Ensure each shard has at least 2 full HLS segments and leaves at least 2 segments at the tail
-    if (candidate >= prev + segDur * 2 && candidate <= duration - segDur * 2) {
+    // Explicit budgets already reserve at least one HLS segment per runner.
+    if (runnerSlots > 0 || (candidate >= prev + segDur * 2 && candidate <= duration - segDur * 2)) {
       boundaries.push(candidate);
     }
   }
@@ -195,6 +198,15 @@ export function computeLaneShardPlan({
     isHighFps,
     shards,
   };
+}
+
+function availableSlices(duration, requested, segment) {
+  return Math.max(1, Math.min(Math.floor(duration / segment), Math.floor(requested)));
+}
+
+function alignedCut(duration, index, count, segment) {
+  // Distribute whole segments, leaving the fractional tail on the last runner.
+  return Math.round(Math.floor(duration / segment) * index / count) * segment;
 }
 
 /**

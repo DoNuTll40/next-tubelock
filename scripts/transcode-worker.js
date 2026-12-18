@@ -35,6 +35,7 @@ import {
 import { computePreviewDimensions, computePreviewReelPlan, PREVIEW_FILE_NAME, PREVIEW_FPS } from '../src/lib/previewReel.mjs';
 import {
     computeLaneShardPlan,
+    DEFAULT_HLS_SEGMENT_SEC,
     getShardInitFileName,
     getShardManifestFileName,
     getShardSegmentPrefix,
@@ -2422,7 +2423,7 @@ async function runSdSlice(ctx, shard) {
         keyframes: buildHlsKeyframeArgs(meta, true),
         toneMap: meta.isHdr ? ',' + buildHdrToSdrToneMapChain(meta) : '',
     });
-    const label = (plan.storyboardArgs ? 'SD HLS ' : 'SD + Storyboard ') + shard.label;
+    const label = (plan.storyboardArgs || !plan.sprites.length ? 'SD HLS ' : 'SD + Storyboard ') + shard.label;
     await logger.log(label + ' • ' + formatTime(shard.startSec) + '–' + formatTime(shard.startSec + plan.seconds));
     let lastUpdate = 0;
     const completed = Number(process.env.SD_COMPLETED || 0);
@@ -2439,7 +2440,8 @@ async function runSdSlice(ctx, shard) {
         for (const { name } of plan.qualities) await assertAudioSamples(path.join(hlsOutputDir, name + '.m3u8'), name);
     }
     if (plan.storyboardArgs) {
-        await runFFmpeg(plan.storyboardArgs, null, 'Storyboard HD ' + shard.label, plan.seconds, { cwd: hlsOutputDir });
+        const tier = SD_GROUP === 'preview' ? 'SD' : 'HD';
+        await runFFmpeg(plan.storyboardArgs, null, 'Storyboard ' + tier + ' ' + shard.label, plan.storyboardSeconds, { cwd: hlsOutputDir });
     }
     const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID);
     if (shard.index === 0 && SD_GROUP !== 'standard') {
@@ -3454,9 +3456,11 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
         });
         if (sd) {
             const { sdTiers, videoMeta } = manifests[0];
+            const alignment = sdGroup ? DEFAULT_HLS_SEGMENT_SEC : 500;
             let next = 0;
             for (const manifest of manifests) {
-                if (manifest.startSec !== next || manifest.startSec % 500 ||
+                if (manifest.startSec !== next || manifest.startSec % alignment ||
+                    !Number.isFinite(manifest.seconds) || manifest.seconds <= 0 ||
                     JSON.stringify(manifest.sdTiers) !== JSON.stringify(sdTiers)) {
                     throw Error('Inconsistent SD shard boundaries or renditions');
                 }

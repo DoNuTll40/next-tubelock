@@ -4,15 +4,16 @@ import {
   getRenditionBitratePlan, getRenditionDimensions, supportsRendition, getSdEncodeProfile, getSdRenditionTiers,
 } from '../src/lib/transcodeResolution.mjs';
 import {
-  getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix, parseHlsShardManifest,
+  DEFAULT_HLS_SEGMENT_SEC, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix, parseHlsShardManifest,
 } from '../src/lib/uhdShards.mjs';
 
 export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, group }) {
   const { srcWidth: width, srcHeight: height, isHdr } = meta;
   const { startSec, endSec, index } = shard;
   const seconds = (endSec ?? meta.duration) - startSec;
-  if (startSec % 500 || (endSec != null && endSec % 500) || seconds <= 0) {
-    throw Error('Invalid SD sheet boundary');
+  const alignment = group ? DEFAULT_HLS_SEGMENT_SEC : 500;
+  if (startSec % alignment || (endSec != null && endSec % alignment) || seconds <= 0) {
+    throw Error('Invalid SD slice boundary');
   }
   const tiers = group === 'preview' ? [144] : group === 'standard'
     ? [240, 360, 480].filter(t => supportsRendition(width, height, t))
@@ -20,9 +21,10 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   const sheets = [['sd','160:90',10,3], ['hd','320:180',5,2]]
     .filter(([label]) => !group || label === (group === 'preview' ? 'sd' : 'hd'));
   const outputs = [];
-  // A tile has a 125s clock. Keep its frame limit and progress clock out of
-  // bounded standard HLS cuts. Both passes use the same local source and seek.
-  const separate = group === 'standard' && endSec != null;
+  // Each sheet is owned by the slice containing its first frame. When an HLS
+  // cut bisects a sheet, finish that sheet from the same local source in a
+  // separate pass. The next runner skips ahead to the next whole sheet.
+  const separate = Boolean(group) && (endSec != null || startSec % 500 !== 0);
   const sharedSheets = separate ? [] : sheets;
   const filters = ['[0:v]split=' + (tiers.length + sharedSheets.length) + tiers.map(t => '[v' + t + ']').join('') + sharedSheets.map(([label]) => '[' + label + ']').join('')];
   const sheetFilters = separate ? [] : filters;
@@ -41,7 +43,7 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
       '-maxrate', plan.maxrateK + 'k', '-bufsize', plan.bufsizeK + 'k',
       ...(isHdr ? ['-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv'] : []),
       ...(separate && !keyframes.includes('-fps_mode') ? ['-fps_mode', 'cfr'] : []),
-      ...(separate ? ['-t', String(seconds)] : []),
+      ...(separate && endSec != null ? ['-t', String(seconds)] : []),
       ...audio, '-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_flags','independent_segments',
       ...(isHdr ? ['-hls_segment_type','fmp4','-avoid_negative_ts','disabled',
         '-hls_segment_options','movflags=+negative_cts_offsets',
@@ -52,10 +54,16 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
       audio_channels: meta.audioChannels, audio_layout: meta.audioLayout };
   });
   const sprites = [];
+  let storyboardStart = startSec;
+  let storyboardSeconds = seconds;
   for (const [label, size, grid, quality] of sheets) {
     const span = grid * grid * 5;
-    const first = 1 + startSec / span;
-    const count = Math.ceil(seconds / span);
+    const offset = Math.ceil(startSec / span);
+    const first = 1 + offset;
+    const count = Math.ceil((endSec ?? meta.duration) / span) - offset;
+    if (count <= 0) continue;
+    storyboardStart = offset * span;
+    storyboardSeconds = Math.min(meta.duration - storyboardStart, count * span);
     sheetFilters.push(`[${separate ? '0:v' : label}]fps=1/5:round=up,scale=${size}${toneMap},format=yuvj420p,tile=${grid}x${grid}[o${label}]`);
     sheetOutputs.push('-map', '[o' + label + ']', '-fps_mode', 'passthrough', '-q:v', String(quality),
       '-frames:v', String(count), '-start_number', String(first), 'sprite_' + label + '_%03d.jpg');
@@ -64,10 +72,11 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   const seek = ['-y', '-xerror', '-ss', String(startSec)];
   const limit = endSec == null ? [] : ['-t', String(seconds)];
   const args = [...seek, ...(separate ? [] : limit), '-i', input, '-filter_complex', filters.join(';'), ...outputs];
-  const storyboardArgs = separate
-    ? [...seek, ...limit, '-i', input, '-filter_complex', sheetFilters.join(';'), ...sheetOutputs]
+  const storyboardArgs = separate && sprites.length
+    ? ['-y', '-xerror', '-ss', String(storyboardStart), '-t', String(storyboardSeconds),
+      '-i', input, '-filter_complex', sheetFilters.join(';'), ...sheetOutputs]
     : null;
-  return { args, storyboardArgs, qualities, seconds, sprites };
+  return { args, storyboardArgs, storyboardSeconds, qualities, seconds, sprites };
 }
 
 export function stageSdSlice(dir, plan, shard, meta, runId) {
