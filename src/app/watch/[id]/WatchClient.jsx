@@ -22,6 +22,7 @@ import {
 } from '@/context/GlobalPlayerContext';
 import SubscribeButton, { useChannelSubscription } from '@/components/channel/SubscribeButton';
 import { useSession } from '@/context/SessionContext';
+import { useViewMode } from '@/context/ViewModeContext';
 import {
   Share2,
   ThumbsUp,
@@ -81,6 +82,7 @@ export default function WatchClient({
   const router = useRouter();
   const pathname = usePathname();
   const session = useSession();
+  const { isMobile } = useViewMode();
   const searchParams = useSearchParams();
   const urlT = searchParams?.get('t');
   const urlV = searchParams?.get('v')?.trim() || null;
@@ -584,13 +586,20 @@ export default function WatchClient({
                 </Link>
               </div>
             ) : isDesktopLg === false ? (
-              <div className="isolate grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div
+                className={`isolate grid ${
+                  isMobile
+                    ? '-mx-3.5 sm:mx-0 grid-cols-1 gap-2'
+                    : 'grid-cols-2 gap-4'
+                }`}
+              >
                 {filteredRelated.map((item) => (
                   <VideoCard
                     key={`mob-${item.id}`}
                     video={item}
                     replace={true}
                     compact={false}
+                    edgeToEdge={isMobile}
                     disableAutoPreview={true}
                   />
                 ))}
