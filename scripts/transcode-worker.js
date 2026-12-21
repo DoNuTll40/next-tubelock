@@ -2690,11 +2690,11 @@ async function runLaneFastSd({
             args => runFFmpeg(args, null, 'Storyboard', duration, { cwd: hlsOutputDir }),
             names => uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, names, false, 'Storyboard'));
         if (hasStoryboard) {
-            for (const [suffix, grid, width] of [['_sd', 10, 160], ['_hd', 5, 320], ['', 10, 160]]) {
+            for (const [suffix, grid] of [['_sd', 10], ['_hd', 5], ['', 10]]) {
                 const name = 'thumbnails' + suffix + '.vtt';
                 const file = path.join(hlsOutputDir, name);
                 fs.writeFileSync(file, generateWebVTT({ duration, cols: grid, rows: grid,
-                    width, height: width * 9 / 16, prefix: 'sprite' + suffix + '_' }));
+                    ...plan.tileSizes[suffix === '_hd' ? 'hd' : 'sd'], prefix: 'sprite' + suffix + '_' }));
                 await uploadFileToOneDrive(driveId, streamFolderId, name, file);
             }
         }
@@ -3455,7 +3455,9 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
 
     // Validate every required shard before replacing any published playlist.
     if (sd && storyboardReady) {
-        for (const [suffix, grid, width] of [['_sd', 10, 160], ['_hd', 5, 320], ['', 10, 160]]) {
+        // Shards from older workers used fixed-size tiles.
+        const sizes = latestVideoMeta.tileSizes ?? { sd: { width: 160, height: 90 }, hd: { width: 320, height: 180 } };
+        for (const [suffix, grid] of [['_sd', 10], ['_hd', 5], ['', 10]]) {
             if (sdGroup && (suffix === '_hd') !== (sdGroup === 'standard')) continue;
             const name = 'thumbnails' + suffix + '.vtt';
             const file = path.join(hlsOutputDir, name);
@@ -3463,7 +3465,7 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
                 try {
                     fs.writeFileSync(file, generateWebVTT({
                         duration: latestVideoMeta.duration, cols: grid, rows: grid,
-                        width, height: width * 9 / 16, prefix: 'sprite' + suffix + '_',
+                        ...sizes[suffix === '_hd' ? 'hd' : 'sd'], prefix: 'sprite' + suffix + '_',
                     }));
                     await uploadFileToOneDrive(driveId, streamFolderId, name, file);
                     break;

@@ -5,8 +5,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
-import { sdSliceArgs, stageSdSlice, publishStoryboard } from '../scripts/sd-slices.mjs';
+import { sdSliceArgs, stageSdSlice, publishStoryboard, storyboardSizes } from '../scripts/sd-slices.mjs';
 import { DEFAULT_HLS_SEGMENT_SEC, getShardManifestFileName, mergeHlsShardManifests } from '../src/lib/uhdShards.mjs';
+
+test('sprite tiles follow the source ratio for arbitrary video dimensions', () => {
+  for (const [w, h] of [[888,1324], [888,1400], [1024,1024], [2450,672], [684,1234], [854,480]]) {
+    const { sd, hd } = storyboardSizes(w, h);
+    assert.equal(Math.max(sd.width, sd.height), 160);
+    assert.ok(Math.abs(sd.width * h - sd.height * w) <= Math.max(w, h));
+    assert.deepEqual(hd, { width: sd.width * 2, height: sd.height * 2 });
+  }
+});
 
 for (const [duration, cut] of [[508, 500], [308, 156]]) {
 test(`SD slices produce continuous HLS and numbered storyboard sheets at the ${cut}s cut`, {
@@ -102,12 +111,15 @@ test('short tails, exact boundaries and #985 produce all sheets and recover miss
   for (const [duration, startSec, group] of [[0.2,0,'preview'], [125,0,'standard'], [501,0,'preview'], [629,316,'standard']]) {
     encode(['-y','-f','lavfi','-i',`color=s=64x64:r=5:d=${duration}`, '-c:v','libx264','input.mp4']);
     const plan = sdSliceArgs({ input: 'input.mp4', group, audio: [], keyframes: [], toneMap: '',
-      meta: { duration, srcWidth: 854, srcHeight: 480 }, shard: { index: 0, startSec, endSec: null } });
+      meta: { duration, srcWidth: 888, srcHeight: 1324 }, shard: { index: 0, startSec, endSec: null } });
     assert.equal(plan.args.join(' ').includes('tile='), false);
     encode(plan.storyboardArgs);
     for (const file of plan.sprites) assert.ok(fs.statSync(path.join(dir, file)).size);
     if (duration !== 629) continue;
     const last = 'sprite_hd_006.jpg';
+    const dimensions = execFileSync('ffprobe', ['-v','error','-show_entries','stream=width,height',
+      '-of','csv=p=0',last], { cwd: dir, encoding: 'utf8' });
+    assert.equal(dimensions.trim(), '1080,1600');
     fs.unlinkSync(path.join(dir, last));
     let uploads = 0;
     const ok = await publishStoryboard(dir, plan, args => {

@@ -7,6 +7,13 @@ import {
   DEFAULT_HLS_SEGMENT_SEC, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix, parseHlsShardManifest,
 } from '../src/lib/uhdShards.mjs';
 
+export function storyboardSizes(width, height) {
+  const scale = 160 / Math.max(width, height);
+  const even = n => Math.max(2, 2 * Math.round(n * scale / 2));
+  const sd = { width: even(width), height: even(height) };
+  return { sd, hd: { width: sd.width * 2, height: sd.height * 2 } };
+}
+
 export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, group }) {
   const { srcWidth: width, srcHeight: height, isHdr } = meta;
   const { startSec, endSec, index } = shard;
@@ -18,7 +25,8 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   const tiers = group === 'preview' ? [144] : group === 'standard'
     ? [240, 360, 480].filter(t => supportsRendition(width, height, t))
     : [144, ...getSdRenditionTiers(width, height)];
-  const sheets = [['sd','160:90',10,3], ['hd','320:180',5,2]]
+  const tileSizes = storyboardSizes(width, height);
+  const sheets = [['sd',10,3], ['hd',5,2]]
     .filter(([label]) => !group || label === (group === 'preview' ? 'sd' : 'hd'));
   const outputs = [];
   // Each sheet is owned by the slice containing its first frame. When an HLS
@@ -55,7 +63,8 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   const sprites = [];
   let storyboardStart = startSec;
   let storyboardSeconds = seconds;
-  for (const [label, size, grid, quality] of sheets) {
+  for (const [label, grid, quality] of sheets) {
+    const size = tileSizes[label].width + ':' + tileSizes[label].height;
     const span = grid * grid * 5;
     const offset = Math.ceil(startSec / span);
     const first = 1 + offset;
@@ -64,7 +73,7 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
     storyboardStart = offset * span;
     storyboardSeconds = Math.min(meta.duration - storyboardStart, count * span);
     // Pad past the last sample, then trim to exactly the number of VTT cues.
-    const filter = seconds => `tpad=stop_mode=clone:stop_duration=6,fps=1/5:start_time=0:round=up,trim=end_frame=${Math.ceil(seconds / 5)},scale=${size}${toneMap},format=yuvj420p,tile=${grid}x${grid}`;
+    const filter = seconds => `tpad=stop_mode=clone:stop_duration=6,fps=1/5:start_time=0:round=up,trim=end_frame=${Math.ceil(seconds / 5)},scale=${size}${toneMap},setsar=1,format=yuvj420p,tile=${grid}x${grid}`;
     sheetFilters.push(`[0:v]${filter(storyboardSeconds)}[o${label}]`);
     sheetOutputs.push('-map', '[o' + label + ']', '-fps_mode', 'passthrough', '-q:v', String(quality),
       '-frames:v', String(count), '-start_number', String(first), 'sprite_' + label + '_%03d.jpg');
@@ -83,7 +92,7 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
     ? ['-y', '-xerror', '-ss', String(storyboardStart), '-t', String(storyboardSeconds),
       '-i', input, '-filter_complex', sheetFilters.join(';'), ...sheetOutputs]
     : null;
-  return { args, storyboardArgs, storyboardSeconds, qualities, seconds, sprites, repairs };
+  return { args, storyboardArgs, storyboardSeconds, qualities, seconds, sprites, repairs, tileSizes };
 }
 
 export async function publishStoryboard(dir, plan, encode, upload) {
@@ -134,7 +143,7 @@ export function stageSdSlice(dir, plan, shard, meta, runId, storyboardReady = tr
     if (Math.abs(parsed.totalDurationSec - plan.seconds) > 2) throw Error('SD duration mismatch: ' + summary);
     const manifest = { ...parsed, qualityMeta: quality, runId, storyboardReady,
       sdTiers: plan.qualities.map(q => q.tier), startSec: shard.startSec, seconds: plan.seconds,
-      videoMeta: { duration: meta.duration, resolution: meta.resolutionLabel, fps: meta.fps,
+      videoMeta: { tileSizes: plan.tileSizes, duration: meta.duration, resolution: meta.resolutionLabel, fps: meta.fps,
         codec: meta.codec, bitrate: meta.bitrate, audio_channels: meta.audioChannels } };
     fs.writeFileSync(path.join(dir, getShardManifestFileName(quality.name, shard.index)), JSON.stringify(manifest));
     fs.unlinkSync(playlist);

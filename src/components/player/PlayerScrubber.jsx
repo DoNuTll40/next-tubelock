@@ -24,7 +24,6 @@ export default function PlayerScrubber({
 }) {
   // Position, width & preview timestamp are updated 100% via direct DOM refs (zero React re-renders during playback or hover/scrub!)
   const showPreview = (isScrubbing || isHoveringSeek) && !showSettingsMenu;
-  const isVertical = videoRatio && videoRatio < 1;
 
   return (
     <div
@@ -54,9 +53,8 @@ export default function PlayerScrubber({
         {/* Preview Frame Thumbnail Card (Desktop only — revealed once a real SD frame is decoded; never falls back to poster) */}
         {!isMobileView && (
           <div
-            className={`${hasReadyScrubFrame ? 'relative mb-1.5' : 'hidden'} ${isVertical ? 'h-48 sm:h-56 w-auto max-w-[120px]' : 'w-48 sm:w-64 md:w-84 h-auto'
-              } rounded-lg overflow-hidden bg-zinc-950 shadow-[0_8px_24px_rgba(0,0,0,0.85)] ring-1 ring-white/75 shrink-0`}
-            style={{ aspectRatio: videoRatio || 16 / 9 }}
+            className={`${hasReadyScrubFrame ? 'relative mb-1.5' : 'hidden'} w-48 sm:w-64 md:w-84 rounded-lg overflow-hidden bg-zinc-950 shadow-[0_8px_24px_rgba(0,0,0,0.85)] ring-1 ring-white/75 shrink-0`}
+            style={{ aspectRatio: videoRatio, maxWidth: `min(85vw, ${224 * videoRatio}px, ${45 * videoRatio}dvh)` }}
           >
             {/* Tier 1: Fast SD Sprite Sheet */}
             <div ref={scrubThumbSdRef} className="absolute inset-0 w-full h-full bg-no-repeat z-10 opacity-0" />

@@ -56,6 +56,7 @@ export default function StudioDetailsTab({
   onRetryPlaylists,
   isSaving,
   thumbnailUrl,
+  displayPoster = thumbnailUrl,
   setThumbnailUrl,
   thumbnailOptions = [],
   thumbnailStatus = 'waiting',
@@ -257,14 +258,14 @@ export default function StudioDetailsTab({
             <div className="relative isolate aspect-video rounded-xl overflow-hidden border border-[#FF7A00] ring-2 ring-[#FF7A00]/35 bg-[#141414]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={thumbnailUrl}
+                src={displayPoster}
                 alt=""
                 aria-hidden="true"
                 className="absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-45 pointer-events-none select-none"
               />
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={thumbnailUrl}
+                src={displayPoster}
                 alt="ภาพปกปัจจุบัน"
                 className="relative z-10 w-full h-full object-contain"
               />

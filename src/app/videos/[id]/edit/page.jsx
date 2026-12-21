@@ -37,10 +37,13 @@ import DeleteVideoModal from '@/components/DeleteVideoModal';
 import { requestPlaylistJson } from '@/components/playlist/PlaylistPicker';
 import { invalidateClientVideoCache } from '@/lib/playbackResolver';
 import { isRatingEvaluated } from '@/lib/ratingStatus';
+import { usePosterPreference } from '@/lib/usePosterPreference';
 import {
   encodeVideoSlug,
   encodeUploadId,
   formatResolutionBadge,
+  isMatureVideo,
+  RESTRICTED_POSTER,
 } from '@/lib/videoUtils';
 import {
   normalizeSubtitleTracks,
@@ -164,6 +167,12 @@ function StudioEditorInner() {
 
   // Saved baseline snapshot for dirty-check & reset
   const [savedSnapshot, setSavedSnapshot] = useState(null);
+  const maturePoster = isMatureVideo({ content_rating: video?.contentRating, category: video?.category });
+  const showPoster = usePosterPreference(maturePoster);
+  // Keep the original value for dirty checks, saves and newly selected local previews.
+  const displayPoster = maturePoster && videoId && thumbnailUrl === savedSnapshot?.thumbnailUrl
+    ? (showPoster ? `/api/videos/${videoId}/poster` : RESTRICTED_POSTER)
+    : thumbnailUrl;
 
   // Save / Menu / Action feedback states
   const [isSaving, setIsSaving] = useState(false);
@@ -850,9 +859,9 @@ function StudioEditorInner() {
           {/* Compact Thumbnail + Title Preview Card */}
           <div className="space-y-2.5">
             <div className="relative aspect-video rounded-xl overflow-hidden bg-[#111111] border border-[#EFECE6] dark:border-white/10">
-              {thumbnailUrl ? (
+              {displayPoster ? (
                 <VideoThumbnailImage
-                  src={thumbnailUrl}
+                  src={displayPoster}
                   alt={title || video.title || 'poster'}
                 />
               ) : (
@@ -1081,6 +1090,7 @@ function StudioEditorInner() {
                   onRetryPlaylists={() => setPlaylistState(null)}
                   isSaving={isSaving}
                   thumbnailUrl={thumbnailUrl}
+                  displayPoster={displayPoster}
                   setThumbnailUrl={setThumbnailUrl}
                   thumbnailOptions={video.thumbnailOptions || []}
                   thumbnailStatus={video.thumbnailStatus || 'waiting'}
@@ -1158,7 +1168,7 @@ function StudioEditorInner() {
               >
                 <StudioMiniPlayer
                   videoId={video.id}
-                  posterUrl={thumbnailUrl}
+                  posterUrl={displayPoster}
                   title={title}
                   duration={video.duration}
                   status={video.status}

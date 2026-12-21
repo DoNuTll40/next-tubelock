@@ -3679,10 +3679,8 @@ export default function VideoPlayer({
                 style={{ left: '50%' }}
               >
                 <div
-                  className={`${hasReadyScrubFrame ? 'relative' : 'hidden'} ${
-                    videoRatio && videoRatio < 1.3 ? 'h-[96px] w-auto' : 'w-[144px] h-auto'
-                  } rounded-lg overflow-hidden bg-black border border-white/20 shadow-[0_6px_20px_rgba(0,0,0,0.85)] shrink-0`}
-                  style={{ aspectRatio: videoRatio || 16 / 9 }}
+                  className={`${hasReadyScrubFrame ? 'relative' : 'hidden'} rounded-lg overflow-hidden bg-black ring-1 ring-white/20 shadow-[0_6px_20px_rgba(0,0,0,0.85)] shrink-0`}
+                  style={{ aspectRatio: frameRatio, width: Math.min(144, 96 * frameRatio) }}
                 >
                   <div
                     ref={scrubThumbSdRef}
