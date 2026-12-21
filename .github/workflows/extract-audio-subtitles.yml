@@ -33,7 +33,7 @@ on:
         type: string
         default: ''
       resume_mode:
-        description: 'Checkpoint mode: "resume" (default, continue from saved checkpoint) or "fresh" (restart from chunk 1)'
+        description: 'Resume a checkpoint (resume), restart (fresh), or fill speech gaps in generated tracks (gaps)'
         required: false
         type: string
         default: 'resume'
