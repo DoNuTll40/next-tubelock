@@ -17,6 +17,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { neon } from '@neondatabase/serverless';
 import { canReuseSubtitleAudio, prepareSubtitleAudio, sliceAudioToMp3Chunk } from './asr-audio.mjs';
+import { detectSpeech, speechChunks, alignSpeech } from './speech-windows.mjs';
 import { SUBTITLE_THAI_TRANSLATE_PROMPT } from '../src/lib/subtitlePrompts.js';
 import { getVideoLanguage, normalizeVideoLanguageCode } from '../src/lib/videoLanguages.js';
 import {
@@ -450,7 +451,7 @@ function parseJsonResponseSafe(rawText) {
 }
 
 const GEMINI_REQUEST_TIMEOUT_MS = 120000;
-const ASR_CHUNK_SECONDS = 900; // 15-minute chunks (~7.2 MB @ 64kbps, ~28.8K audio tokens; sweet spot for sync gemini-transcribe-1 + checkpointing)
+const ASR_CHUNK_SECONDS = 180;
 const TRANSCRIBE_INTERVAL_MS = 1000; // Gentle 1s pacing (well within 150 RPM / 1M TPM on gemini-transcribe-1)
 const TRANSLATE_CONCURRENCY = 3;
 
@@ -663,6 +664,7 @@ async function translateCuesToThaiWithGemini(
     'คงคำอุทาน คำลังเล คำพูดซ้ำ และการแก้คำกลางประโยคไว้ในคำแปลตามต้นฉบับ',
     `ภาษาต้นฉบับ: ${detectedLangName}`,
     customPrompt ? `คำสั่งเพิ่มเติมจากผู้ใช้งาน:\n${customPrompt}` : '',
+    'แปลเฉพาะข้อความของแต่ละ id ห้ามเติมเหตุการณ์ บทพูด หรือขยายข้อความที่ไม่สมบูรณ์ ใช้บริบทช่วยเลือกความหมายเท่านั้น ห้ามนำคำจากคิวอื่นมาเติม',
     `บริบทก่อนและหลัง (อ่านประกอบ): ${JSON.stringify({ before, after })}`,
     `คิวที่ต้องแปล: ${JSON.stringify(items)}`,
   ].filter(Boolean).join('\n\n');
@@ -670,7 +672,7 @@ async function translateCuesToThaiWithGemini(
   const requestBody = JSON.stringify({
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.2,
+      temperature: 0,
       responseMimeType: 'application/json',
       responseSchema: {
         type: 'OBJECT',
@@ -728,9 +730,9 @@ async function buildAsrAudioChunks(
   tempDir,
   audioDurationSec,
   logger,
-  { skipChunkIndexes = new Set() } = {}
+  { skipChunkIndexes = new Set(), ranges } = {}
 ) {
-  const totalChunks = Math.ceil(audioDurationSec / ASR_CHUNK_SECONDS);
+  const totalChunks = ranges?.length ?? Math.ceil(audioDurationSec / ASR_CHUNK_SECONDS);
   const toSliceCount = totalChunks - Array.from(skipChunkIndexes).filter((idx) => idx >= 1 && idx <= totalChunks).length;
   if (totalChunks > 1) await logger.log(
     toSliceCount < totalChunks
@@ -742,9 +744,9 @@ async function buildAsrAudioChunks(
   const chunks = [];
   for (let i = 0; i < totalChunks; i++) {
     const chunkIndex = i + 1;
-    const startSec = i * ASR_CHUNK_SECONDS;
-    const lenSec = Math.max(0.5, Number(Math.min(ASR_CHUNK_SECONDS, audioDurationSec - startSec).toFixed(3)));
-    const endSec = Number((startSec + lenSec).toFixed(3));
+    const startSec = ranges?.[i].startSec ?? i * ASR_CHUNK_SECONDS;
+    const endSec = ranges?.[i].endSec ?? Math.min(startSec + ASR_CHUNK_SECONDS, audioDurationSec);
+    const lenSec = Number((endSec - startSec).toFixed(3));
     if (skipChunkIndexes.has(chunkIndex)) {
       chunks.push({
         index: chunkIndex,
@@ -1061,7 +1063,11 @@ async function generateSubtitlesWithGemini(
   if (!GEMINI_API_KEY) throw new Error('Missing GEMINI_API_KEY');
   if (!Number.isFinite(audioDurationSec) || audioDurationSec <= 0) throw new Error('Cannot determine audio duration');
 
-  const totalChunks = audioDurationSec <= ASR_CHUNK_SECONDS ? 1 : Math.ceil(audioDurationSec / ASR_CHUNK_SECONDS);
+  await logger.log('ตรวจเสียงพูดและเสียงเบาด้วย Silero VAD', { toDb: true });
+  const intervals = await detectSpeech(seekAudioPath);
+  const ranges = speechChunks(intervals, audioDurationSec, ASR_CHUNK_SECONDS);
+  const totalChunks = ranges.length;
+  if (!totalChunks) throw new Error('ไม่พบเสียงพูดในคลิปสำหรับสร้างซับไตเติล');
   const langCode = sourceLangMeta?.code || '';
   const langLabel = sourceLangMeta ? sourceLangMeta.label : 'ตรวจอัตโนมัติ';
 
@@ -1088,6 +1094,9 @@ async function generateSubtitlesWithGemini(
           sourceLanguage: langCode,
           audioDurationSec,
           totalChunks,
+        }) && Object.entries(existingCp.chunks || {}).every(([key, chunk]) => {
+          const range = ranges[Number(key) - 1];
+          return range && range.startSec === chunk.startSec && range.endSec === chunk.endSec;
         })
       ) {
         const cpSummary = summarizeCheckpoint(existingCp, totalChunks, audioDurationSec);
@@ -1117,7 +1126,7 @@ async function generateSubtitlesWithGemini(
   );
 
   const chunks = await buildAsrAudioChunks(seekAudioPath, tempDir, audioDurationSec, logger, {
-    skipChunkIndexes,
+    skipChunkIndexes, ranges,
   });
 
   const buildProgressMeta = (phase, overrides = {}) => {
@@ -1188,6 +1197,7 @@ async function generateSubtitlesWithGemini(
     let subChunkSeq = 0;
     try {
       cues = await transcribeWithAutoSplit({
+        minSplitSec: 20,
         startSec: chunk.startSec,
         endSec: chunk.endSec,
         readAudio: () => fs.promises.readFile(chunk.path),
@@ -1248,6 +1258,12 @@ async function generateSubtitlesWithGemini(
       throw chunkErr;
     }
 
+    const rawCount = cues.length;
+    cues = alignSpeech(cues.map(cue => ({
+      ...cue, startMs: Math.max(cue.startMs, Math.round(chunk.startSec * 1000)),
+      endMs: Math.min(cue.endMs, Math.round(chunk.endSec * 1000)),
+    })), intervals);
+    if (rawCount > cues.length) await logger.log(`VAD ตัดซับที่ไม่ตรงเสียงพูด ${rawCount - cues.length} คิว`, { toDb: true });
     checkpoint.chunks[String(chunk.index)] = {
       startSec: chunk.startSec,
       endSec: chunk.endSec,
@@ -1268,10 +1284,10 @@ async function generateSubtitlesWithGemini(
     );
   }
 
-  const allOriginalCues = fitGeneratedCueTiming(
+  const allOriginalCues = alignSpeech(fitGeneratedCueTiming(
     throttleInterjectionStreaks(flattenCheckpointCues(checkpoint, totalChunks)),
     Math.round(audioDurationSec * 1000)
-  );
+  ), intervals);
   const chunkLangVotes = [];
   const usedTranscribeModel = TRANSCRIBE_MODEL;
 
