@@ -62,6 +62,33 @@ export function verifiedCues(group, first, second) {
   return result;
 }
 
+// Require agreement across distinct encodes. A blank response or a partial
+// match on the initial pair is not enough to give up on a voiced gap.
+export async function recoverGroup(group, listen, report = () => {}, accepted = []) {
+  const attempts = [];
+  const settings = [[18, 480], [22, 700], [20, 320], [24, 900]];
+  for (const [gain, padding] of settings) {
+    const current = await listen(group, gain, padding);
+    for (const previous of attempts) {
+      for (const cue of verifiedCues(group, previous, current)) {
+        if (accepted.some(other =>
+          (other.startMs < cue.endMs && cue.startMs < other.endMs) ||
+          (normalize(other.text) === normalize(cue.text) && Math.abs(other.startMs - cue.startMs) <= 650)
+        )) continue;
+        accepted.push(cue);
+      }
+    }
+    attempts.push(current);
+    accepted.sort((a,b) => a.startMs - b.startMs);
+    report({ startMs: group.start, gain, returned: current.length, accepted: accepted.length });
+    if (attempts.length < 2) continue;
+    if (!speechGaps(group.spans, accepted, group.end).length) break;
+    // Avoid four requests for a short sound with no transcript at either gain.
+    if (group.voiced < 1000 && attempts.every(pass => !pass.length)) break;
+  }
+  return accepted;
+}
+
 export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger, onProgress }) {
   const groups = speechGaps(intervals, cues, durationMs);
   const added = [];
@@ -81,16 +108,15 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
       await onProgress?.(index, groups.length, added.length);
       await logger.log(`ตรวจเสียงที่ยังไม่มีซับ ${index+1}/${groups.length} ช่วง • ยืนยันแล้ว ${added.length} คิว`, { toDb: true });
     }
+    const verified = [];
     try {
-      const first = await listen(group, 18, 480);
-      if (first.length) {
-        const second = await listen(group, 22, 700);
-        added.push(...verifiedCues(group, first, second));
-      }
+      await recoverGroup(group, listen, stats => console.log('[speech recovery]', JSON.stringify(stats)), verified);
       failures = 0;
     } catch (err) {
       await logger.log(`ข้ามการตรวจซ้ำที่ ${group.start} ms (${err.httpStatus || err.name})`, { level: 'warn', toDb: true });
       if (err.isDailyQuotaExceeded || ++failures >= 3) break;
+    } finally {
+      added.push(...verified);
     }
   }
   await logger.log(`ตรวจซ้ำแล้วได้ซับเพิ่ม ${added.length} คิว`, { toDb: true });
