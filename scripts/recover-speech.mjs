@@ -62,7 +62,7 @@ export function verifiedCues(group, first, second) {
   return result;
 }
 
-export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger }) {
+export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger, onProgress }) {
   const groups = speechGaps(intervals, cues, durationMs);
   const added = [];
   async function listen(group, gain, padding) {
@@ -77,7 +77,10 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
   }
   let failures = 0;
   for (const [index, group] of groups.entries()) {
-    if (index % 10 === 0) await logger.log(`ตรวจเสียงที่ยังไม่มีซับ ${index+1}/${groups.length} ช่วง • ยืนยันแล้ว ${added.length} คิว`, { toDb: true });
+    if (index % 10 === 0) {
+      await onProgress?.(index, groups.length, added.length);
+      await logger.log(`ตรวจเสียงที่ยังไม่มีซับ ${index+1}/${groups.length} ช่วง • ยืนยันแล้ว ${added.length} คิว`, { toDb: true });
+    }
     try {
       const first = await listen(group, 18, 480);
       if (first.length) {

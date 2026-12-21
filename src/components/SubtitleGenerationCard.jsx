@@ -21,6 +21,7 @@ import { formatSubtitleClock, formatThaiCountdown } from '@/lib/subtitleCheckpoi
 const PHASE_LABELS = {
   audio: 'เตรียมและสกัดเสียง',
   asr: 'ถอดเสียงต้นฉบับ',
+  recovery: 'ตรวจเสียงพูดที่ยังไม่มีซับ',
   translate: 'แปลเป็นภาษาไทย',
   upload: 'อัปโหลดไฟล์ซับ',
   done: 'เสร็จสมบูรณ์',
@@ -84,7 +85,7 @@ function InfoTile({ icon, label, children, className = '' }) {
   );
 }
 
-function ProgressBlock({ completedChunks, totalChunks, completedDurationSec, totalDurationSec, cuesCount, pct, tone, note }) {
+function ProgressBlock({ completedChunks, totalChunks, completedDurationSec, totalDurationSec, cuesCount, pct, tone, note, recoveredCount }) {
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] tabular-nums">
@@ -93,8 +94,10 @@ function ProgressBlock({ completedChunks, totalChunks, completedDurationSec, tot
           <span className="ml-1.5 font-mono text-[#FF7A00]">{pct}%</span>
         </span>
         <span className="font-mono text-[#8C857B] dark:text-[#9A9A9A]">
-          {formatSubtitleClock(completedDurationSec)} / {formatSubtitleClock(totalDurationSec)}
-          {cuesCount > 0 ? ` • ${cuesCount.toLocaleString('th-TH')} ประโยค` : ''}
+          {recoveredCount != null ? `ยืนยันเพิ่ม ${recoveredCount} คิว` : <>
+            {formatSubtitleClock(completedDurationSec)} / {formatSubtitleClock(totalDurationSec)}
+            {cuesCount > 0 ? ` • ${cuesCount.toLocaleString('th-TH')} ประโยค` : ''}
+          </>}
         </span>
       </div>
       <div className="w-full h-2 rounded-full bg-[#EFECE6] dark:bg-white/10 overflow-hidden">
@@ -245,8 +248,9 @@ export default function SubtitleGenerationCard({
             cuesCount={cuesCount}
             pct={pct}
             tone={tone}
+            recoveredCount={subtitleMeta?.recoveredCount}
             note={
-              hasCheckpoint ? (
+              hasCheckpoint && subtitleMeta?.phase !== 'recovery' ? (
                 <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400">
                   <HardDrive className="w-3 h-3" />
                   บันทึกความคืบหน้าอัตโนมัติทุกช่วง — ถ้าขัดข้องจะทำต่อได้ทันที

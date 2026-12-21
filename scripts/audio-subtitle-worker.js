@@ -1292,6 +1292,10 @@ async function generateSubtitlesWithGemini(
   const recovered = await recoverSpeech({
     file: seekAudioPath, intervals, cues: firstPass, durationMs: Math.round(audioDurationSec * 1000),
     languageCode: sourceLangMeta?.bcp47 || '', apiKey: GEMINI_API_KEY, request: pacedTranscribeRequest, logger,
+    onProgress: (done, total, added) => vidNum && saveSubtitleMeta(vidNum, buildProgressMeta('recovery', {
+      completedChunks: done, totalChunks: total, cuesCount: firstPass.length + added,
+      recoveredCount: added, nextChunkIndex: done + 1,
+    })),
   });
   const merge = (base, additions) => [...base, ...additions].sort((a,b) => a.startMs - b.startMs);
   const allOriginalCues = merge(firstPass, recovered);
@@ -1356,7 +1360,10 @@ async function generateSubtitlesWithGemini(
 
   // Step 2: Non-Thai speech -> Translate batches in parallel to natural Thai while preserving exact timestamps
   if (vidNum) {
-    await saveSubtitleMeta(vidNum, buildProgressMeta('translate'));
+    await saveSubtitleMeta(vidNum, buildProgressMeta('translate', {
+      completedChunks: totalChunks, cuesCount: allOriginalCues.length, nextChunkIndex: 0,
+      completedDurationSec: Math.round(audioDurationSec),
+    }));
   }
   await logger.log(
     `🌐 [ขั้นที่ 2/2] เริ่มแปลภาษา "${dominantLang.shortLabel}" (${dominantLang.code}) → ไทย ด้วย ${TRANSLATE_MODEL} (${allOriginalCues.length} ประโยค • ขนาน ${TRANSLATE_CONCURRENCY} ชุด)...`,
