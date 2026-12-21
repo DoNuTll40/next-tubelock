@@ -1,4 +1,4 @@
-import { sdSliceArgs } from '../scripts/sd-slices.mjs';
+import { sdSliceArgs, publishStoryboard } from '../scripts/sd-slices.mjs';
 import { assertAudioSamples } from '../scripts/audio-check.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mjs';
 import { formatHevcCodec, readHevcConfiguration } from '../scripts/dolby-vision.mjs';
@@ -104,7 +104,7 @@ test('1080p Main 10 + PCM repair copies video, regenerates every AAC tier and ex
     'exportAndUploadHiResAudio', 'resolveAudioProfile', 'generateWebVTT', 'formatVttTime',
   ], {
     fs, path, assertAudioSamples, getRenditionDimensions, getRenditionBitratePlan, getSdEncodeProfile,
-    SD_GROUP, sdSliceArgs, TRANSCODE_RUN_ID: '963', formatTime: String,
+    SD_GROUP, sdSliceArgs, publishStoryboard, TRANSCODE_RUN_ID: '963', formatTime: String,
     // Keep local playlists for the decoder instead of sending shard manifests to OneDrive.
     stageSdSlice: (_dir, plan) => {
       published.push(...plan.qualities);
@@ -263,6 +263,7 @@ test('the fast SD worker includes 240p for <=720p sources after unlocking 144p',
         getSdRenditionTiers,
         supportsRendition,
         TRANSCODE_RUN_ID: 'sd-run',
+        sdSliceArgs, publishStoryboard: async () => false,
         versionNum: null,
         vidNum: 42,
         PREVIEW_FILE_NAME: 'preview.mp4',

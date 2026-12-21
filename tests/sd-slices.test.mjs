@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
-import { sdSliceArgs, stageSdSlice } from '../scripts/sd-slices.mjs';
+import { sdSliceArgs, stageSdSlice, publishStoryboard } from '../scripts/sd-slices.mjs';
 import { DEFAULT_HLS_SEGMENT_SEC, getShardManifestFileName, mergeHlsShardManifests } from '../src/lib/uhdShards.mjs';
 
 for (const [duration, cut] of [[508, 500], [308, 156]]) {
@@ -26,7 +26,9 @@ test(`SD slices produce continuous HLS and numbered storyboard sheets at the ${c
     const shard = { count: 2, index, startSec: index * cut, endSec: index ? null : cut };
     const plan = sdSliceArgs({ group, input, meta, shard, toneMap: '', audio: ['-c:a','aac'], keyframes: ['-g','8'] });
     run(dir, plan.args);
-    if (plan.storyboardArgs) run(dir, plan.storyboardArgs);
+    assert.equal(await publishStoryboard(dir, plan, args => run(dir, args), files => {
+      for (const file of files) fs.copyFileSync(path.join(dir, file), path.join(root, file), fs.constants.COPYFILE_EXCL);
+    }), true);
     for (const file of stageSdSlice(dir, plan, shard, meta, 'run')) {
       fs.copyFileSync(path.join(dir, file), path.join(root, file), fs.constants.COPYFILE_EXCL);
     }
@@ -62,6 +64,14 @@ test(`SD slices produce continuous HLS and numbered storyboard sheets at the ${c
     assert.match(run(root, ['-i',playlist,'-map','0:v','-map','0:a','-progress','pipe:1','-f','null','-']),
       new RegExp('frame=' + duration * 2 + '\\b'));
   }
+  // A permanently failed sheet must neither publish broken cues nor block HLS.
+  const manifest = path.join(root, getShardManifestFileName('240p', 1));
+  fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest)), storyboardReady: false }));
+  fs.unlinkSync(path.join(root, 'thumbnails_hd.vtt'));
+  fs.unlinkSync(path.join(root, '480p.m3u8'));
+  await merge({ sdGroup: 'standard', targetLane: 'fast_sd', tempDir: root });
+  assert.equal(fs.existsSync(path.join(root, 'thumbnails_hd.vtt')), false);
+  assert.ok(fs.existsSync(path.join(root, '480p.m3u8')));
 });
 }
 
@@ -81,6 +91,32 @@ test('a cut inside a sheet assigns it once and the next runner resumes on its ow
   assert.equal(plan(0, 'preview').storyboardSeconds, 308);
   assert.deepEqual(plan(1, 'preview').sprites, []);
   assert.equal(plan(1, 'preview').storyboardArgs, null);
+});
+
+test('short tails, exact boundaries and #985 produce all sheets and recover missing JPEGs', {
+  skip: spawnSync('ffmpeg', ['-version']).status !== 0,
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'story-tail-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const encode = args => execFileSync('ffmpeg', ['-v', 'error', ...args], { cwd: dir });
+  for (const [duration, startSec, group] of [[0.2,0,'preview'], [125,0,'standard'], [501,0,'preview'], [629,316,'standard']]) {
+    encode(['-y','-f','lavfi','-i',`color=s=64x64:r=5:d=${duration}`, '-c:v','libx264','input.mp4']);
+    const plan = sdSliceArgs({ input: 'input.mp4', group, audio: [], keyframes: [], toneMap: '',
+      meta: { duration, srcWidth: 854, srcHeight: 480 }, shard: { index: 0, startSec, endSec: null } });
+    assert.equal(plan.args.join(' ').includes('tile='), false);
+    encode(plan.storyboardArgs);
+    for (const file of plan.sprites) assert.ok(fs.statSync(path.join(dir, file)).size);
+    if (duration !== 629) continue;
+    const last = 'sprite_hd_006.jpg';
+    fs.unlinkSync(path.join(dir, last));
+    let uploads = 0;
+    const ok = await publishStoryboard(dir, plan, args => {
+      if (args !== plan.storyboardArgs) encode(args);
+    }, () => { if (++uploads === 1) throw Error('network'); });
+    assert.ok(ok && uploads === 2 && fs.statSync(path.join(dir, last)).size);
+    fs.unlinkSync(path.join(dir, last));
+    assert.equal(await publishStoryboard(dir, plan, () => { throw Error('offline'); }, () => {}), false);
+  }
 });
 
 test('4000s standard cut bounds each HLS output independently of 32 HD tiles', () => {

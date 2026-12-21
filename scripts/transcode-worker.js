@@ -18,7 +18,7 @@ import { assertAudioSamples } from './audio-check.mjs';
 import { driveCooldown } from './drive-cooldown.mjs';
 import { downloadFullSource, openRangeSource } from './range-source.mjs';
 import { copyTier, copyHlsArgs, checkCopyPlaylist } from './copy-hls.mjs';
-import { sdSliceArgs, stageSdSlice } from './sd-slices.mjs';
+import { sdSliceArgs, stageSdSlice, publishStoryboard } from './sd-slices.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -1642,7 +1642,8 @@ function parseProbeMeta(probeData) {
     const rotated = Math.abs(rotation % 180) === 90;
     const srcWidth = rotated ? codedHeight : codedWidth;
     const srcHeight = rotated ? codedWidth : codedHeight;
-    const duration = Math.round(parseFloat(probeData.format?.duration || vStream.duration || '0')) || 0;
+    const seconds = parseFloat(probeData.format?.duration || vStream.duration || '0');
+    const duration = seconds > 0 ? Math.max(1, Math.round(seconds)) : 0;
     const audioProfile = resolveAudioProfile(aStream);
 
     let fps = 30;
@@ -2443,11 +2444,10 @@ async function runSdSlice(ctx, shard) {
     if (meta.hasAudio) {
         for (const { name } of plan.qualities) await assertAudioSamples(path.join(hlsOutputDir, name + '.m3u8'), name);
     }
-    if (plan.storyboardArgs) {
-        const tier = SD_GROUP === 'preview' ? 'SD' : 'HD';
-        await runFFmpeg(plan.storyboardArgs, null, 'Storyboard ' + tier + ' ' + shard.label, plan.storyboardSeconds, { cwd: hlsOutputDir });
-    }
-    const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID);
+    const storyboardReady = await publishStoryboard(hlsOutputDir, plan,
+        args => runFFmpeg(args, null, 'Storyboard ' + shard.label, plan.storyboardSeconds, { cwd: hlsOutputDir }),
+        names => uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, names, false, 'Storyboard'));
+    const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID, storyboardReady);
     if (shard.index === 0 && SD_GROUP !== 'standard') {
         await prepareSdPreview(ctx);
         if (fs.existsSync(path.join(hlsOutputDir, PREVIEW_FILE_NAME))) files.push(PREVIEW_FILE_NAME);
@@ -2588,8 +2588,6 @@ async function runLaneFastSd({
         return runSdSlice({ meta, rawFilePath, hlsOutputDir, driveId, streamFolderId }, shard);
     }
 
-    // PASS 1: Single-Pass (144p H.264 SDR + Two-Tier Storyboards SD & HD Simultaneously!)
-    // On HDR sources, 144p/360p/480p/720p are Hable tone-mapped H.264 SDR in fMP4 so 144p unlocks in ~30s and SDR displays have zero lag!
     const sdToneMapChain = isHdr ? `,${buildHdrToSdrToneMapChain(meta)}` : '';
     const sdColorArgs = isHdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv'] : [];
     const buildSdHlsOutputArgs = (qName) =>
@@ -2641,32 +2639,7 @@ async function runLaneFastSd({
             : ['-b:v', `${plan.bitrateK}k`, '-maxrate', `${plan.maxrateK}k`, '-bufsize', `${plan.bufsizeK}k`]
     );
 
-    const pass1CombinedArgs = [
-        '-y', '-threads', '0',
-        '-i', rawFilePath,
-        '-filter_complex',
-        '[0:v]split=3[v144][vsd][vhd];' +
-        `[v144]${scale144}[out144];` +
-        `[vsd]fps=1/5,scale=160:90${sdToneMapChain},format=yuvj420p,tile=10x10[outsd];` +
-        `[vhd]fps=1/5,scale=320:180${sdToneMapChain},format=yuvj420p,tile=5x5[outhd]`,
-        // Output 1: 144p HLS (H.264 ultra-fast unlock — fMP4 when HDR source, MPEG-TS when SDR source)
-        '-map', '[out144]', ...mapAudioArgs,
-        '-pix_fmt', 'yuv420p',
-        '-c:v', 'libx264', '-preset', pass1Profile.preset,
-        '-profile:v', 'high', '-level', plan144.level,
-        ...buildHlsKeyframeArgs(meta, true),
-        ...pass1X264Args,
-        ...buildSdRateControlArgs(pass1Profile, plan144),
-        ...sdColorArgs,
-        ...audioArgs,
-        ...buildSdHlsOutputArgs('144p'),
-        // Output 2: SD Storyboard Sprites
-        '-map', '[outsd]', '-q:v', '3', 'sprite_sd_%03d.jpg',
-        // Output 3: HD Storyboard Sprites
-        '-map', '[outhd]', '-q:v', '2', 'sprite_hd_%03d.jpg',
-    ];
-
-    const pass1FallbackArgs = [
+    const pass1VideoArgs = [
         '-y', '-threads', '0', '-i', rawFilePath,
         '-vf', scale144,
         '-pix_fmt', 'yuv420p',
@@ -2680,9 +2653,8 @@ async function runLaneFastSd({
         ...buildSdHlsOutputArgs('144p'),
     ];
 
-    try {
-        await runFFmpeg(
-            pass1CombinedArgs,
+    await runFFmpeg(
+            pass1VideoArgs,
             (sec) => {
                 if (!progressInFlight && Date.now() - lastProgressUpdate > 4000 && duration > 0) {
                     lastProgressUpdate = Date.now();
@@ -2708,43 +2680,33 @@ async function runLaneFastSd({
             duration,
             { cwd: hlsOutputDir }
         );
-        hasStoryboard = true;
-    } catch (combinedErr) {
-        await logger.log(`⚠️ Combined pass fallback -> หั่น 144p เดี่ยว: ${combinedErr.message}`, { level: 'warn' });
-        await runFFmpeg(
-            pass1FallbackArgs,
-            null,
-            'Pass 1 Fallback: 144p',
-            duration,
-            { cwd: hlsOutputDir }
-        );
-    }
-
     if (hasAudio) await assertAudioSamples(path.join(hlsOutputDir, '144p.m3u8'), '144p');
-    if (hasStoryboard) {
-        const vttSD = generateWebVTT({ duration, interval: 5, cols: 10, rows: 10, width: 160, height: 90, prefix: 'sprite_sd_' });
-        const vttHD = generateWebVTT({ duration, interval: 5, cols: 5, rows: 5, width: 320, height: 180, prefix: 'sprite_hd_' });
-        const vttStd = generateWebVTT({ duration, interval: 5, cols: 10, rows: 10, width: 160, height: 90, prefix: 'sprite_' });
-        fs.writeFileSync(path.join(hlsOutputDir, 'thumbnails_sd.vtt'), vttSD);
-        fs.writeFileSync(path.join(hlsOutputDir, 'thumbnails_hd.vtt'), vttHD);
-        fs.writeFileSync(path.join(hlsOutputDir, 'thumbnails.vtt'), vttStd);
-
-        const sdSprites = fs.readdirSync(hlsOutputDir).filter((f) => f.startsWith('sprite_sd_'));
-        const hdSprites = fs.readdirSync(hlsOutputDir).filter((f) => f.startsWith('sprite_hd_'));
-        for (const f of sdSprites) {
-            const stdName = f.replace('sprite_sd_', 'sprite_');
-            fs.copyFileSync(path.join(hlsOutputDir, f), path.join(hlsOutputDir, stdName));
+    try {
+        const plan = sdSliceArgs({
+            input: rawFilePath, meta, shard: { index: 0, startSec: 0, endSec: null },
+            audio: [], keyframes: [], toneMap: sdToneMapChain,
+        });
+        hasStoryboard = await publishStoryboard(hlsOutputDir, plan,
+            args => runFFmpeg(args, null, 'Storyboard', duration, { cwd: hlsOutputDir }),
+            names => uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, names, false, 'Storyboard'));
+        if (hasStoryboard) {
+            for (const [suffix, grid, width] of [['_sd', 10, 160], ['_hd', 5, 320], ['', 10, 160]]) {
+                const name = 'thumbnails' + suffix + '.vtt';
+                const file = path.join(hlsOutputDir, name);
+                fs.writeFileSync(file, generateWebVTT({ duration, cols: grid, rows: grid,
+                    width, height: width * 9 / 16, prefix: 'sprite' + suffix + '_' }));
+                await uploadFileToOneDrive(driveId, streamFolderId, name, file);
+            }
         }
-        await logger.log(
-            `🖼️ สร้างภาพ Storyboard ครบทั้งหมด ${expectedStoryboardFrames.toLocaleString('en-US')}/${expectedStoryboardFrames.toLocaleString('en-US')} ภาพ (SD ${sdSprites.length} แผ่น • HD ${hdSprites.length} แผ่น)`,
-            { level: 'success', toDb: true }
-        );
+    } catch (error) {
+        hasStoryboard = false;
+        console.warn('Skipping optional storyboard:', error.message);
     }
 
     await prepareSdPreview({ rawFilePath, hlsOutputDir, meta });
 
     const pass1Files = fs.readdirSync(hlsOutputDir).filter(
-        (f) => f !== 'master.m3u8' && (f.includes('144p') || f.includes('thumbnails') || f.startsWith('sprite_') || f === PREVIEW_FILE_NAME)
+        (f) => f !== 'master.m3u8' && (f.includes('144p') || f === PREVIEW_FILE_NAME)
     );
     await uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, pass1Files, true, 'Pass 1 (144p)');
 
@@ -3436,6 +3398,7 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
     const qualitiesToRegister = [];
     const tempItemIdsToDelete = [];
     let latestVideoMeta = null;
+    let storyboardReady = true;
     const mergedSummaryParts = [];
 
     for (const qualityName of candidateQualities) {
@@ -3470,7 +3433,8 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
                 }
                 next += manifest.seconds;
             }
-            if (next !== videoMeta.duration) throw Error('Incomplete storyboard coverage');
+            if (next !== videoMeta.duration) throw Error('Incomplete SD video coverage');
+            if (manifests.some(m => m.storyboardReady === false)) storyboardReady = false;
             if (qualityName === baseQuality) {
                 candidateQualities.push(...sdTiers.slice(1).map(t => t + 'p'));
             }
@@ -3490,16 +3454,24 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
     }
 
     // Validate every required shard before replacing any published playlist.
-    if (sd) {
+    if (sd && storyboardReady) {
         for (const [suffix, grid, width] of [['_sd', 10, 160], ['_hd', 5, 320], ['', 10, 160]]) {
             if (sdGroup && (suffix === '_hd') !== (sdGroup === 'standard')) continue;
             const name = 'thumbnails' + suffix + '.vtt';
             const file = path.join(hlsOutputDir, name);
-            fs.writeFileSync(file, generateWebVTT({
-                duration: latestVideoMeta.duration, cols: grid, rows: grid,
-                width, height: width * 9 / 16, prefix: 'sprite' + suffix + '_',
-            }));
-            await uploadFileToOneDrive(driveId, streamFolderId, name, file);
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    fs.writeFileSync(file, generateWebVTT({
+                        duration: latestVideoMeta.duration, cols: grid, rows: grid,
+                        width, height: width * 9 / 16, prefix: 'sprite' + suffix + '_',
+                    }));
+                    await uploadFileToOneDrive(driveId, streamFolderId, name, file);
+                    break;
+                } catch (err) {
+                    console.warn('Storyboard index', name, attempt, err.message);
+                    if (attempt === 2) storyboardReady = false;
+                }
+            }
         }
     }
     for (const quality of qualitiesToRegister) {
@@ -3537,7 +3509,7 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
             hls_folder_path: `/streams/${streamFolderName}`,
             master_playlist_path: masterPlaylistPath,
             ...(latestVideoMeta || {}),
-            ...(sd && sdGroup !== 'standard' ? { storyboard_vtt_path: `/streams/${streamFolderName}/thumbnails.vtt` } : {}),
+            ...(sd && storyboardReady && sdGroup !== 'standard' ? { storyboard_vtt_path: `/streams/${streamFolderName}/thumbnails.vtt` } : {}),
         },
     });
     await logger.log(

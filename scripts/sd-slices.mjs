@@ -24,11 +24,10 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   // Each sheet is owned by the slice containing its first frame. When an HLS
   // cut bisects a sheet, finish that sheet from the same local source in a
   // separate pass. The next runner skips ahead to the next whole sheet.
-  const separate = Boolean(group) && (endSec != null || startSec % 500 !== 0);
-  const sharedSheets = separate ? [] : sheets;
-  const filters = ['[0:v]split=' + (tiers.length + sharedSheets.length) + tiers.map(t => '[v' + t + ']').join('') + sharedSheets.map(([label]) => '[' + label + ']').join('')];
-  const sheetFilters = separate ? [] : filters;
-  const sheetOutputs = separate ? [] : outputs;
+  const filters = ['[0:v]split=' + tiers.length + tiers.map(t => '[v' + t + ']').join('')];
+  const sheetFilters = [];
+  const sheetOutputs = [];
+  const repairs = {};
   const qualities = tiers.map(tier => {
     const name = tier + 'p';
     const dims = getRenditionDimensions(width, height, tier);
@@ -42,8 +41,8 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
       ...(Number.isFinite(profile.crf) ? ['-crf', String(profile.crf)] : ['-b:v', plan.bitrateK + 'k']),
       '-maxrate', plan.maxrateK + 'k', '-bufsize', plan.bufsizeK + 'k',
       ...(isHdr ? ['-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv'] : []),
-      ...(separate && !keyframes.includes('-fps_mode') ? ['-fps_mode', 'cfr'] : []),
-      ...(separate && endSec != null ? ['-t', String(seconds)] : []),
+      ...(!keyframes.includes('-fps_mode') ? ['-fps_mode', 'cfr'] : []),
+      ...(endSec != null ? ['-t', String(seconds)] : []),
       ...audio, '-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_flags','independent_segments',
       ...(isHdr ? ['-hls_segment_type','fmp4','-avoid_negative_ts','disabled',
         '-hls_segment_options','movflags=+negative_cts_offsets',
@@ -64,27 +63,67 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
     if (count <= 0) continue;
     storyboardStart = offset * span;
     storyboardSeconds = Math.min(meta.duration - storyboardStart, count * span);
-    sheetFilters.push(`[${separate ? '0:v' : label}]fps=1/5:round=up,scale=${size}${toneMap},format=yuvj420p,tile=${grid}x${grid}[o${label}]`);
+    // Pad past the last sample, then trim to exactly the number of VTT cues.
+    const filter = seconds => `tpad=stop_mode=clone:stop_duration=6,fps=1/5:start_time=0:round=up,trim=end_frame=${Math.ceil(seconds / 5)},scale=${size}${toneMap},format=yuvj420p,tile=${grid}x${grid}`;
+    sheetFilters.push(`[0:v]${filter(storyboardSeconds)}[o${label}]`);
     sheetOutputs.push('-map', '[o' + label + ']', '-fps_mode', 'passthrough', '-q:v', String(quality),
       '-frames:v', String(count), '-start_number', String(first), 'sprite_' + label + '_%03d.jpg');
-    for (let i = first; i < first + count; i++) sprites.push(`sprite_${label}_${String(i).padStart(3, '0')}.jpg`);
+    for (let i = first; i < first + count; i++) {
+      const file = `sprite_${label}_${String(i).padStart(3, '0')}.jpg`;
+      sprites.push(file);
+      const start = (i - 1) * span;
+      const length = Math.min(span, meta.duration - start);
+      repairs[file] = ['-y', '-ss', String(start), '-t', String(length), '-i', input,
+        '-vf', filter(length), '-frames:v', '1', '-q:v', String(quality), '-update', '1', file];
+    }
   }
   const seek = ['-y', '-xerror', '-ss', String(startSec)];
-  const limit = endSec == null ? [] : ['-t', String(seconds)];
-  const args = [...seek, ...(separate ? [] : limit), '-i', input, '-filter_complex', filters.join(';'), ...outputs];
-  const storyboardArgs = separate && sprites.length
+  const args = [...seek, '-i', input, '-filter_complex', filters.join(';'), ...outputs];
+  const storyboardArgs = sprites.length
     ? ['-y', '-xerror', '-ss', String(storyboardStart), '-t', String(storyboardSeconds),
       '-i', input, '-filter_complex', sheetFilters.join(';'), ...sheetOutputs]
     : null;
-  return { args, storyboardArgs, storyboardSeconds, qualities, seconds, sprites };
+  return { args, storyboardArgs, storyboardSeconds, qualities, seconds, sprites, repairs };
 }
 
-export function stageSdSlice(dir, plan, shard, meta, runId) {
-  for (const file of plan.sprites) {
-    const source = path.join(dir, file);
-    if (!fs.statSync(source).size) throw Error('Empty storyboard sheet ' + file);
-    if (file.startsWith('sprite_sd_')) fs.copyFileSync(source, path.join(dir, file.replace('_sd_', '_')));
+export async function publishStoryboard(dir, plan, encode, upload) {
+  if (!plan.storyboardArgs) return true;
+  const files = [];
+  try {
+    try {
+      await encode(plan.storyboardArgs);
+    } catch (err) {
+      console.warn('Storyboard pass failed, checking individual sheets:', err.message);
+    }
+    for (const file of plan.sprites) {
+      const source = path.join(dir, file);
+      const valid = () => {
+        if (!fs.existsSync(source)) return false;
+        const bytes = fs.readFileSync(source);
+        return bytes.length > 4 && bytes.readUInt16BE(0) === 0xffd8 && bytes.readUInt16BE(bytes.length - 2) === 0xffd9;
+      };
+      if (!valid()) {
+        console.warn('Repairing storyboard sheet', file);
+        await encode(plan.repairs[file]);
+        if (!valid()) throw Error('Missing or truncated ' + file);
+      }
+      files.push(file);
+      if (file.startsWith('sprite_sd_')) {
+        const alias = file.replace('_sd_', '_');
+        fs.copyFileSync(source, path.join(dir, alias));
+        files.push(alias);
+      }
+    }
+    try { await upload(files); }
+    catch { await upload(files); }
+    return true;
+  } catch (err) {
+    console.warn('Storyboard unavailable, preserving HLS:', err.message);
+    return false;
   }
+}
+
+export function stageSdSlice(dir, plan, shard, meta, runId, storyboardReady = true) {
   for (const quality of plan.qualities) {
     const playlist = path.join(dir, quality.name + '.m3u8');
     const parsed = parseHlsShardManifest(fs.readFileSync(playlist, 'utf8'), {
@@ -93,12 +132,12 @@ export function stageSdSlice(dir, plan, shard, meta, runId) {
     const summary = `${quality.name} shard ${shard.index + 1}/${shard.count}: ${parsed.totalDurationSec}s vs expected ${plan.seconds}s (${parsed.segments.length} segments)`;
     console.log('[SD check]', summary);
     if (Math.abs(parsed.totalDurationSec - plan.seconds) > 2) throw Error('SD duration mismatch: ' + summary);
-    const manifest = { ...parsed, qualityMeta: quality, runId,
+    const manifest = { ...parsed, qualityMeta: quality, runId, storyboardReady,
       sdTiers: plan.qualities.map(q => q.tier), startSec: shard.startSec, seconds: plan.seconds,
       videoMeta: { duration: meta.duration, resolution: meta.resolutionLabel, fps: meta.fps,
         codec: meta.codec, bitrate: meta.bitrate, audio_channels: meta.audioChannels } };
     fs.writeFileSync(path.join(dir, getShardManifestFileName(quality.name, shard.index)), JSON.stringify(manifest));
     fs.unlinkSync(playlist);
   }
-  return fs.readdirSync(dir).filter(name => /^(stream_|init_|sprite_|shard_)/.test(name));
+  return fs.readdirSync(dir).filter(name => /^(stream_|init_|shard_)/.test(name));
 }
