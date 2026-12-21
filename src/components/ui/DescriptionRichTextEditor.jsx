@@ -129,6 +129,19 @@ export default function DescriptionRichTextEditor({ ref, id, initialDocument, al
   }
 
   useImperativeHandle(ref, () => ({
+    getTemplateMarkdown() {
+      return mode === 'markdown' ? markdown : readMarkdownFromEditor(editor);
+    },
+    appendTemplate(text) {
+      if (!editor) return false;
+      if (mode === 'markdown') {
+        updateMarkdown(markdown.trim() ? markdown + '\n\n' + text : text);
+        return true;
+      }
+      const doc = parseDescriptionMarkdown(text, chunk => editor.markdown.parse(chunk));
+      if (editor.isEmpty) return editor.commands.setContent(doc);
+      return editor.commands.insertContentAt(editor.state.doc.content.size, doc.content);
+    },
     appendTimestamp() {
       if (!editor) return;
       if (mode === 'markdown') {

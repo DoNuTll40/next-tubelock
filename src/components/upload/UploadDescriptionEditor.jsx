@@ -11,6 +11,7 @@ import RichDescription from '@/components/watch/RichDescription';
 import { DESCRIPTION_ALBUM_IMAGE_LIMIT, descriptionImagePreviewSrc, parseDescriptionImageUrlList } from '@/lib/descriptionDocument.mjs';
 import UploadDescriptionPreview from './UploadDescriptionPreview';
 import styles from './UploadDescriptionEditor.module.css';
+import DescriptionTemplates from './DescriptionTemplates';
 
 const THUMBNAIL_EDGE = 960;
 const THUMBNAIL_MIN_BYTES = 256 * 1024;
@@ -679,6 +680,7 @@ export default function UploadDescriptionEditor({ value, onSave, title, tags = [
         <header data-upload-dialog-header="">
           <div><h2 ref={dialogHeading} tabIndex={-1} id={dialogTitleId}>แก้ไขคำอธิบาย</h2><p id={dialogHelpId}>จัดรูปแบบข้อความและวางอัลบั้มในตำแหน่งที่ต้องการ</p></div>
           <div data-upload-dialog-actions="">
+            {edit && <DescriptionTemplates editor={richEditor} disabled={saving || adding} />}
             {isFullscreen && (
               <button type="button" data-upload-sidebar-toggle="" disabled={saving} aria-pressed={sidebarOpen} aria-label={sidebarOpen ? 'ซ่อนแถบภาพแนบ' : 'แสดงแถบภาพแนบ'} title={sidebarOpen ? 'ซ่อนแถบภาพแนบ' : 'แสดงแถบภาพแนบ'} onClick={() => setSidebarOpen(open => !open)}>
                 {sidebarOpen ? <PanelRightClose size={18} aria-hidden="true" /> : <PanelRightOpen size={18} aria-hidden="true" />}
