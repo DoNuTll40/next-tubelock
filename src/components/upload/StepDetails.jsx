@@ -1,5 +1,6 @@
 'use client';
 
+import { pasteHashtags } from '@/lib/tagPaste.mjs';
 import { useMemo, useState, useRef } from 'react';
 import {
   X,
@@ -401,7 +402,8 @@ export default function StepDetails({
                 value={tagInputValue}
                 onChange={(e) => setTagInputValue(e.target.value)}
                 onKeyDown={handleTagKeyDown}
-                placeholder={tags.length === 0 ? 'พิมพ์แท็กแล้วกด Enter' : 'เพิ่มแท็ก...'}
+                onPaste={(e) => pasteHashtags(e, tags, setTags, setTagInputValue)}
+                placeholder={tags.length === 0 ? 'พิมพ์แล้วกด Enter หรือวางหลาย #แท็ก' : 'เพิ่มแท็ก...'}
                 className="flex-1 min-w-[110px] bg-transparent text-xs sm:text-sm text-[#212529] dark:text-[#F1F1F1] placeholder-[#8C857B] dark:placeholder-[#71717A] outline-none px-1.5 py-0.5"
               />
             )}

@@ -35,7 +35,10 @@ export function supportsRendition(width, height, tier) {
 
 export function getRenditionDimensions(width, height, tier) {
   const [longEdge, shortEdge] = getLandscapeDimensions(width, height);
-  const scale = Math.min(1, RENDITION_WIDTHS[tier] / longEdge, tier / shortEdge);
+  // The highest available label represents the source, even between standard sizes.
+  const scale = tier === getActiveRenditionTiers(width, height).at(-1)
+    ? 1
+    : Math.min(1, RENDITION_WIDTHS[tier] / longEdge, tier / shortEdge);
   return {
     width: Math.max(2, Math.floor(width * scale / 2) * 2),
     height: Math.max(2, Math.floor(height * scale / 2) * 2),

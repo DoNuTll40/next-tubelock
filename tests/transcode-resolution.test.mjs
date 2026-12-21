@@ -196,6 +196,30 @@ test('rendition dimensions preserve orientation and fit cropped sources without 
   assert.deepEqual(getRenditionDimensions(3840, 1600, 2160), { width: 3840, height: 1600 });
 });
 
+test('highest active rendition preserves native dimensions and the existing HD label', () => {
+  for (const [width, height] of [[888, 1324], [1324, 888], [888, 1400], [1400, 888]]) {
+    assert.equal(getSourceResolutionLabel(width, height), '720p');
+    assert.deepEqual(getRenditionDimensions(width, height, 720), { width, height });
+  }
+  assert.deepEqual(getRenditionDimensions(888, 1400, 480), { width: 480, height: 756 });
+  assert.deepEqual(getRenditionDimensions(2048, 1152, 1080), { width: 2048, height: 1152 });
+});
+
+test('native top size follows the active ladder across aspect ratios and tiers', () => {
+  for (const [w, h] of [
+    [320, 180], [512, 288], [720, 400], [1024, 576], [900, 900],
+    [1920, 800], [2304, 1296], [3440, 1440], [4096, 2160], [889, 1325],
+  ]) {
+    for (const [width, height] of [[w, h], [h, w]]) {
+      const top = getActiveRenditionTiers(width, height).at(-1);
+      assert.deepEqual(getRenditionDimensions(width, height, top), {
+        width: width - width % 2,
+        height: height - height % 2,
+      });
+    }
+  }
+});
+
 test('low SD labels and rendition eligibility honor the source dimensions', () => {
   for (const [width, height, tier] of [[426, 240, 240], [640, 360, 360], [640, 352, 360], [640, 272, 360], [256, 144, 144]]) {
     for (const [w, h] of [[width, height], [height, width]]) {

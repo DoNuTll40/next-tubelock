@@ -2033,7 +2033,10 @@ async function runHighQualityPass({
             ...(needsScale ? ['-sws_flags', 'lanczos'] : []),
             '-pix_fmt', 'yuv420p',
             '-c:v', 'libx264', '-preset', 'fast',
-            '-profile:v', 'high', '-level', level,
+            '-profile:v', 'high',
+            // Let x264 select a compatible level for native frames above the tier.
+            ...(Math.min(width, height) > tier || Math.max(width, height) > Math.ceil(tier * 16 / 9)
+                ? [] : ['-level', level]),
             ...buildHlsKeyframeArgs(meta, false),
             '-x264-params', 'deblock=-1,-1',
             '-b:v', `${bitrateK}k`, '-maxrate', `${maxrateK}k`, '-bufsize', `${bufsizeK}k`,
