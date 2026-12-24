@@ -186,6 +186,27 @@ test('portrait sources qualify for the same HLS tiers as their landscape equival
   }
 });
 
+test('cropped vertical sources rank by height without inflating standard portrait tiers', () => {
+  assert.equal(getSourceResolutionLabel(1080, 1920), '1080p');
+  assert.equal(getSourceResolutionLabel(720, 1280), '720p');
+  assert.deepEqual([720, 1080, 1440, 2160].filter((tier) => supportsRendition(1080, 1920, tier)), [720, 1080]);
+  assert.deepEqual([720, 1080, 1440, 2160].filter((tier) => supportsRendition(720, 1280, tier)), [720]);
+
+  assert.equal(getSourceResolutionLabel(606, 1080), '1080p');
+  assert.equal(detectResolutionLabel(606, 1080), '1080p (Full HD)');
+  assert.deepEqual([720, 1080, 1440, 2160].filter((tier) => supportsRendition(606, 1080, tier)), [720, 1080]);
+  assert.equal(supportsRendition(606, 1080, 1440), false);
+  assert.equal(isAtMost720pSource(606, 1080), false);
+  assert.deepEqual(getRenditionDimensions(606, 1080, 1080), { width: 606, height: 1080 });
+  assert.deepEqual(getRenditionDimensions(606, 1080, 720), { width: 404, height: 720 });
+  assert.deepEqual(getRenditionDimensions(606, 1080, 480), { width: 268, height: 480 });
+
+  assert.equal(getSourceResolutionLabel(404, 720), '720p');
+  assert.deepEqual([720, 1080, 1440, 2160].filter((tier) => supportsRendition(404, 720, tier)), [720]);
+  assert.equal(isAtMost720pSource(404, 720), true);
+  assert.deepEqual(getRenditionDimensions(404, 720, 720), { width: 404, height: 720 });
+});
+
 test('rendition dimensions preserve orientation and fit cropped sources without upscaling', () => {
   assert.deepEqual(getRenditionDimensions(1080, 1920, 1080), { width: 1080, height: 1920 });
   assert.deepEqual(getRenditionDimensions(1080, 1920, 720), { width: 720, height: 1280 });
@@ -194,6 +215,7 @@ test('rendition dimensions preserve orientation and fit cropped sources without 
   assert.deepEqual(getRenditionDimensions(1440, 2560, 1440), { width: 1440, height: 2560 });
   assert.deepEqual(getRenditionDimensions(2160, 3840, 2160), { width: 2160, height: 3840 });
   assert.deepEqual(getRenditionDimensions(3840, 1600, 2160), { width: 3840, height: 1600 });
+  assert.deepEqual(getRenditionDimensions(606, 1080, 1080), { width: 606, height: 1080 });
 });
 
 test('highest active rendition preserves native dimensions and the existing HD label', () => {
