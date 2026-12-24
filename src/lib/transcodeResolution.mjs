@@ -10,7 +10,9 @@ const RENDITION_WIDTHS = {
 };
 
 function getLandscapeDimensions(width, height) {
-  return width > 0 && width < height ? [height, width] : [width, height];
+  // Portrait clips (e.g. 606x1080) are ranked by their height, like a 16:9 clip of the same height,
+  // so a 1080-tall vertical video still gets 720p/1080p renditions instead of being capped by width.
+  return width > 0 && width < height ? [Math.round(height * 16 / 9), height] : [width, height];
 }
 
 export function getSourceResolutionLabel(width, height) {
