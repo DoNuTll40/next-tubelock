@@ -9,10 +9,24 @@ const RENDITION_WIDTHS = {
   2160: 3840,
 };
 
+const PORTRAIT_CROP_TIERS = [2160, 1440, 1080, 720, 480, 360, 240];
+
 function getLandscapeDimensions(width, height) {
-  // Portrait clips (e.g. 606x1080) are ranked by their height, like a 16:9 clip of the same height,
-  // so a 1080-tall vertical video still gets 720p/1080p renditions instead of being capped by width.
-  return width > 0 && width < height ? [Math.round(height * 16 / 9), height] : [width, height];
+  if (!(width > 0 && width < height)) return [width, height];
+
+  // Cropped vertical clips keep a landscape tier height and lose width (e.g. 606x1080).
+  // Rank those by height, like a 16:9 clip of the same height, so they still get 720p/1080p.
+  // Standard 9:16 portraits (1080x1920, 720x1280) stay taller than that band and are rotated.
+  for (let i = 0; i < PORTRAIT_CROP_TIERS.length; i++) {
+    const tier = PORTRAIT_CROP_TIERS[i];
+    const lowerTier = PORTRAIT_CROP_TIERS[i + 1] ?? 144;
+    const standardLowerPortraitHeight = RENDITION_WIDTHS[lowerTier];
+    if (height >= tier && height < standardLowerPortraitHeight && width < tier) {
+      return [Math.round(height * 16 / 9), height];
+    }
+  }
+
+  return [height, width];
 }
 
 export function getSourceResolutionLabel(width, height) {
