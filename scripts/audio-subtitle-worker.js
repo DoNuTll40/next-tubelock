@@ -35,7 +35,7 @@ import {
   isDailyQuotaExceeded,
   formatThaiCountdown,
   createEmptyCheckpoint,
-  isCheckpointCompatible,
+  resolveAsrCheckpointResume,
   summarizeCheckpoint,
   flattenCheckpointCues,
   classifySubtitleError,
@@ -1066,57 +1066,94 @@ async function generateSubtitlesWithGemini(
 
   await logger.log('ตรวจเสียงพูดและเสียงเบาด้วย Silero VAD', { toDb: true });
   const intervals = await detectSpeech(seekAudioPath);
-  const ranges = speechChunks(intervals, audioDurationSec, ASR_CHUNK_SECONDS);
-  const totalChunks = ranges.length;
-  if (!totalChunks) throw new Error('ไม่พบเสียงพูดในคลิปสำหรับสร้างซับไตเติล');
+  const freshRanges = speechChunks(intervals, audioDurationSec, ASR_CHUNK_SECONDS);
   const langCode = sourceLangMeta?.code || '';
   const langLabel = sourceLangMeta ? sourceLangMeta.label : 'ตรวจอัตโนมัติ';
 
-  let checkpoint = createEmptyCheckpoint({
-    videoId: vidNum,
+  let existingCp = null;
+  if (!existing && driveId && streamFolderId) {
+    if (RESUME_MODE === 'fresh') {
+      await deleteSubtitleCheckpointOnOneDrive(driveId, streamFolderId);
+    } else {
+      existingCp = await loadSubtitleCheckpointFromOneDrive(driveId, streamFolderId);
+    }
+  }
+
+  const resumePlan = resolveAsrCheckpointResume({
+    resumeMode: existing ? 'gaps' : RESUME_MODE,
+    existingCheckpoint: existingCp,
+    freshRanges,
     model: TRANSCRIBE_MODEL,
     chunkSeconds: ASR_CHUNK_SECONDS,
     sourceLanguage: langCode,
     audioDurationSec,
-    totalChunks,
   });
+
+  if (resumePlan.preserveExisting) {
+    const savedSummary = summarizeCheckpoint(
+      resumePlan.checkpoint,
+      resumePlan.checkpoint?.totalChunks,
+      audioDurationSec
+    );
+    const preserveErr = new Error(
+      `Checkpoint เดิมไม่เข้ากับช่วงเสียงที่คำนวณใหม่ จึงไม่เขียนทับความคืบหน้า ${savedSummary.completedChunks}/${savedSummary.totalChunks} ช่วง`
+    );
+    preserveErr.subtitleContext = {
+      phase: 'asr',
+      model: TRANSCRIBE_MODEL,
+      translateModel: TRANSLATE_MODEL,
+      sourceLanguage: langCode,
+      sourceLanguageLabel: langLabel,
+      completedChunks: savedSummary.completedChunks,
+      totalChunks: savedSummary.totalChunks,
+      nextChunkIndex: savedSummary.nextChunkIndex,
+      completedDurationSec: savedSummary.completedDurationSec,
+      totalDurationSec: savedSummary.totalDurationSec,
+      cuesCount: savedSummary.cuesCount,
+      hasCheckpoint: savedSummary.completedChunks > 0,
+      resumedFromChunk: 0,
+    };
+    throw preserveErr;
+  }
+
+  const ranges = resumePlan.ranges;
+  const totalChunks = resumePlan.totalChunks;
+  if (!totalChunks) throw new Error('ไม่พบเสียงพูดในคลิปสำหรับสร้างซับไตเติล');
+
+  let checkpoint = resumePlan.checkpoint
+    ? { ...resumePlan.checkpoint, ranges, totalChunks }
+    : createEmptyCheckpoint({
+        videoId: vidNum,
+        model: TRANSCRIBE_MODEL,
+        chunkSeconds: ASR_CHUNK_SECONDS,
+        sourceLanguage: langCode,
+        audioDurationSec,
+        totalChunks,
+        ranges,
+      });
   let resumedFromChunk = 0;
 
-  if (!existing && driveId && streamFolderId) {
-    if (RESUME_MODE === 'fresh') {
-      await deleteSubtitleCheckpointOnOneDrive(driveId, streamFolderId);
-      await logger.log(`🔄 โหมดเริ่มใหม่ตั้งแต่ต้น — ล้าง Checkpoint เก่าและเริ่มถอดเสียงช่วง 1/${totalChunks}`, { toDb: true });
+  if (!existing && RESUME_MODE === 'fresh') {
+    await logger.log(`🔄 โหมดเริ่มใหม่ตั้งแต่ต้น — ล้าง Checkpoint เก่าและเริ่มถอดเสียงช่วง 1/${totalChunks}`, { toDb: true });
+  } else if (resumePlan.action === 'resume') {
+    const cpSummary = summarizeCheckpoint(checkpoint, totalChunks, audioDurationSec);
+    resumedFromChunk = cpSummary.nextChunkIndex || totalChunks;
+    if (resumePlan.reusedSavedRanges && freshRanges.length !== totalChunks) {
+      await logger.log(
+        `♻️ ใช้ช่วงเสียงจาก Checkpoint เดิม ${totalChunks} ช่วง แทนผล VAD ใหม่ ${freshRanges.length} ช่วง เพื่อไม่ให้ความคืบหน้าคลาดเคลื่อน`,
+        { toDb: true }
+      );
+    }
+    if (cpSummary.remainingChunks === 0) {
+      await logger.log(
+        `♻️ พบ Checkpoint เดิมที่ถอดเสียงครบแล้วทั้ง ${totalChunks}/${totalChunks} ช่วง (${cpSummary.cuesCount} ประโยค) — ข้ามการถอดเสียงและเริ่มขั้นตอนแปลภาษาทันที!`,
+        { level: 'success', toDb: true }
+      );
     } else {
-      const existingCp = await loadSubtitleCheckpointFromOneDrive(driveId, streamFolderId);
-      if (
-        isCheckpointCompatible(existingCp, {
-          model: TRANSCRIBE_MODEL,
-          chunkSeconds: ASR_CHUNK_SECONDS,
-          sourceLanguage: langCode,
-          audioDurationSec,
-          totalChunks,
-        }) && Object.entries(existingCp.chunks || {}).every(([key, chunk]) => {
-          const range = ranges[Number(key) - 1];
-          return range && range.startSec === chunk.startSec && range.endSec === chunk.endSec;
-        })
-      ) {
-        const cpSummary = summarizeCheckpoint(existingCp, totalChunks, audioDurationSec);
-        if (cpSummary.completedChunks > 0) {
-          checkpoint = existingCp;
-          resumedFromChunk = cpSummary.nextChunkIndex || totalChunks;
-          if (cpSummary.remainingChunks === 0) {
-            await logger.log(
-              `♻️ พบ Checkpoint เดิมที่ถอดเสียงครบแล้วทั้ง ${totalChunks}/${totalChunks} ช่วง (${cpSummary.cuesCount} ประโยค) — ข้ามการถอดเสียงและเริ่มขั้นตอนแปลภาษาทันที!`,
-              { level: 'success', toDb: true }
-            );
-          } else {
-            await logger.log(
-              `♻️ พบ Checkpoint เดิมบน OneDrive (ถอดเสียงไว้แล้ว ${cpSummary.completedChunks}/${totalChunks} ช่วง • ${cpSummary.cuesCount} ประโยค) — สานต่อจากช่วงที่ ${cpSummary.nextChunkIndex}/${totalChunks}!`,
-              { level: 'success', toDb: true }
-            );
-          }
-        }
-      }
+      await logger.log(
+        `♻️ พบ Checkpoint เดิมบน OneDrive (ถอดเสียงไว้แล้ว ${cpSummary.completedChunks}/${totalChunks} ช่วง • ${cpSummary.cuesCount} ประโยค) — สานต่อจากช่วงที่ ${cpSummary.nextChunkIndex}/${totalChunks}!`,
+        { level: 'success', toDb: true }
+      );
     }
   }
 
