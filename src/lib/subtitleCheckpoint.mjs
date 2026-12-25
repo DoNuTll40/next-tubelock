@@ -73,6 +73,59 @@ export function isDailyQuotaExceeded({ httpStatus = 0, retryAfterSec = 0, errorT
   return false;
 }
 
+export function normalizeSpeechRanges(ranges) {
+  if (!Array.isArray(ranges) || ranges.length === 0) return null;
+  const normalized = [];
+  let previousEnd = -Infinity;
+  for (const range of ranges) {
+    if (!range || typeof range !== 'object') return null;
+    const startSec = Number(range.startSec);
+    const endSec = Number(range.endSec);
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec)) return null;
+    if (startSec < 0 || endSec <= startSec) return null;
+    // Adjacent speech windows may share a boundary; overlapping windows are invalid.
+    if (startSec + 1e-9 < previousEnd) return null;
+    normalized.push({ startSec, endSec });
+    previousEnd = endSec;
+  }
+  return normalized;
+}
+
+export function reconstructRangesFromCheckpointChunks(checkpoint) {
+  const totalChunks = Number(checkpoint?.totalChunks) || 0;
+  if (totalChunks <= 0 || !checkpoint?.chunks || typeof checkpoint.chunks !== 'object') return null;
+  const ranges = [];
+  for (let i = 1; i <= totalChunks; i++) {
+    const chunk = checkpoint.chunks[String(i)];
+    if (!chunk) return null;
+    ranges.push({ startSec: chunk.startSec, endSec: chunk.endSec });
+  }
+  return normalizeSpeechRanges(ranges);
+}
+
+export function readCheckpointRanges(checkpoint) {
+  const saved = normalizeSpeechRanges(checkpoint?.ranges);
+  if (saved) {
+    const total = Number(checkpoint?.totalChunks) || 0;
+    if (total > 0 && total !== saved.length) return null;
+    return saved;
+  }
+  return reconstructRangesFromCheckpointChunks(checkpoint);
+}
+
+export function checkpointChunksMatchRanges(checkpoint, ranges) {
+  const normalized = normalizeSpeechRanges(ranges);
+  if (!normalized) return false;
+  const chunks = checkpoint?.chunks;
+  if (!chunks || typeof chunks !== 'object') return false;
+  return Object.entries(chunks).every(([key, chunk]) => {
+    const index = Number(key);
+    if (!Number.isInteger(index) || index < 1 || index > normalized.length) return false;
+    const range = normalized[index - 1];
+    return range.startSec === Number(chunk?.startSec) && range.endSec === Number(chunk?.endSec);
+  });
+}
+
 export function createEmptyCheckpoint({
   videoId,
   model,
@@ -80,7 +133,9 @@ export function createEmptyCheckpoint({
   sourceLanguage = '',
   audioDurationSec = 0,
   totalChunks = 0,
+  ranges = [],
 }) {
+  const savedRanges = normalizeSpeechRanges(ranges) || [];
   return {
     version: SUBTITLE_CHECKPOINT_VERSION,
     videoId: Number(videoId) || 0,
@@ -88,9 +143,10 @@ export function createEmptyCheckpoint({
     chunkSeconds: Number(chunkSeconds) || 300,
     sourceLanguage: String(sourceLanguage || ''),
     audioDurationSec: Number(audioDurationSec) || 0,
-    totalChunks: Number(totalChunks) || 0,
+    totalChunks: Number(totalChunks) || savedRanges.length || 0,
     completedChunks: 0,
     updatedAt: new Date().toISOString(),
+    ranges: savedRanges,
     chunks: {},
   };
 }
@@ -110,6 +166,111 @@ export function isCheckpointCompatible(
   const currentDur = Number(audioDurationSec) || 0;
   if (savedDur > 0 && currentDur > 0 && Math.abs(savedDur - currentDur) > 5) return false;
   return true;
+}
+
+/**
+ * Decide whether a saved ASR checkpoint can be resumed.
+ * Saved `ranges` win over a fresh VAD pass so resume stays aligned even when
+ * the audio source or detector produces different window counts/boundaries.
+ */
+export function resolveAsrCheckpointResume({
+  resumeMode = 'resume',
+  existingCheckpoint = null,
+  freshRanges = [],
+  model,
+  chunkSeconds,
+  sourceLanguage = '',
+  audioDurationSec = 0,
+} = {}) {
+  const mode = String(resumeMode || '').trim().toLowerCase();
+  const fresh = normalizeSpeechRanges(freshRanges) || [];
+  const progress = existingCheckpoint
+    ? summarizeCheckpoint(
+        existingCheckpoint,
+        existingCheckpoint.totalChunks,
+        existingCheckpoint.audioDurationSec
+      )
+    : { completedChunks: 0 };
+
+  if (mode === 'fresh' || mode === 'gaps') {
+    return {
+      action: mode === 'fresh' ? 'fresh' : 'start',
+      ranges: fresh,
+      totalChunks: fresh.length,
+      checkpoint: null,
+      reusedSavedRanges: false,
+      preserveExisting: false,
+    };
+  }
+
+  const compatibility = {
+    model,
+    chunkSeconds,
+    sourceLanguage,
+    audioDurationSec,
+  };
+  const savedRanges = readCheckpointRanges(existingCheckpoint);
+  if (
+    savedRanges &&
+    isCheckpointCompatible(existingCheckpoint, {
+      ...compatibility,
+      totalChunks: savedRanges.length,
+    }) &&
+    checkpointChunksMatchRanges(existingCheckpoint, savedRanges)
+  ) {
+    const canResume = progress.completedChunks > 0;
+    return {
+      action: canResume ? 'resume' : 'start',
+      ranges: savedRanges,
+      totalChunks: savedRanges.length,
+      checkpoint: canResume ? existingCheckpoint : null,
+      reusedSavedRanges: true,
+      preserveExisting: false,
+    };
+  }
+
+  // Older checkpoints may omit `ranges`. Resume them only when the newly
+  // computed VAD windows still match every completed chunk boundary.
+  const hasSavedRangeField = Boolean(normalizeSpeechRanges(existingCheckpoint?.ranges));
+  if (
+    existingCheckpoint &&
+    !hasSavedRangeField &&
+    isCheckpointCompatible(existingCheckpoint, {
+      ...compatibility,
+      totalChunks: fresh.length,
+    }) &&
+    checkpointChunksMatchRanges(existingCheckpoint, fresh)
+  ) {
+    const canResume = progress.completedChunks > 0;
+    return {
+      action: canResume ? 'resume' : 'start',
+      ranges: fresh,
+      totalChunks: fresh.length,
+      checkpoint: canResume ? existingCheckpoint : null,
+      reusedSavedRanges: false,
+      preserveExisting: false,
+    };
+  }
+
+  if (progress.completedChunks > 0) {
+    return {
+      action: 'preserve',
+      ranges: savedRanges || fresh,
+      totalChunks: (savedRanges || fresh).length,
+      checkpoint: existingCheckpoint,
+      reusedSavedRanges: Boolean(savedRanges),
+      preserveExisting: true,
+    };
+  }
+
+  return {
+    action: 'start',
+    ranges: fresh,
+    totalChunks: fresh.length,
+    checkpoint: null,
+    reusedSavedRanges: false,
+    preserveExisting: false,
+  };
 }
 
 export function summarizeCheckpoint(checkpoint, totalChunks, totalDurationSec = 0) {
