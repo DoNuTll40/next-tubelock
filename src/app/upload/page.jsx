@@ -1,4 +1,5 @@
 'use client';
+import { subtitleProgressLabel } from '@/lib/subtitleCheckpoint.mjs';
 import { MANUAL_LANES } from '@/lib/uploadConcurrency.mjs';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -1376,17 +1377,13 @@ export default function UploadPage() {
           : !hasSourceLanguage
           ? 'รอเลือกภาษาตั้งต้น'
           : subtitleStatus === 'paused_quota'
-          ? subtitleMeta?.totalChunks > 0
-            ? `พักรอโควตา (${subtitleMeta.completedChunks || 0}/${subtitleMeta.totalChunks})`
-            : 'พักรอโควตา'
+          ? subtitleProgressLabel(subtitleMeta, true)
           : subtitleStatus === 'failed'
           ? 'สร้างซับไม่สำเร็จ'
           : subtitleStatus === 'cancelled'
           ? 'ยกเลิกแล้ว'
           : subtitleStatus === 'extracting' || subtitleStatus === 'processing' || audioStatus === 'extracting'
-          ? subtitleMeta?.totalChunks > 0
-            ? `กำลังถอดเสียง (${subtitleMeta.completedChunks || 0}/${subtitleMeta.totalChunks})`
-            : 'กำลังถอดเสียง...'
+          ? subtitleProgressLabel(subtitleMeta)
           : `พร้อมสร้างซับ (${selectedSourceLang.shortLabel})`,
     },
     3: {

@@ -16,7 +16,7 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import { formatSubtitleClock, formatThaiCountdown } from '@/lib/subtitleCheckpoint.mjs';
+import { formatSubtitleClock, formatThaiCountdown, subtitleProgress } from '@/lib/subtitleCheckpoint.mjs';
 
 const PHASE_LABELS = {
   audio: 'เตรียมและสกัดเสียง',
@@ -85,16 +85,19 @@ function InfoTile({ icon, label, children, className = '' }) {
   );
 }
 
-function ProgressBlock({ completedChunks, totalChunks, completedDurationSec, totalDurationSec, cuesCount, pct, tone, note, recoveredCount }) {
+function ProgressBlock({ completedChunks, totalChunks, completedDurationSec, totalDurationSec, cuesCount, pct, tone, note, meta }) {
+  const recovery = meta?.phase === 'recovery';
+  const translating = meta?.phase === 'translate';
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] tabular-nums">
         <span className="font-semibold text-[#212529] dark:text-[#F1F1F1]">
-          {completedChunks}/{totalChunks} ช่วง
+          {completedChunks}/{totalChunks} {translating ? 'คิว' : 'ช่วง'}
           <span className="ml-1.5 font-mono text-[#FF7A00]">{pct}%</span>
         </span>
         <span className="font-mono text-[#8C857B] dark:text-[#9A9A9A]">
-          {recoveredCount != null ? `ยืนยันเพิ่ม ${recoveredCount} คิว` : <>
+          {translating ? `แปลครบ ${meta.translatedBatches || 0}/${meta.translationBatches || 0} ชุด`
+            : recovery ? `ยืนยันเพิ่ม ${meta.recoveredCount || 0} คิว` : <>
             {formatSubtitleClock(completedDurationSec)} / {formatSubtitleClock(totalDurationSec)}
             {cuesCount > 0 ? ` • ${cuesCount.toLocaleString('th-TH')} ประโยค` : ''}
           </>}
@@ -152,12 +155,15 @@ export default function SubtitleGenerationCard({
     return null;
   }
 
-  const completedChunks = Number(subtitleMeta?.completedChunks || 0);
-  const totalChunks = Number(subtitleMeta?.totalChunks || 0);
+  const recovery = subtitleMeta?.phase === 'recovery';
+  const translating = subtitleMeta?.phase === 'translate';
+  const { done: completedChunks, total: totalChunks } = subtitleProgress(subtitleMeta);
   const completedDurationSec = Number(subtitleMeta?.completedDurationSec || 0);
   const totalDurationSec = Number(subtitleMeta?.totalDurationSec || 0);
   const cuesCount = Number(subtitleMeta?.cuesCount || 0);
-  const hasCheckpoint = Boolean(subtitleMeta?.hasCheckpoint && completedChunks > 0);
+  const hasCheckpoint = Boolean(subtitleMeta?.hasCheckpoint);
+  const blocked = issue?.code === 'CHECKPOINT_INCOMPATIBLE' || issue?.code === 'NO_SPEECH';
+  const canRestart = hasCheckpoint || blocked;
   const pct = totalChunks > 0 ? Math.min(100, Math.round((completedChunks / totalChunks) * 100)) : 0;
   const allAsrDone = totalChunks > 0 && completedChunks >= totalChunks;
   const nextChunkIndex =
@@ -197,9 +203,9 @@ export default function SubtitleGenerationCard({
   const handleRestartFresh = () => {
     if (!onRestartFresh) return;
     if (
-      hasCheckpoint &&
+      canRestart &&
       !confirm(
-        `ต้องการล้างความคืบหน้าที่บันทึกไว้ (${completedChunks}/${totalChunks} ช่วง) แล้วเริ่มถอดเสียงใหม่ตั้งแต่ช่วงที่ 1 ใช่หรือไม่?`
+        'เริ่มถอดเสียงใหม่ตั้งแต่ช่วงแรกใช่ไหม งานใหม่จะแทนที่ Checkpoint เดิมและใช้โควตาใหม่'
       )
     ) {
       return;
@@ -207,11 +213,12 @@ export default function SubtitleGenerationCard({
     onRestartFresh();
   };
 
-  const resumeButtonLabel = hasCheckpoint
-    ? allAsrDone
-      ? 'ทำต่อ (ข้ามถอดเสียง → แปลไทย)'
-      : `ทำซับต่อจากช่วงที่ ${nextChunkIndex}/${totalChunks}`
-    : 'สร้างซับใหม่อีกครั้ง';
+  const resumeButtonLabel = !hasCheckpoint ? 'ลองอีกครั้ง'
+    : subtitleMeta?.phase === 'upload' ? 'บันทึกไฟล์ซับอีกครั้ง'
+    : translating ? 'แปลต่อจากคำแปลที่บันทึกไว้'
+    : recovery ? 'ตรวจเสียงที่เหลือต่อ'
+    : allAsrDone || !totalChunks ? 'ทำต่อจาก Checkpoint'
+    : `ทำซับต่อจากช่วงที่ ${nextChunkIndex}/${totalChunks}`;
 
   // ───────────── 1. กำลังทำงาน ─────────────
   if (isRunning) {
@@ -248,12 +255,12 @@ export default function SubtitleGenerationCard({
             cuesCount={cuesCount}
             pct={pct}
             tone={tone}
-            recoveredCount={subtitleMeta?.recoveredCount}
+            meta={subtitleMeta}
             note={
               hasCheckpoint && subtitleMeta?.phase !== 'recovery' ? (
                 <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400">
                   <HardDrive className="w-3 h-3" />
-                  บันทึกความคืบหน้าอัตโนมัติทุกช่วง — ถ้าขัดข้องจะทำต่อได้ทันที
+                  แสดงความคืบหน้าที่ OneDrive ยืนยันแล้ว
                 </p>
               ) : null
             }
@@ -304,7 +311,7 @@ export default function SubtitleGenerationCard({
   const displayDetail =
     issue?.detail ||
     (isCancelled
-      ? 'งานก่อนหน้าถูกยกเลิกหรือถูกตัดจบก่อนเสร็จ (เช่น หมดเวลาบน GitHub Actions) กดสร้างซับอีกครั้งเพื่อเริ่มงานใหม่ได้เลย'
+          ? 'งานก่อนหน้าถูกยกเลิกหรือหมดเวลา เมื่อทำต่อระบบจะตรวจ Checkpoint ก่อนเรียก AI'
       : 'เกิดข้อผิดพลาดระหว่างสร้างซับไตเติล ดูรายละเอียดใน Log ด้านล่างแล้วสั่งลองใหม่ได้เลย');
   const resetTimeText = formatThaiDateTime(retryAvailableAt);
   const showLastLog = Boolean(workerDetail) && !issue;
@@ -381,7 +388,7 @@ export default function SubtitleGenerationCard({
         <div className="rounded-xl bg-white dark:bg-[#181818] border border-emerald-500/25 p-3 space-y-2">
           <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
             <HardDrive className="w-3.5 h-3.5" />
-            บันทึกความคืบหน้าไว้บน OneDrive แล้ว
+            {phaseLabel} · บันทึกความคืบหน้าไว้บน OneDrive แล้ว
           </div>
           <ProgressBlock
             completedChunks={completedChunks}
@@ -391,10 +398,11 @@ export default function SubtitleGenerationCard({
             cuesCount={cuesCount}
             pct={pct}
             tone={tone}
+            meta={subtitleMeta}
             note={
-              remainingChunks > 0 ? (
+              remainingChunks > 0 && !blocked ? (
                 <p className="text-[11px] text-[#8C857B] dark:text-[#9A9A9A]">
-                  เหลืออีก {remainingChunks} ช่วง — ทำต่อจะเริ่มที่ช่วง {nextChunkIndex} ทันที ไม่เสียโควตาซ้ำ
+                  เหลือ {remainingChunks} {translating ? 'คิว' : 'ช่วง'} ในขั้น{phaseLabel}
                 </p>
               ) : null
             }
@@ -429,9 +437,9 @@ export default function SubtitleGenerationCard({
         </details>
       )}
 
-      {(onResume || (onRestartFresh && hasCheckpoint)) && (
+      {(onResume || (onRestartFresh && canRestart)) && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          {onResume && (
+          {onResume && !blocked && (
             <button
               type="button"
               onClick={onResume}
@@ -441,7 +449,7 @@ export default function SubtitleGenerationCard({
               <span>{resumeButtonLabel}</span>
             </button>
           )}
-          {onRestartFresh && hasCheckpoint && (
+          {onRestartFresh && canRestart && (
             <button
               type="button"
               onClick={handleRestartFresh}

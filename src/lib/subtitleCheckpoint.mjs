@@ -1,6 +1,22 @@
 export const SUBTITLE_CHECKPOINT_FILE = 'subtitle_asr_checkpoint.json';
 export const SUBTITLE_CHECKPOINT_VERSION = 1;
 
+export function subtitleProgress(meta) {
+  const phase = meta?.phase;
+  const [label, done, total] =
+    phase === 'recovery' ? ['ตรวจเสียง', meta.recoveryDone, meta.recoveryTotal] :
+    phase === 'translate' ? ['แปลไทย', meta.translatedCues, meta.translationTotal] :
+    phase === 'upload' ? ['บันทึกซับ', 0, 0] :
+    phase === 'audio' ? ['เตรียมเสียง', 0, 0] :
+    ['ถอดเสียง', meta?.completedChunks, meta?.totalChunks];
+  return { label, done: Number(done) || 0, total: Number(total) || 0 };
+}
+
+export function subtitleProgressLabel(meta, paused = false) {
+  const { label, done, total } = subtitleProgress(meta);
+  return (paused ? 'พักรอโควตา · ' : 'กำลัง') + label + (total ? ' (' + done + '/' + total + ')' : '');
+}
+
 // Never sleep longer than 2 minutes on HTTP 429; longer Retry-After (e.g. 80779s) means daily RPD quota is exhausted.
 export const MAX_RETRY_AFTER_WAIT_SEC = 120;
 
@@ -79,8 +95,7 @@ export function normalizeSpeechRanges(ranges) {
   let previousEnd = -Infinity;
   for (const range of ranges) {
     if (!range || typeof range !== 'object') return null;
-    const startSec = Number(range.startSec);
-    const endSec = Number(range.endSec);
+    const { startSec, endSec } = range;
     if (!Number.isFinite(startSec) || !Number.isFinite(endSec)) return null;
     if (startSec < 0 || endSec <= startSec) return null;
     // Adjacent speech windows may share a boundary; overlapping windows are invalid.
@@ -117,13 +132,20 @@ export function checkpointChunksMatchRanges(checkpoint, ranges) {
   const normalized = normalizeSpeechRanges(ranges);
   if (!normalized) return false;
   const chunks = checkpoint?.chunks;
-  if (!chunks || typeof chunks !== 'object') return false;
+  if (!chunks || typeof chunks !== 'object' || Array.isArray(chunks)) return false;
   return Object.entries(chunks).every(([key, chunk]) => {
     const index = Number(key);
-    if (!Number.isInteger(index) || index < 1 || index > normalized.length) return false;
+    if (!Number.isInteger(index) || String(index) !== key || index < 1 || index > normalized.length) return false;
     const range = normalized[index - 1];
-    return range.startSec === Number(chunk?.startSec) && range.endSec === Number(chunk?.endSec);
+    return range.startSec === chunk?.startSec && range.endSec === chunk?.endSec &&
+      validCues(chunk.cues, Math.round(range.startSec * 1000), Math.round(range.endSec * 1000));
   });
+}
+
+export function validCues(cues, start = 0, end = Infinity) {
+  return Array.isArray(cues) && cues.every(c => c && Number.isFinite(c.startMs) &&
+    Number.isFinite(c.endMs) && c.startMs >= start && c.endMs > c.startMs && c.endMs <= end &&
+    typeof c.text === 'string' && c.text.trim());
 }
 
 export function createEmptyCheckpoint({
@@ -176,6 +198,8 @@ export function isCheckpointCompatible(
 export function resolveAsrCheckpointResume({
   resumeMode = 'resume',
   existingCheckpoint = null,
+  videoId,
+  audioId,
   freshRanges = [],
   model,
   chunkSeconds,
@@ -184,13 +208,6 @@ export function resolveAsrCheckpointResume({
 } = {}) {
   const mode = String(resumeMode || '').trim().toLowerCase();
   const fresh = normalizeSpeechRanges(freshRanges) || [];
-  const progress = existingCheckpoint
-    ? summarizeCheckpoint(
-        existingCheckpoint,
-        existingCheckpoint.totalChunks,
-        existingCheckpoint.audioDurationSec
-      )
-    : { completedChunks: 0 };
 
   if (mode === 'fresh' || mode === 'gaps') {
     return {
@@ -203,6 +220,25 @@ export function resolveAsrCheckpointResume({
     };
   }
 
+  const preserve = reason => ({
+    action: 'preserve', reason, ranges: fresh, totalChunks: fresh.length,
+    checkpoint: existingCheckpoint, reusedSavedRanges: false, preserveExisting: true,
+  });
+  const cp = existingCheckpoint;
+  if (cp != null) {
+    if (cp.version !== SUBTITLE_CHECKPOINT_VERSION) return preserve('รุ่นของไฟล์ไม่ตรงกัน');
+    if (videoId != null && Number(cp.videoId) !== Number(videoId)) return preserve('รหัสวิดีโอไม่ตรงกัน');
+    if (cp.audioId && audioId && cp.audioId !== audioId) return preserve('ไฟล์เสียงเปลี่ยนไป');
+    if (cp.model !== model || cp.chunkSeconds !== chunkSeconds) return preserve('โมเดลหรือขนาดช่วงเปลี่ยนไป');
+    if ((cp.sourceLanguage || '') !== sourceLanguage) return preserve('ภาษาเดิมคือ ' + (cp.sourceLanguage || 'ตรวจอัตโนมัติ'));
+    if (!(cp.audioDurationSec > 0) || Math.abs(cp.audioDurationSec - audioDurationSec) > 5) return preserve('ความยาวเสียงเปลี่ยนไป');
+    if (!Number.isSafeInteger(cp.totalChunks) || cp.totalChunks < 1 || cp.totalChunks > Math.ceil(audioDurationSec * 1000)) {
+      return preserve('จำนวนช่วงไม่ถูกต้อง');
+    }
+    if (cp.ranges != null && (!Array.isArray(cp.ranges) || (cp.ranges.length && !normalizeSpeechRanges(cp.ranges)))) {
+      return preserve('ลำดับช่วงเสียงเสียหาย');
+    }
+  }
   const compatibility = {
     model,
     chunkSeconds,
@@ -210,6 +246,9 @@ export function resolveAsrCheckpointResume({
     audioDurationSec,
   };
   const savedRanges = readCheckpointRanges(existingCheckpoint);
+  if (savedRanges?.some(r => r.endSec > audioDurationSec + 0.001 || r.endSec - r.startSec > chunkSeconds + 0.001)) {
+    return preserve('ช่วงเสียงอยู่นอกขอบเขต');
+  }
   if (
     savedRanges &&
     isCheckpointCompatible(existingCheckpoint, {
@@ -218,7 +257,7 @@ export function resolveAsrCheckpointResume({
     }) &&
     checkpointChunksMatchRanges(existingCheckpoint, savedRanges)
   ) {
-    const canResume = progress.completedChunks > 0;
+    const canResume = Boolean(Object.keys(cp.chunks).length || cp.audioId);
     return {
       action: canResume ? 'resume' : 'start',
       ranges: savedRanges,
@@ -241,7 +280,7 @@ export function resolveAsrCheckpointResume({
     }) &&
     checkpointChunksMatchRanges(existingCheckpoint, fresh)
   ) {
-    const canResume = progress.completedChunks > 0;
+    const canResume = Object.keys(cp.chunks).length > 0;
     return {
       action: canResume ? 'resume' : 'start',
       ranges: fresh,
@@ -252,16 +291,7 @@ export function resolveAsrCheckpointResume({
     };
   }
 
-  if (progress.completedChunks > 0) {
-    return {
-      action: 'preserve',
-      ranges: savedRanges || fresh,
-      totalChunks: (savedRanges || fresh).length,
-      checkpoint: existingCheckpoint,
-      reusedSavedRanges: Boolean(savedRanges),
-      preserveExisting: true,
-    };
-  }
+  if (cp != null) return preserve('ช่วงเวลาหรือข้อความที่บันทึกไว้ไม่ตรงกับแผน');
 
   return {
     action: 'start',
@@ -341,9 +371,22 @@ export function classifySubtitleError(error, context = {}, nowMs = Date.now()) {
   const completedChunks = Number(context.completedChunks || 0) || 0;
   const totalDurationSec = Number(context.totalDurationSec || 0) || 0;
   const completedDurationSec = Number(context.completedDurationSec || 0) || 0;
-  const hasCheckpoint = Boolean(context.hasCheckpoint && completedChunks > 0);
-  const nextChunkIndex =
-    totalChunks > 0 && completedChunks < totalChunks ? completedChunks + 1 : null;
+  const hasCheckpoint = Boolean(context.hasCheckpoint);
+  if (error?.code?.startsWith?.('CHECKPOINT_')) {
+    const blocked = error.code === 'CHECKPOINT_INCOMPATIBLE';
+    return { subtitleStatus: 'failed', issue: {
+      code: error.code, title: blocked ? 'Checkpoint เดิมไม่เข้ากับงานนี้' : 'ตรวจสอบการบันทึก Checkpoint ไม่สำเร็จ',
+      detail: rawError, canResume: !blocked && hasCheckpoint,
+      recommendedAction: blocked
+        ? 'ตรวจสอบภาษาและไฟล์เสียงเดิม หรือเลือกเริ่มใหม่เมื่อพร้อมทิ้งงานเก่า'
+        : 'ตรวจสอบ OneDrive แล้วลองอีกครั้ง ระบบจะแสดงเฉพาะความคืบหน้าที่บันทึกสำเร็จ',
+    } };
+  }
+  const nextChunkIndex = phase === 'asr' && totalChunks > 0 && completedChunks < totalChunks
+    ? Number(context.nextChunkIndex) || completedChunks + 1 : null;
+  const resumeHint = phase === 'translate' ? 'แปลต่อเฉพาะคิวที่ยังไม่บันทึก'
+    : phase === 'recovery' ? 'ตรวจเสียงต่อจากกลุ่มที่ค้าง'
+    : phase === 'upload' ? 'บันทึกผลซับอีกครั้ง' : 'ทำต่อจาก Checkpoint';
   const remainingChunks = Math.max(0, totalChunks - completedChunks);
 
   const progressSnippet =
@@ -384,7 +427,7 @@ export function classifySubtitleError(error, context = {}, nowMs = Date.now()) {
         canResume: hasCheckpoint,
         recommendedAction: hasCheckpoint && nextChunkIndex
           ? `รอโควตารีเซ็ต (${waitLabel}) แล้วกด "ทำซับต่อจากช่วงที่ ${nextChunkIndex}/${totalChunks}" ผ่านหน้านี้ได้เลย (เหลืออีก ${remainingChunks} ช่วง ใช้เวลาประมาณ ${estRemainingMin} นาที)`
-          : `รอโควตารีเซ็ต (${waitLabel}) แล้วกด "ลองสร้างซับใหม่" ผ่านหน้านี้ได้เลย`,
+          : `รอโควตารีเซ็ต (${waitLabel}) แล้ว${hasCheckpoint ? resumeHint : 'ลองอีกครั้ง'}`,
         rawError,
       },
     };
@@ -415,7 +458,7 @@ export function classifySubtitleError(error, context = {}, nowMs = Date.now()) {
         canResume: hasCheckpoint,
         recommendedAction: hasCheckpoint && nextChunkIndex
           ? `รอสักครู่ (~${formatThaiCountdown(fallbackWait)}) แล้วกด "ทำซับต่อจากช่วงที่ ${nextChunkIndex}/${totalChunks}" เพื่อสานต่อจากจุดเดิม`
-          : `รอสักครู่ (~${formatThaiCountdown(fallbackWait)}) แล้วกด "ลองสร้างซับใหม่"`,
+          : `รอสักครู่แล้ว${hasCheckpoint ? resumeHint : 'ลองอีกครั้ง'}`,
         rawError,
       },
     };
@@ -466,6 +509,13 @@ export function classifySubtitleError(error, context = {}, nowMs = Date.now()) {
     };
   }
 
+  if (phase === 'recovery' || phase === 'upload') {
+    return { subtitleStatus: 'failed', issue: {
+      code: phase === 'recovery' ? 'RECOVERY_ERROR' : 'SUBTITLE_PUBLISH_ERROR',
+      title: phase === 'recovery' ? 'ตรวจเสียงที่ตกหล่นไม่สำเร็จ' : 'บันทึกไฟล์ซับหรือสถานะไม่สำเร็จ',
+      detail: rawError, canResume: hasCheckpoint, recommendedAction: hasCheckpoint ? resumeHint : 'ลองอีกครั้ง',
+    } };
+  }
   if (phase === 'translate') {
     return {
       subtitleStatus: 'failed',
@@ -486,7 +536,7 @@ export function classifySubtitleError(error, context = {}, nowMs = Date.now()) {
         retryAvailableAt: retryAfterSec > 0 ? new Date(nowMs + retryAfterSec * 1000).toISOString() : null,
         canResume: hasCheckpoint,
         recommendedAction: hasCheckpoint
-          ? 'กด "ทำซับต่อจาก Checkpoint" เพื่อเริ่มแปลไทยทันทีโดยไม่ต้องเสียโควตาถอดเสียงใหม่'
+          ? 'กดทำต่อจาก Checkpoint เพื่อแปลเฉพาะคิวที่ยังไม่บันทึก'
           : 'กด "ลองสร้างซับใหม่" อีกครั้ง',
         rawError,
       },

@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parseSrtTimestampToMs, cuesToSrt } from '../src/lib/subtitleUtils.js';
 import { transcribeAudio } from './gemini-transcribe.js';
+import { checkpointError, signature } from './subtitle-progress.mjs';
+import { validCues } from '../src/lib/subtitleCheckpoint.mjs';
 
 // Only accept our own generated format. General SRT import normalizes short
 // durations, which would move existing cues during an incremental repair.
@@ -89,9 +91,16 @@ export async function recoverGroup(group, listen, report = () => {}, accepted = 
   return accepted;
 }
 
-export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger, onProgress }) {
+export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger,
+  checkpoint = {}, save = async () => {}, listenOverride }) {
   const groups = speechGaps(intervals, cues, durationMs);
-  const added = [];
+  const key = signature([groups, cues, languageCode]);
+  const state = checkpoint.recovery ??= { key, total: groups.length, done: 0, cues: [], attempts: {} };
+  if (state.key !== key || state.total !== groups.length || !Number.isInteger(state.done) ||
+      state.done < 0 || state.done > groups.length || !validCues(state.cues, 0, durationMs) ||
+      !state.attempts || !Object.values(state.attempts).every(items => validCues(items))) {
+    throw checkpointError('ช่วงตรวจเสียงที่บันทึกไว้ไม่ตรงกับซับต้นฉบับ');
+  }
   async function listen(group, gain, padding) {
     const start = Math.max(group.left, group.start - padding);
     const end = Math.min(group.right, group.end + padding);
@@ -102,23 +111,26 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
     ], { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
     return transcribeAudio(stdout, start, apiKey, request, { languageCode });
   }
-  let failures = 0;
-  for (const [index, group] of groups.entries()) {
+  if (checkpoint.phase === 'asr' || !checkpoint.phase) await save('recovery');
+  for (let index = state.done; index < groups.length; index++) {
+    const group = groups[index];
     if (index % 10 === 0) {
-      await onProgress?.(index, groups.length, added.length);
-      await logger.log(`ตรวจเสียงที่ยังไม่มีซับ ${index+1}/${groups.length} ช่วง • ยืนยันแล้ว ${added.length} คิว`, { toDb: true });
+      await logger.log(`ตรวจเสียงที่ยังไม่มีซับ ${index+1}/${groups.length} ช่วง • ยืนยันแล้ว ${state.cues.length} คิว`, { toDb: true });
     }
-    const verified = [];
-    try {
-      await recoverGroup(group, listen, stats => console.log('[speech recovery]', JSON.stringify(stats)), verified);
-      failures = 0;
-    } catch (err) {
-      await logger.log(`ข้ามการตรวจซ้ำที่ ${group.start} ms (${err.httpStatus || err.name})`, { level: 'warn', toDb: true });
-      if (err.isDailyQuotaExceeded || ++failures >= 3) break;
-    } finally {
-      added.push(...verified);
-    }
+    // Replay the local agreement checks, never a completed provider request.
+    const verified = await recoverGroup(group, async (g, gain, padding) => {
+      const id = gain + '-' + padding;
+      if (!state.attempts[id]) {
+        state.attempts[id] = await (listenOverride || listen)(g, gain, padding);
+        await save('recovery');
+      }
+      return state.attempts[id];
+    });
+    state.cues.push(...verified);
+    state.done++;
+    state.attempts = {};
+    await save('recovery');
   }
-  await logger.log(`ตรวจซ้ำแล้วได้ซับเพิ่ม ${added.length} คิว`, { toDb: true });
-  return added;
+  await logger.log(`ตรวจซ้ำแล้วได้ซับเพิ่ม ${state.cues.length} คิว`, { toDb: true });
+  return state.cues;
 }

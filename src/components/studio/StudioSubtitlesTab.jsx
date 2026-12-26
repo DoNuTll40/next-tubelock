@@ -374,9 +374,7 @@ export default function StudioSubtitlesTab({
     isDispatchingSubtitles ||
     audioStatus === 'extracting' ||
     ['extracting', 'processing'].includes(subtitleStatus);
-  const hasSavedCheckpoint = Boolean(
-    subtitleMeta?.hasCheckpoint && Number(subtitleMeta?.completedChunks || 0) > 0
-  );
+  const hasSavedCheckpoint = Boolean(subtitleMeta?.hasCheckpoint);
   const totalChunks = Number(subtitleMeta?.totalChunks || 0);
   const nextChunkIndex =
     Number(subtitleMeta?.nextChunkIndex || 0) ||
@@ -410,6 +408,8 @@ export default function StudioSubtitlesTab({
       return;
     }
     const languageChanged = Boolean(currentSpokenCode && chosenCode !== currentSpokenCode);
+    if (hasSavedCheckpoint && (languageChanged || (explicitLang && resumeMode === 'fresh')) &&
+        !confirm('การเริ่มใหม่จะแทนที่ Checkpoint เดิมและใช้โควตาใหม่ ต้องการดำเนินการต่อไหม')) return;
     const effectiveMode = languageChanged ? 'fresh' : resumeMode;
     setAiPicker(null);
     setShowLogsOverride(true);

@@ -547,10 +547,25 @@ export async function transcribeWithAutoSplit({
   minSplitSec = 90,
   onSplit,
   onPartialFallback,
+  splitState,
+  saveSplit,
+  child = false,
 }) {
+  const key = startSec + '-' + endSec;
+  if (Array.isArray(splitState?.[key])) return splitState[key];
+  async function remember(cues) {
+    if (child && splitState) {
+      splitState[key] = cues;
+      await saveSplit();
+    }
+    return cues;
+  }
   try {
+    if (splitState?.[key] === 'split') {
+      throw Object.assign(new Error('ใช้แผนแบ่งช่วงเดิม'), { transcriptionStatus: 'incomplete' });
+    }
     const audio = await readAudio();
-    return await transcribe(audio, Math.round(startSec * 1000));
+    return remember(await transcribe(audio, Math.round(startSec * 1000)));
   } catch (err) {
     if (err?.transcriptionStatus !== 'incomplete') throw err;
 
@@ -558,10 +573,14 @@ export async function transcribeWithAutoSplit({
     if (spanSec < minSplitSec * 2) {
       const recovered = Array.isArray(err.partialCues) ? err.partialCues : [];
       await onPartialFallback?.({ startSec, endSec, recoveredCount: recovered.length, reason: err.message });
-      return recovered;
+      return remember(recovered);
     }
 
     const midSec = Number((Number(startSec) + spanSec / 2).toFixed(3));
+    if (splitState && splitState[key] !== 'split') {
+      splitState[key] = 'split';
+      await saveSplit();
+    }
     await onSplit?.({ startSec, midSec, endSec, reason: err.message });
 
     const leftSub = await sliceSubChunk(startSec, midSec);
@@ -576,6 +595,7 @@ export async function transcribeWithAutoSplit({
         minSplitSec,
         onSplit,
         onPartialFallback,
+        splitState, saveSplit, child: true,
       });
     } finally {
       await leftSub.cleanup?.();
@@ -593,6 +613,7 @@ export async function transcribeWithAutoSplit({
         minSplitSec,
         onSplit,
         onPartialFallback,
+        splitState, saveSplit, child: true,
       });
     } finally {
       await rightSub.cleanup?.();

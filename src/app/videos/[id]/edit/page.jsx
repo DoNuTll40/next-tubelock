@@ -1,4 +1,5 @@
 'use client';
+import { subtitleProgressLabel } from '@/lib/subtitleCheckpoint.mjs';
 
 import { Suspense, useState, useEffect, useId, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
@@ -1282,17 +1283,13 @@ function StudioEditorInner() {
                         }`}
                       >
                         {video.subtitleStatus === 'paused_quota'
-                          ? video.subtitleMeta?.totalChunks > 0
-                            ? `พักรอโควตา (${video.subtitleMeta.completedChunks || 0}/${video.subtitleMeta.totalChunks})`
-                            : 'พักรอโควตารายวัน'
+                          ? subtitleProgressLabel(video.subtitleMeta, true)
                           : video.subtitleStatus === 'failed'
                             ? 'สร้างซับไม่สำเร็จ'
                             : video.subtitleStatus === 'cancelled'
                               ? 'งานซับถูกยกเลิก'
                               : ['extracting', 'processing'].includes(video.subtitleStatus)
-                                ? video.subtitleMeta?.totalChunks > 0
-                                  ? `กำลังทำซับ (${video.subtitleMeta.completedChunks || 0}/${video.subtitleMeta.totalChunks})`
-                                  : 'กำลังสร้างซับ...'
+                                ? subtitleProgressLabel(video.subtitleMeta)
                                 : subtitleTracks.length > 0
                                   ? `${subtitleTracks.length} แทร็กพร้อมใช้งาน`
                                   : 'ยังไม่มีซับไตเติล'}
