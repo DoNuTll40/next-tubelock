@@ -456,6 +456,21 @@ export default function StudioSubtitlesTab({
       />
 
       {/* Track List & Actions */}
+      {subtitleStatus === 'ready' && subtitleMeta?.quality?.count > 0 && (
+        <details className="rounded-xl border border-amber-500/30 p-3 text-xs">
+          <summary className="cursor-pointer font-semibold">ผลตรวจซับ AI ครั้งล่าสุด · แนะนำให้ฟังทวน {subtitleMeta.quality.count} จุด</summary>
+          <p className="my-2">ช่วงที่มีเสียงอาจไม่มีบทพูด ระบบจึงเว้นไว้เมื่อยืนยันคำพูดไม่ได้</p>
+          <ul className="max-h-40 overflow-y-auto">
+            {subtitleMeta.quality.issues.map(({ kind, startMs, endMs }, i) => (
+              <li key={i}>
+                {formatMsToSrtTimestamp(startMs)} – {formatMsToSrtTimestamp(endMs)} ·{' '}
+                {kind === 'activity' ? 'มีเสียงแต่ยังไม่มีซับ' : kind === 'split' ? 'คำแปลอาจถูกแบ่งข้ามคิว' : 'อาจถอดคำไม่ครบ'}
+              </li>
+            ))}
+          </ul>
+          {subtitleMeta.quality.count > 100 && <p>แสดง 100 จุดแรก</p>}
+        </details>
+      )}
       <section className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

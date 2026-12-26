@@ -6,7 +6,8 @@ import path from 'node:path';
 import * as cp from '../src/lib/subtitleCheckpoint.mjs';
 import * as progress from '../scripts/subtitle-progress.mjs';
 import { speechChunks, alignSpeech } from '../scripts/speech-windows.mjs';
-import { recoverSpeech } from '../scripts/recover-speech.mjs';
+import { recoverSpeech, activityProbes, speechGaps } from '../scripts/recover-speech.mjs';
+import * as quality from '../scripts/subtitle-quality.mjs';
 import { TRANSCRIBE_MODEL, throttleInterjectionStreaks, transcribeWithAutoSplit } from '../scripts/gemini-transcribe.js';
 import { cuesToSrt, fitGeneratedCueTiming } from '../src/lib/subtitleUtils.js';
 
@@ -37,7 +38,7 @@ function fixture() {
   const f = { calls: [], writes: [], prompts: [], run: {}, vad: intervals, mode: 'resume', audioId: 'mp3' };
   f.start = async (prompt = '', language = 'en') => {
     const deps = {
-      ...cp, ...progress, speechChunks, alignSpeech, throttleInterjectionStreaks, fitGeneratedCueTiming, cuesToSrt,
+      ...cp, ...progress, ...quality, activityProbes, speechGaps, speechChunks, alignSpeech, throttleInterjectionStreaks, fitGeneratedCueTiming, cuesToSrt,
       TRANSCRIBE_MODEL, ASR_CHUNK_SECONDS: 180, GEMINI_API_KEY: 'test', TRANSLATE_MODEL: 'translator',
       SUBTITLE_THAI_TRANSLATE_PROMPT: 'base', TRANSLATE_CONCURRENCY: 3, RESUME_MODE: f.mode,
       formatDurationShort: String, stripSpeakerTags: String, localizeThaiSpeakerTags: String,
@@ -45,7 +46,7 @@ function fixture() {
         if (f.readError) throw f.readError;
         return f.saved ? { json: async () => JSON.parse(f.saved) } : null;
       },
-      detectSpeech: async () => { f.calls.push('vad'); return f.vad; },
+      detectSpeech: async () => { f.calls.push('vad'); return { intervals: f.vad, activity: f.activity || [] }; },
       saveSubtitleMeta: async () => {},
       saveSubtitleCheckpointToOneDrive: async (drive, folder, temp, snapshot) => {
         if (f.writeError?.(snapshot)) throw Error('offline');
@@ -63,6 +64,7 @@ function fixture() {
       recoverSpeech: options => recoverSpeech({ ...options, listenOverride: async (group, gain) => {
         f.calls.push('gain' + gain);
         if (f.stop === 'gain' + gain) throw quota();
+        if (f.answer) return f.answer(group, gain);
         return [cue(f.omit)];
       } }),
       translateCuesToThaiWithGemini: async (items, lang, model, custom) => {
@@ -73,7 +75,7 @@ function fixture() {
       },
     };
     const { generateSubtitlesWithGemini } = load(['loadSubtitleCheckpointFromOneDrive', 'generateSubtitlesWithGemini'], deps);
-    return generateSubtitlesWithGemini('mock', { code: language, isThai: language === 'th' }, prompt, 'tmp', 60, logger,
+    return generateSubtitlesWithGemini('mock', { code: language, bcp47: language, isThai: language === 'th' }, prompt, 'tmp', 60, logger,
       { driveId: 'drive', streamFolderId: 'folder', vidNum: 8, jobId: 'job', audioId: f.audioId, run: f.run, existing: f.existing });
   };
   return f;
@@ -116,6 +118,52 @@ test('Thai output and gap-only repair retain existing text and never translate T
   assert.equal(repaired.originalSrt, result.originalSrt);
   assert.match(repair.run.file, /^subtitle_gaps_/);
   assert.deepEqual(repair.calls, ['vad']);
+});
+
+test('activity-only audio uses consensus and resumes at the missing gain including after upload', async () => {
+  const f = fixture();
+  f.vad = [];
+  f.activity = [[1000,2500]];
+  f.answer = () => [cue(0)];
+  f.stop = 'gain18';
+  await assert.rejects(f.start(), { httpStatus: 429 });
+  f.activity = [];
+  f.stop = null;
+  const result = await f.start();
+  assert.equal(result.totalCues,1);
+  assert.equal(result.quality.count,0);
+  assert.deepEqual(await f.start(), result);
+  assert.deepEqual(f.calls,['vad','gain6','gain18','gain18','translate']);
+});
+
+test('unverified background activity is reported and never becomes a caption', async () => {
+  const f = fixture();
+  f.activity = [[9000,10900]];
+  f.answer = (_,gain) => [{startMs:9100,endMs:10600,text:String(gain)}];
+  const result = await f.start();
+  assert.equal(result.totalCues,3);
+  assert.deepEqual(result.quality.issues,[{kind:'activity', startMs:9000,endMs:10900}]);
+  assert.deepEqual(f.calls.slice(-3),['gain6','gain18','translate']);
+});
+
+test('repair replaces only confirmed fragments, gaps preserves both tracks and skips translation', async () => {
+  for (const repair of [false,true]) {
+    const f = fixture();
+    const original = ['い','ち','はい。'].map((text,i) => ({...cue(i),text}));
+    const thai = ['สม','บัติ','ค่ะ'].map((text,i) => ({...cue(i),text}));
+    f.existing = { original, thai, tracks: [{lang:'ja'},{lang:'th'}], repair };
+    f.answer = g => [{ startMs:g.start,endMs:g.end,text:'いいです。' }];
+    const result = await f.start('','ja');
+    assert.equal(result.quality.replaced,repair ? 2 : 0);
+    assert.ok(result.thaiSrt.trimEnd().endsWith('ค่ะ'));
+    assert.equal(result.thaiSrt.includes('สม'),!repair);
+    assert.equal(result.originalSrt.includes('いいです。'),repair);
+    assert.equal(f.calls.includes('translate'),repair);
+    assert.equal(f.calls.some(c=>c.startsWith('asr')),false);
+    const calls = f.calls.length;
+    assert.deepEqual(await f.start('','ja'),result);
+    assert.equal(f.calls.length,calls);
+  }
 });
 
 test('changed language, prompt, audio, identity, missing cues and invalid timing preserve the original file', async () => {

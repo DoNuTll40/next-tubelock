@@ -33,7 +33,7 @@ on:
         type: string
         default: ''
       resume_mode:
-        description: 'Resume a checkpoint (resume), restart (fresh), or fill speech gaps in generated tracks (gaps)'
+        description: 'resume, fresh, gaps (add only), or repair (gaps and suspect fragments on generated tracks)'
         required: false
         type: string
         default: 'resume'
