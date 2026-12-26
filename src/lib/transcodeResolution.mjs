@@ -9,52 +9,50 @@ const RENDITION_WIDTHS = {
   2160: 3840,
 };
 
-const PORTRAIT_CROP_TIERS = [2160, 1440, 1080, 720, 480, 360, 240];
+const TIERS = [2160, 1440, 1080, 720, 480, 360, 240, 144];
 
-function getLandscapeDimensions(width, height) {
-  if (!(width > 0 && width < height)) return [width, height];
+// Most sources fit the same box in either orientation. Two narrow portrait
+// bands keep the original vertical 720/1080 delivery convention. Dimensions
+// alone cannot tell whether a file was cropped. At the next standard portrait
+// height (854 or 1280), resume normal long/short-edge classification.
+function portraitTier(width, height) {
+  if (width >= 480 && width < 720 && height >= 1080 && height < RENDITION_WIDTHS[720]) return 1080;
+  if (width >= 360 && width < 480 && height >= 720 && height < RENDITION_WIDTHS[480]) return 720;
+  return 0;
+}
 
-  // Cropped vertical clips keep a landscape tier height and lose width (e.g. 606x1080).
-  // Rank those by height, like a 16:9 clip of the same height, so they still get 720p/1080p.
-  // Standard 9:16 portraits (1080x1920, 720x1280) stay taller than that band and are rotated.
-  for (let i = 0; i < PORTRAIT_CROP_TIERS.length; i++) {
-    const tier = PORTRAIT_CROP_TIERS[i];
-    const lowerTier = PORTRAIT_CROP_TIERS[i + 1] ?? 144;
-    const standardLowerPortraitHeight = RENDITION_WIDTHS[lowerTier];
-    if (height >= tier && height < standardLowerPortraitHeight && width < tier) {
-      return [Math.round(height * 16 / 9), height];
-    }
+export function getSourceTier(width, height) {
+  const long = Math.max(width, height);
+  const short = Math.min(width, height);
+  if (!(short > 0 && Number.isFinite(long))) return 0;
+  const vertical = portraitTier(width, height);
+  for (const tier of TIERS) {
+    if (short >= tier || vertical === tier) return tier;
+    // Cinematic crops qualify by the long edge. Keep the SD minimums.
+    if (long >= RENDITION_WIDTHS[tier] &&
+        (tier >= 480 || (tier === 360 && short >= 240) || (tier === 240 && short >= 144))) return tier;
   }
-
-  return [height, width];
+  return 144;
 }
 
 export function getSourceResolutionLabel(width, height) {
-  const [longEdge, shortEdge] = getLandscapeDimensions(width, height);
-  if (shortEdge >= 2160 || longEdge >= RENDITION_WIDTHS[2160]) return '4K';
-  if (shortEdge >= 1440 || longEdge >= RENDITION_WIDTHS[1440]) return '2K';
-  if (shortEdge >= 1080 || longEdge >= RENDITION_WIDTHS[1080]) return '1080p';
-  if (shortEdge >= 720 || longEdge >= RENDITION_WIDTHS[720]) return '720p';
-  if (shortEdge >= 480 || longEdge >= RENDITION_WIDTHS[480]) return '480p';
-  if (supportsRendition(width, height, 360)) return '360p';
-  if (supportsRendition(width, height, 240)) return '240p';
-  return '144p';
+  return tierLabel(getSourceTier(width, height));
+}
+
+export function tierLabel(tier) {
+  if (!TIERS.includes(tier)) return '';
+  return tier === 2160 ? '4K' : tier === 1440 ? '2K' : tier + 'p';
 }
 
 export function supportsRendition(width, height, tier) {
-  const [longEdge, shortEdge] = getLandscapeDimensions(width, height);
-  // Cropped SD content can qualify by width while retaining its original aspect ratio.
-  if (tier === 360 && shortEdge >= 240 && longEdge >= RENDITION_WIDTHS[360]) return true;
-  if (tier === 240 && shortEdge >= 144 && longEdge >= RENDITION_WIDTHS[240]) return true;
-  return shortEdge >= tier || (tier >= 1440 && longEdge >= RENDITION_WIDTHS[tier]);
+  return TIERS.includes(tier) && tier <= getSourceTier(width, height);
 }
 
 export function getRenditionDimensions(width, height, tier) {
-  const [longEdge, shortEdge] = getLandscapeDimensions(width, height);
-  // The highest available label represents the source, even between standard sizes.
-  const scale = tier === getActiveRenditionTiers(width, height).at(-1)
-    ? 1
-    : Math.min(1, RENDITION_WIDTHS[tier] / longEdge, tier / shortEdge);
+  const top = getSourceTier(width, height);
+  const vertical = portraitTier(width, height) > 0;
+  const scale = tier === top ? 1 : vertical ? Math.min(1, tier / height)
+    : Math.min(1, RENDITION_WIDTHS[tier] / Math.max(width, height), tier / Math.min(width, height));
   return {
     width: Math.max(2, Math.floor(width * scale / 2) * 2),
     height: Math.max(2, Math.floor(height * scale / 2) * 2),
@@ -100,16 +98,14 @@ function resolveH264HighProfileLevel(baseLevel, maxrateK, bufsizeK) {
  * Returns true when the source clip is 720p or lower (i.e. below 1080p Full HD).
  */
 export function isAtMost720pSource(width, height) {
-  const label = getSourceResolutionLabel(width, height);
-  return !['1080p', '2K', '4K'].includes(label) && !supportsRendition(width, height, 1080);
+  return getSourceTier(width, height) <= 720;
 }
 
 /**
  * Returns true when the source clip is 480p or lower (i.e. below 720p HD).
  */
 export function isAtMost480pSource(width, height) {
-  const label = getSourceResolutionLabel(width, height);
-  return !['720p', '1080p', '2K', '4K'].includes(label) && !supportsRendition(width, height, 720);
+  return getSourceTier(width, height) <= 480;
 }
 
 const MAX_SHARPNESS_X264_PARAMS = 'aq-mode=3:psy-rd=1.1,0.15';
@@ -169,7 +165,7 @@ export function getActiveRenditionTiers(width, height) {
   const candidates = isAtMost720pSource(width, height)
     ? [144, 240, 360, 480, 720]
     : [144, 360, 480, 720, 1080, 1440, 2160];
-  return candidates.filter((tier) => tier === 144 || supportsRendition(width, height, tier));
+  return candidates.filter((tier) => supportsRendition(width, height, tier));
 }
 
 const HD_ENCODE_CAP_K = 5000;

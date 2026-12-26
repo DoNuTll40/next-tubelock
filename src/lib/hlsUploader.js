@@ -1,3 +1,4 @@
+import { tierLabel } from './transcodeResolution.mjs';
 import { transcodeToHls } from './ffmpegService';
 
 /**
@@ -113,7 +114,7 @@ export async function processAndUploadHls(file, options = {}) {
     text: 'กำลังลงทะเบียนข้อมูลวิดีโอขึ้น Feed...',
   });
 
-  const resolutionLabel = `${probeData?.height || 1080}p`;
+  const resolutionLabel = tierLabel(probeData.outputTier);
   const completeRes = await fetch('/api/hls/complete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

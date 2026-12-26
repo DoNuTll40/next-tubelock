@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import { createHlsFolder, uploadHlsFileDirect, createHlsFileUploadSession } from './onedriveServer';
 import { getDb } from './db';
-import { classifyResolution } from './videoUtils';
+import { getSourceTier, getRenditionDimensions, tierLabel } from './transcodeResolution.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,11 +19,17 @@ export async function probeVideoNative(filePath) {
     ], { maxBuffer: 10 * 1024 * 1024 });
     const data = JSON.parse(stdout);
 
-    const videoStream = data.streams?.find((s) => s.codec_type === 'video') || {};
+    const videoStream = data.streams?.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) || {};
     const audioStream = data.streams?.find((s) => s.codec_type === 'audio');
 
-    const width = parseInt(videoStream.width || 0, 10);
-    const height = parseInt(videoStream.height || 0, 10);
+    const matrix = videoStream.side_data_list?.find(entry => entry.side_data_type === 'Display Matrix');
+    const rotation = Number(matrix?.rotation ?? videoStream.tags?.rotate) || 0;
+    const rotated = Math.abs(rotation % 180) === 90;
+    const width = Number(rotated ? videoStream.height : videoStream.width);
+    const height = Number(rotated ? videoStream.width : videoStream.height);
+    const tier = Math.min(1080, getSourceTier(width, height));
+    if (!tier) throw Error('Missing video dimensions');
+    const output = getRenditionDimensions(width, height, tier);
     const codec = (videoStream.codec_name || 'h264').toLowerCase();
     const duration = parseFloat(data.format?.duration || videoStream.duration || 0);
 
@@ -36,11 +42,13 @@ export async function probeVideoNative(filePath) {
       }
     }
 
-    const resolution = classifyResolution(width, height);
+    const resolution = tierLabel(tier);
 
     return {
       width,
       height,
+      output: { ...output, tier },
+      canCopy: !rotation && output.width === width && output.height === height && ['h264', 'avc1'].includes(codec),
       duration: Math.round(duration),
       fps,
       codec,
@@ -50,16 +58,7 @@ export async function probeVideoNative(filePath) {
     };
   } catch (err) {
     console.warn('[probeVideoNative error]:', err.message);
-    return {
-      width: 1920,
-      height: 1080,
-      duration: 0,
-      fps: 30,
-      codec: 'h264',
-      hasAudio: true,
-      resolution: '1080p',
-      sizeBytes: 0,
-    };
+    throw err;
   }
 }
 
@@ -84,7 +83,7 @@ export async function extractThumbnailNative(filePath, outputPath, timeOffsetSec
  */
 export function sliceVideoToHlsNative(inputPath, outputDir, options = {}) {
   const {
-    isH264 = false,
+    meta,
     duration = 0,
     onProgress = () => {},
   } = options;
@@ -97,10 +96,10 @@ export function sliceVideoToHlsNative(inputPath, outputDir, options = {}) {
 
     let args = [];
 
-    if (isH264 && (!options.meta?.height || options.meta.height <= 1080)) {
+    if (meta.canCopy) {
       // Direct Stream Copy: Ultra-fast (takes 2-5 seconds, virtually zero CPU)
       args = [
-        '-i', inputPath,
+        '-i', inputPath, '-map', '0:V:0', '-map', '0:a:0?',
         '-c', 'copy',
         '-f', 'hls',
         '-hls_time', '6',
@@ -112,11 +111,10 @@ export function sliceVideoToHlsNative(inputPath, outputDir, options = {}) {
         '-y',
       ];
     } else {
-      // Non-H264 (e.g. AV1, HEVC) or >1080p -> High-speed transcode to standard H.264
-      // Scale to 1080p if 4K to eliminate mobile dropframes and speed up upload
-      const scaleArgs = (options.meta?.height > 1080) ? ['-vf', 'scale=-2:1080'] : [];
+      const scaleArgs = meta.width === meta.output.width && meta.height === meta.output.height
+        ? [] : ['-vf', 'scale=' + meta.output.width + ':' + meta.output.height];
       args = [
-        '-i', inputPath,
+        '-i', inputPath, '-map', '0:V:0', '-map', '0:a:0?',
         ...scaleArgs,
         '-c:v', 'libx264',
         '-preset', 'veryfast',
@@ -169,10 +167,9 @@ export function sliceVideoToHlsNative(inputPath, outputDir, options = {}) {
  */
 export function writeMasterPlaylist(outputDir, meta) {
   const masterPath = path.join(outputDir, 'master.m3u8');
-  const targetH = meta.height > 1080 && (meta.codec !== 'h264' || meta.height > 1080) ? 1080 : meta.height;
-  const targetW = meta.height > 1080 ? Math.round(meta.width * (1080 / meta.height)) : meta.width;
-  const bandwidth = targetH >= 2160 ? 16000000 : targetH >= 1440 ? 9000000 : targetH >= 1080 ? 6000000 : 3000000;
-  const content = `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${targetW}x${targetH}\nplaylist.m3u8\n`;
+  const { width: targetW, height: targetH, tier } = meta.output;
+  const bandwidth = tier >= 1080 ? 6000000 : 3000000;
+  const content = `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${targetW}x${targetH},X-TUBELOCK-QUALITY=${tier}\nplaylist.m3u8\n`;
   fs.writeFileSync(masterPath, content, 'utf8');
 }
 

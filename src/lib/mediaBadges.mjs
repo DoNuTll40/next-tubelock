@@ -1,3 +1,4 @@
+import { getSourceTier, tierLabel } from './transcodeResolution.mjs';
 import { classifyResolution, isMatureVideo } from './videoUtils.js';
 import { CONTENT_WARNING_LABELS, normalizeContentWarnings } from './contentWarnings.mjs';
 
@@ -30,7 +31,10 @@ export function parseMasterStreamCapabilities(masterText = '') {
 
   let maxWidth = 0;
   let maxHeight = 0;
-  for (const match of masterText.matchAll(/RESOLUTION=(\d+)x(\d+)/gi)) {
+  let maxTier = 0;
+  for (const match of masterText.matchAll(/^#EXT-X-STREAM-INF:.*?RESOLUTION=(\d+)x(\d+).*$/gmi)) {
+    const tier = Number(match[0].match(/\bX-TUBELOCK-QUALITY=(\d+)\b/i)?.[1]);
+    maxTier = Math.max(maxTier, tierLabel(tier) ? tier : getSourceTier(match[1], match[2]));
     const w = Number(match[1]) || 0;
     const h = Number(match[2]) || 0;
     if (w * h > maxWidth * maxHeight || h > maxHeight) {
@@ -78,6 +82,7 @@ export function parseMasterStreamCapabilities(masterText = '') {
   return {
     maxWidth,
     maxHeight,
+    maxTier,
     dolbyVision,
     hdrType,
     atmos,
@@ -122,7 +127,10 @@ export function extractWatchMediaCapabilities(
 
   let maxW = Number(video?.width) || caps?.maxWidth || 0;
   let maxH = Number(video?.height) || caps?.maxHeight || 0;
+  let maxTier = caps?.maxTier || 0;
   for (const q of qualities) {
+    const tier = Number(q.tier);
+    maxTier = Math.max(maxTier, tierLabel(tier) ? tier : getSourceTier(q.width, q.height));
     const qw = Number(q.width) || 0;
     const qh = Number(q.height) || 0;
     if (qw * qh > maxW * maxH || qh > maxH) {
@@ -140,7 +148,7 @@ export function extractWatchMediaCapabilities(
     }
   }
 
-  const resLabel = classifyResolution(maxW, maxH, rawResolution);
+  const resLabel = tierLabel(maxTier) || classifyResolution(maxW, maxH, rawResolution);
   const resBadge = (() => {
     if (resLabel === '4K') {
       return { id: 'uhd', kind: 'text', label: 'UHD', tone: 'orange', tooltip: 'ความละเอียดสูงสุด 4K Ultra HD (2160p)' };

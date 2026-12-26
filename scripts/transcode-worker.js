@@ -1631,11 +1631,11 @@ function buildHlsKeyframeArgs(meta, isSdPass) {
 
 function parseProbeMeta(probeData) {
     const streams = probeData.streams || [];
-    const vStream = streams.find((s) => s.codec_type === 'video') || streams[0] || {};
+    const vStream = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) || {};
     const aStream = streams.find((s) => s.codec_type === 'audio') || null;
     const dolbyVision = getDolbyVisionSource(vStream);
-    const codedWidth = Number(vStream.width) || 1920;
-    const codedHeight = Number(vStream.height) || 1080;
+    const codedWidth = Number(vStream.width) || 0;
+    const codedHeight = Number(vStream.height) || 0;
     const hasDimensions = Number(vStream.width) > 0 && Number(vStream.height) > 0;
     const displayMatrix = vStream.side_data_list?.find((entry) => entry.side_data_type === 'Display Matrix');
     const rotation = Number(displayMatrix?.rotation ?? vStream.tags?.rotate);
@@ -2291,7 +2291,7 @@ async function publishAtmosAudio({ driveId, streamFolderId, hlsOutputDir, rawFil
         stageDetail: `กำลังเตรียม Dolby Atmos ที่ความละเอียดต้นฉบับ ${meta.srcWidth}×${meta.srcHeight}`,
     });
     await runFFmpeg([
-        '-y', '-i', rawFilePath, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-tag:v', 'hvc1',
+        '-y', '-i', rawFilePath, '-map', '0:V:0', '-map', '0:a:0', '-c', 'copy', '-tag:v', 'hvc1',
         '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod',
         '-hls_flags', 'independent_segments', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init_atmos.mp4',
         '-hls_segment_filename', 'atmos_%03d.m4s', playlist,
@@ -2810,7 +2810,7 @@ async function runLaneFastSd({
             const scaleStages = sdSpecs
                 .map((s) => `[v${s.tier}]${s.scaleFilter}[out${s.tier}]`)
                 .join(';');
-            const filterComplex = `[0:v]split=${sdSpecs.length}${splitInputs};${scaleStages}`;
+            const filterComplex = `[0:V:0]split=${sdSpecs.length}${splitInputs};${scaleStages}`;
 
             const outputArgs = sdSpecs.flatMap((s) => [
                 '-map', `[out${s.tier}]`, ...mapAudioArgs,
@@ -3277,22 +3277,9 @@ async function runPlanShardedLane({ driveId, targetLane = 'uhd' }) {
                 resolvedVia = 'db-probe-meta';
                 break;
             }
-            const dbDur = Number(row?.duration) || 0;
-            const dbRes = String(row?.resolution || '').toLowerCase();
-            // A display label such as 1080p can describe a cropped 1920x800
-            // source. Wait for measured dimensions before splitting Full HD.
-            if (!['hd', 'fhd'].includes(targetLane) && dbDur > 0 && dbRes) {
-                const looks4k = /4k|2160/.test(dbRes);
-                const looks2k = /2k|1440/.test(dbRes);
-                srcWidth = looks4k ? 3840 : looks2k ? 2560 : 1920;
-                srcHeight = looks4k ? 2160 : looks2k ? 1440 : 1080;
-                durationSec = dbDur;
-                fps = Number(row?.fps) || 30;
-                const rq = Array.isArray(row?.ready_qualities) ? row.ready_qualities : [];
-                isHdr = rq.some((q) => Boolean(q?.is_hdr));
-                resolvedVia = 'db-metadata';
-                break;
-            }
+            // A stored badge doesn't identify either edge or the orientation.
+            // With no measured probe, let the worker verify the downloaded file.
+            if (!['hd', 'fhd'].includes(targetLane) && row?.resolution) break;
             if (Date.now() + 5000 > deadline) break;
             console.log(`⏳ [plan_${targetLane}] รอ Lane 1 วิเคราะห์สเปกวิดีโอ (Multi-Part) ใน DB...`);
             await new Promise((r) => setTimeout(r, 5000));

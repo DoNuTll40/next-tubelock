@@ -103,17 +103,16 @@ export async function POST(request) {
         const thumbPath = path.join(hlsOutputDir, 'thumbnail.jpg');
         await extractThumbnailNative(inputFilePath, thumbPath, 1);
 
-        const isH264 = meta.codec === 'h264' || meta.codec === 'avc1';
         sendEvent({
           stage: 'slicing',
           percent: 30,
-          text: isH264
+          text: meta.canCopy
             ? '🚀 วิดีโอเป็น H.264: กำลังหั่น HLS Segment ด้วย Stream Copy (เร็วพิเศษในไม่กี่วินาที)...'
             : '⚡ กำลังหั่นและแปลงวิดีโอเป็น HLS H.264 ด้วย Multi-threaded FFmpeg...',
         });
 
         await sliceVideoToHlsNative(inputFilePath, hlsOutputDir, {
-          isH264,
+          meta,
           duration: meta.duration,
           onProgress: (slicePct) => {
             const scaled = Math.min(65, 30 + Math.round(slicePct * 0.35));

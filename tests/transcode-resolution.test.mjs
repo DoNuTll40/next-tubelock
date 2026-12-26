@@ -4,7 +4,8 @@ import { copyTier, copyHlsArgs, checkCopyPlaylist } from '../scripts/copy-hls.mj
 import { formatHevcCodec, readHevcConfiguration } from '../scripts/dolby-vision.mjs';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,11 +19,18 @@ import {
   getSdEncodeProfile,
   getSdRenditionTiers,
   getSourceResolutionLabel,
+  getSourceTier,
+  tierLabel,
   isAtMost480pSource,
   isAtMost720pSource,
   supportsRendition,
 } from '../src/lib/transcodeResolution.mjs';
-import { detectResolutionLabel } from '../src/lib/videoUtils.js';
+import { classifyResolution, detectResolutionLabel, formatResolutionBadge } from '../src/lib/videoUtils.js';
+import { getQualityHeight, getVisibleQualityLevels } from '../src/lib/playerQuality.mjs';
+import { extractWatchMediaCapabilities, parseMasterStreamCapabilities } from '../src/lib/mediaBadges.mjs';
+import { readSourceTracks } from '../src/lib/sourceTracks.mjs';
+import { videoPlan } from '../scripts/video-plan.mjs';
+import { Level, M3U8Parser } from 'hls.js';
 import {
   computeLaneShardPlan, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix,
 } from '../src/lib/uhdShards.mjs';
@@ -407,6 +415,144 @@ test('source metadata uses display orientation and recognizes portrait Full HD',
   assert.deepEqual([rotated.srcWidth, rotated.srcHeight, rotated.resolutionLabel], [1080, 1920, '1080p']);
   assert.equal(detectResolutionLabel(1080, 1920), '1080p (Full HD)');
   assert.equal(detectResolutionLabel(1080, 1920, { codec: 'hevc', fileSize: 100 * 1024 * 1024 }), '1080p (Full HD)');
+});
+
+test('upload, planner, master, Watch and hls.js agree on the complete ladder', () => {
+  const { buildMasterM3U8 } = loadWorkerFunctions(['buildMasterM3U8'], {});
+  for (const [width, height, top, label] of [
+    [606, 1080, 1080, '1080p'], [608, 1080, 1080, '1080p'], [404, 720, 720, '720p'],
+    [606, 1279, 1080, '1080p'], [606, 1280, 720, '720p'], [606, 1281, 720, '720p'],
+    [479, 1080, 480, '480p'], [480, 1080, 1080, '1080p'], [719, 1080, 1080, '1080p'],
+    [480, 1280, 720, '720p'], [719, 1280, 720, '720p'], [719, 1079, 480, '480p'],
+    [720, 1080, 720, '720p'], [810, 1440, 720, '720p'], [1216, 2160, 1080, '1080p'],
+    [720, 1280, 720, '720p'], [1080, 1920, 1080, '1080p'], [1080, 1080, 1080, '1080p'],
+    [1080, 1350, 1080, '1080p'], [1920, 800, 1080, '1080p'], [1280, 536, 720, '720p'],
+    [800, 1920, 1080, '1080p'], [2560, 1080, 1440, '2K'], [3840, 1600, 2160, '4K'],
+    [1440, 2560, 1440, '2K'], [2160, 3840, 2160, '4K'], [480, 854, 480, '480p'],
+    [240, 426, 240, '240p'], [360, 640, 360, '360p'], [144, 256, 144, '144p'],
+  ]) {
+    const id = width + 'x' + height;
+    assert.equal(classifyResolution(width, height), label, id);
+    assert.equal(formatResolutionBadge(id), label, id);
+    assert.equal(detectResolutionLabel(width, height).split(' ')[0], label, id);
+    const meta = parseProbeMeta({ streams: [{ codec_type: 'video', width, height, duration: 30 }] });
+    assert.equal(meta.resolutionLabel, label, id);
+    const plan = videoPlan(meta);
+    for (const [lane, tier] of Object.entries(laneTiers)) assert.equal(Boolean(plan[lane]), tier <= top, id);
+    const tiers = getActiveRenditionTiers(width, height);
+    assert.equal(tiers.at(-1), top, id);
+    const qualities = tiers.map(tier => ({
+      name: tier + 'p', tier, bitrate: tier * 1000, ...getRenditionDimensions(width, height, tier),
+    }));
+    const master = buildMasterM3U8(qualities);
+    const levels = M3U8Parser.parseMasterPlaylist(master, 'https://example.test/master.m3u8').levels.map(l => new Level(l));
+    assert.deepEqual(getVisibleQualityLevels(levels, false).map(getQualityHeight), tiers.slice().reverse(), id);
+    assert.equal(getQualityHeight({ width, height }), top, id);
+    const capabilities = parseMasterStreamCapabilities(master);
+    assert.equal(extractWatchMediaCapabilities({}, { streamMeta: { capabilities } }).resLabel, label, id);
+    assert.equal(extractWatchMediaCapabilities({ ready_qualities: qualities }).resLabel, label, id);
+  }
+});
+
+test('thresholds and odd dimensions never upscale or lose the native top rendition', () => {
+  const edges = [144, 240, 256, 360, 426, 480, 640, 720, 854, 1080, 1280, 1440, 1920, 2160, 2560, 3840]
+    .flatMap(n => [n - 1, n, n + 1]);
+  for (const w of edges) for (const h of edges) {
+    const tiers = getActiveRenditionTiers(w, h);
+    const top = tiers.at(-1);
+    assert.equal(getSourceResolutionLabel(w, h), top === 2160 ? '4K' : top === 1440 ? '2K' : top + 'p');
+    let last = { width: 0, height: 0 };
+    for (const tier of tiers) {
+      const d = getRenditionDimensions(w, h, tier);
+      assert.ok(d.width >= last.width && d.height >= last.height && d.width <= w && d.height <= h);
+      assert.ok(!(d.width % 2 || d.height % 2));
+      assert.ok(Math.abs(d.width * h - d.height * w) <= 2 * Math.max(w, h));
+      last = d;
+    }
+    assert.deepEqual(last, { width: w - w % 2, height: h - h % 2 });
+  }
+  assert.deepEqual(getActiveRenditionTiers(0, 0), []);
+  assert.equal(parseProbeMeta({ streams: [] }).hasDimensions, false);
+});
+
+test('probe ignores cover art, respects rotation tags and never direct-copies rotated frames', () => {
+  for (const rotate of [90, -90, 270, 180, 0]) {
+    const meta = parseProbeMeta({ streams: [
+      { codec_type: 'video', width: 3000, height: 3000, disposition: { attached_pic: 1 } },
+      { codec_type: 'video', width: 1080, height: 606, tags: { rotate: String(rotate) } },
+    ] });
+    assert.deepEqual([meta.srcWidth, meta.srcHeight], rotate % 180 ? [606, 1080] : [1080, 606]);
+    assert.equal(meta.copyTier, null);
+  }
+});
+
+function loadFallbackFunctions(file, names, dependencies) {
+  const source = readFileSync(new URL('../src/lib/' + file, import.meta.url), 'utf8');
+  const functions = names.map(name => {
+    const match = source.match(new RegExp('^(?:export )?((?:async )?function ' + name + '\\([^]*?^\\})', 'm'));
+    assert.ok(match, name);
+    return match[1];
+  });
+  const body = functions.join('\n') + '\nreturn { ' + names.join(',') + ' };';
+  return compileFunction(body, Object.keys(dependencies))(...Object.values(dependencies));
+}
+
+test('browser fallback avoids duplicate tiers and respects the encode ceiling and rotation', () => {
+  const { generateDynamicLadder } = loadFallbackFunctions('ffmpegService.js', ['generateDynamicLadder'],
+    { getActiveRenditionTiers, getRenditionDimensions });
+  for (const [width, height, rotation, codec, expected] of [
+    [606, 1080, 90, 'h264', [1080, 720, 480]],
+    [720, 1280, 0, 'h264', [720, 480, 360]],
+    [2160, 3840, 0, 'h264', [2160, 1080, 720]],
+    [2160, 3840, 0, 'hevc', [1080, 720, 480]],
+    [240, 426, 0, 'hevc', [240, 144]],
+  ]) {
+    const levels = generateDynamicLadder({ width, height, rotation, codec });
+    assert.deepEqual(levels.map(l => l.tier), expected);
+    assert.equal(levels[0].isOriginalCopy, !rotation && codec === 'h264');
+    for (const level of levels) {
+      assert.deepEqual({ width: level.width, height: level.height }, getRenditionDimensions(width, height, level.tier));
+    }
+  }
+});
+
+test('real rotated MP4 agrees with upload metadata, worker and encoded HLS segments', {
+  skip: ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version']).status !== 0),
+}, async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tubelock-rotation-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (tool, args) => execFileSync(tool, ['-v', 'error', ...args], { cwd: dir, encoding: 'utf8' });
+  const probe = file => JSON.parse(run('ffprobe', ['-show_streams', '-of', 'json', file]));
+  run('ffmpeg', ['-f', 'lavfi', '-i', 'color=s=1080x606:r=4:d=1', '-c:v', 'libx264', '-preset', 'ultrafast', 'src.mp4']);
+  const rotated = spawnSync('ffmpeg', ['-v', 'error', '-display_rotation:v:0', '90', '-i', 'src.mp4',
+    '-c', 'copy', 'rotated.mp4'], { cwd: dir });
+  if (rotated.status !== 0) {
+    run('ffmpeg', ['-y', '-i', 'src.mp4', '-c', 'copy', '-metadata:s:v:0', 'rotate=90', 'rotated.mp4']);
+  }
+  const upload = await readSourceTracks(new Blob([readFileSync(path.join(dir, 'rotated.mp4'))]));
+  const meta = parseProbeMeta(probe('rotated.mp4'));
+  assert.deepEqual([upload.width, upload.height], [606, 1080]);
+  assert.deepEqual([meta.srcWidth, meta.srcHeight, meta.resolutionLabel], [606, 1080, '1080p']);
+  const native = loadFallbackFunctions('serverHlsTranscoder.js',
+    ['probeVideoNative', 'sliceVideoToHlsNative', 'writeMasterPlaylist'],
+    { fs, path, spawn, execFileAsync: promisify(execFile), getSourceTier, tierLabel, getRenditionDimensions });
+  const input = path.join(dir, 'rotated.mp4');
+  const nativeMeta = await native.probeVideoNative(input);
+  assert.equal(nativeMeta.canCopy, false);
+  assert.deepEqual(nativeMeta.output, { width: 606, height: 1080, tier: 1080 });
+  await native.sliceVideoToHlsNative(input, dir, { meta: nativeMeta });
+  native.writeMasterPlaylist(dir, nativeMeta);
+  const master = readFileSync(path.join(dir, 'master.m3u8'), 'utf8');
+  assert.match(master, /RESOLUTION=606x1080,X-TUBELOCK-QUALITY=1080/);
+  const nativeStream = probe('master.m3u8').streams[0];
+  assert.deepEqual([nativeStream.width, nativeStream.height], [606, 1080]);
+  for (const [tier, w, h] of [[1080, 606, 1080], [720, 404, 720], [480, 268, 480]]) {
+    const size = getRenditionDimensions(meta.srcWidth, meta.srcHeight, tier);
+    run('ffmpeg', ['-i', 'rotated.mp4', '-vf', 'scale=' + size.width + ':' + size.height,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-f', 'hls', tier + '.m3u8']);
+    const stream = probe(tier + '.m3u8').streams[0];
+    assert.deepEqual([stream.width, stream.height], [w, h]);
+  }
 });
 
 test('ffprobe excludes new Range pauses from its timeout while retaining a stall limit', async () => {

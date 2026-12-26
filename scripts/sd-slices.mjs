@@ -32,7 +32,7 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
   // Each sheet is owned by the slice containing its first frame. When an HLS
   // cut bisects a sheet, finish that sheet from the same local source in a
   // separate pass. The next runner skips ahead to the next whole sheet.
-  const filters = ['[0:v]split=' + tiers.length + tiers.map(t => '[v' + t + ']').join('')];
+  const filters = ['[0:V:0]split=' + tiers.length + tiers.map(t => '[v' + t + ']').join('')];
   const sheetFilters = [];
   const sheetOutputs = [];
   const repairs = {};
@@ -74,7 +74,7 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
     storyboardSeconds = Math.min(meta.duration - storyboardStart, count * span);
     // Pad past the last sample, then trim to exactly the number of VTT cues.
     const filter = seconds => `tpad=stop_mode=clone:stop_duration=6,fps=1/5:start_time=0:round=up,trim=end_frame=${Math.ceil(seconds / 5)},scale=${size}${toneMap},setsar=1,format=yuvj420p,tile=${grid}x${grid}`;
-    sheetFilters.push(`[0:v]${filter(storyboardSeconds)}[o${label}]`);
+    sheetFilters.push(`[0:V:0]${filter(storyboardSeconds)}[o${label}]`);
     sheetOutputs.push('-map', '[o' + label + ']', '-fps_mode', 'passthrough', '-q:v', String(quality),
       '-frames:v', String(count), '-start_number', String(first), 'sprite_' + label + '_%03d.jpg');
     for (let i = first; i < first + count; i++) {

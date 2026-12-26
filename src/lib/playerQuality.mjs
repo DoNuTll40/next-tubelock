@@ -1,3 +1,5 @@
+import { getSourceTier, tierLabel } from './transcodeResolution.mjs';
+
 export function supportsHdrDisplay(matchMedia = globalThis.matchMedia?.bind(globalThis)) {
   return Boolean(
     matchMedia?.('(video-dynamic-range: high)')?.matches ||
@@ -70,14 +72,17 @@ export function isHdrLevel(level) {
   return range === 'PQ' || range === 'HLG';
 }
 
-const HLS_QUALITY_HEIGHTS = new Set([144, 240, 360, 480, 720, 1080, 1440, 2160]);
-
 export function getQualityHeight({ width, height, qualityHeight, attrs }) {
   const declaredHeight = Number(qualityHeight ?? attrs?.['X-TUBELOCK-QUALITY']);
-  if (HLS_QUALITY_HEIGHTS.has(declaredHeight)) return declaredHeight;
+  if (tierLabel(declaredHeight)) return declaredHeight;
 
   const frameWidth = Number(width) || 0;
   const frameHeight = Number(height) || 0;
+  // Untagged legacy streams use the source policy. A corrupt explicit tag
+  // keeps the conservative short-edge fallback used by older players.
+  if (qualityHeight == null && attrs?.['X-TUBELOCK-QUALITY'] == null && frameWidth && frameHeight) {
+    return getSourceTier(frameWidth, frameHeight);
+  }
   return frameWidth > 0 && frameWidth < frameHeight ? frameWidth : frameHeight;
 }
 

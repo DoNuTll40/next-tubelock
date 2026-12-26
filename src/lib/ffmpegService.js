@@ -1,3 +1,4 @@
+import { getActiveRenditionTiers, getRenditionDimensions } from './transcodeResolution.mjs';
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { toBlobURL } from '@ffmpeg/util';
 
@@ -51,21 +52,17 @@ export function getVideoMetadata(fileBlob) {
     video.onloadedmetadata = () => {
       URL.revokeObjectURL(url);
       resolve({
-        width: video.videoWidth || 1920,
-        height: video.videoHeight || 1080,
+        width: video.videoWidth || 0,
+        height: video.videoHeight || 0,
         duration: video.duration || 0,
       });
     };
 
     video.onerror = () => {
       URL.revokeObjectURL(url);
-      resolve({ width: 1920, height: 1080, duration: 0 });
+      resolve({ width: 0, height: 0, duration: 0 });
     };
   });
-}
-
-function makeEven(num) {
-  return Math.max(144, Math.round(num / 2) * 2);
 }
 
 /**
@@ -91,8 +88,11 @@ export async function probeVideoWithFFmpeg(fileData) {
 
   const candidateStreams = [];
   let parsedDuration = null;
+  let readingInput = true;
 
   const logHandler = ({ message }) => {
+    if (message.includes('Stream mapping:') || message.startsWith('Output #')) readingInput = false;
+    if (!readingInput) return;
     if (!parsedDuration) {
       const durMatch = message.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
       if (durMatch) {
@@ -103,14 +103,16 @@ export async function probeVideoWithFFmpeg(fileData) {
       }
     }
 
-    if (message.includes('Video:')) {
+    const rotation = message.match(/rotation of (-?[\d.]+) degrees/i);
+    if (rotation && candidateStreams.length) candidateStreams.at(-1).rotation = Number(rotation[1]);
+    if (message.includes('Video:') && !message.includes('attached pic')) {
       const streamIndexMatch = message.match(/Stream #0:(\d+)/);
       const streamIdx = streamIndexMatch ? parseInt(streamIndexMatch[1], 10) : 0;
 
       const codecMatch = message.match(/Video:\s*([a-zA-Z0-9_-]+)/);
       const codec = codecMatch ? codecMatch[1].toLowerCase() : 'h264';
 
-      const dimMatch = message.match(/(\d{3,5})x(\d{3,5})/);
+      const dimMatch = message.match(/\b(\d{1,5})x(\d{1,5})\b/);
       const fpsMatch = message.match(/(\d+(?:\.\d+)?)\s*fps/);
 
       if (dimMatch) {
@@ -142,13 +144,13 @@ export async function probeVideoWithFFmpeg(fileData) {
   } catch (_) {}
 
   candidateStreams.sort((a, b) => b.pixels - a.pixels);
-  const bestStream = candidateStreams[0] || {
-    streamIdx: 0,
-    width: 1920,
-    height: 1080,
-    codec: 'h264',
-    fps: '30.000',
-  };
+  const bestStream = candidateStreams[0];
+  if (!bestStream) {
+    ffmpegInstance.off('log', logHandler);
+    await ffmpegInstance.deleteFile(inputName).catch(() => {});
+    throw Error('Missing video dimensions');
+  }
+  const rotated = Math.abs(bestStream.rotation % 180) === 90;
 
   let thumbDataUrl = null;
   try {
@@ -180,8 +182,9 @@ export async function probeVideoWithFFmpeg(fileData) {
 
   return {
     streamIdx: bestStream.streamIdx,
-    width: bestStream.width,
-    height: bestStream.height,
+    width: rotated ? bestStream.height : bestStream.width,
+    height: rotated ? bestStream.width : bestStream.height,
+    rotation: bestStream.rotation || 0,
     duration: parsedDuration !== null ? parsedDuration : 0,
     fps: bestStream.fps,
     codec: bestStream.codec,
@@ -192,7 +195,7 @@ export async function probeVideoWithFFmpeg(fileData) {
 /**
  * ฟังก์ชันย่อขนาดวิดีโอด้วย Hardware Decoder/Encoder ของเครื่องโดยตรง
  */
-async function fastHardwareTranscode(sourceBlob, targetHeight, targetBitrateBps) {
+async function fastHardwareTranscode(sourceBlob, targetWidth, targetHeight, targetBitrateBps) {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
     video.src = URL.createObjectURL(sourceBlob);
@@ -200,9 +203,6 @@ async function fastHardwareTranscode(sourceBlob, targetHeight, targetBitrateBps)
     video.playsInline = true;
 
     video.onloadedmetadata = () => {
-      const scale = targetHeight / video.videoHeight;
-      const targetWidth = makeEven(video.videoWidth * scale);
-
       const canvas = document.createElement('canvas');
       canvas.width = targetWidth;
       canvas.height = targetHeight;
@@ -280,47 +280,20 @@ async function fastHardwareTranscode(sourceBlob, targetHeight, targetBitrateBps)
   });
 }
 
-function generateDynamicLadder(sourceHeight, isH264) {
-  const levels = [];
-
-  if (isH264) {
-    levels.push({
-      label: `${sourceHeight}p_original`,
-      height: sourceHeight,
-      isOriginalCopy: true,
-      bandwidth: sourceHeight >= 2160 ? 18000000 : 7500000,
-    });
-  }
-
-  const CANDIDATES = [
-    { targetH: 1080, bitrate: 6000000, bandwidth: 6000000 },
-    { targetH: 720,  bitrate: 3000000, bandwidth: 3000000 },
-    { targetH: 480,  bitrate: 1500000, bandwidth: 1500000 },
-  ];
-
-  for (const item of CANDIDATES) {
-    if (sourceHeight >= item.targetH && levels.length < 3) {
-      levels.push({
-        label: `${item.targetH}p`,
-        height: item.targetH,
-        isOriginalCopy: false,
-        bitrate: item.bitrate,
-        bandwidth: item.bandwidth,
-      });
-    }
-  }
-
-  if (levels.length === 0) {
-    levels.push({
-      label: `${sourceHeight}p`,
-      height: sourceHeight,
-      isOriginalCopy: false,
-      bitrate: 1500000,
-      bandwidth: 1500000,
-    });
-  }
-
-  return levels;
+function generateDynamicLadder({ width, height, rotation, codec }) {
+  const tiers = getActiveRenditionTiers(width, height).reverse();
+  const copy = !rotation && ['h264', 'avc1'].includes(codec) && !(width % 2 || height % 2);
+  // Keep the browser encoder's three-level budget and 1080p encode ceiling.
+  return tiers.filter((tier, i) => (copy && i === 0) || tier <= 1080).slice(0, 3).map((tier, i) => {
+    const isOriginalCopy = copy && i === 0;
+    const bitrate = tier >= 1080 ? 6000000 : tier >= 720 ? 3000000 : 1500000;
+    return {
+      ...getRenditionDimensions(width, height, tier),
+      tier, isOriginalCopy, bitrate,
+      label: tier + (isOriginalCopy ? 'p_original' : 'p'),
+      bandwidth: isOriginalCopy ? (tier >= 2160 ? 18000000 : 7500000) : bitrate,
+    };
+  });
 }
 
 /**
@@ -343,8 +316,7 @@ export async function transcodeToHls(fileData, originalFileName, onProgress) {
 
   const sourceBlob = new Blob([dataToWrite.buffer.slice(0)], { type: `video/${ext}` });
   const probeData = await probeVideoWithFFmpeg(sourceBlob);
-  const isH264 = probeData.codec === 'h264' || probeData.codec === 'avc1';
-  const targetLevels = generateDynamicLadder(probeData.height, isH264);
+  const targetLevels = generateDynamicLadder(probeData);
 
   try {
     const oldFiles = await ffmpegInstance.listDir('.');
@@ -386,10 +358,12 @@ export async function transcodeToHls(fileData, originalFileName, onProgress) {
     } else {
       let compressedBlob;
       try {
-        compressedBlob = await fastHardwareTranscode(sourceBlob, level.height, level.bitrate);
+        compressedBlob = await fastHardwareTranscode(sourceBlob, level.width, level.height, level.bitrate);
       } catch (err) {
-        console.warn('Hardware fallback to fast stream copy:', err);
-        compressedBlob = sourceBlob;
+        // Do not advertise an unscaled copy as a resized rendition.
+        if (!masterRenditions.length) throw err;
+        console.warn('Skipping unavailable rendition', level.label, err);
+        continue;
       }
 
       const compressedBytes = new Uint8Array(await compressedBlob.arrayBuffer());
@@ -431,11 +405,10 @@ export async function transcodeToHls(fileData, originalFileName, onProgress) {
     await ffmpegInstance.deleteFile(tempInputName).catch(() => {});
 
     if (segmentCount > 0) {
-      const calculatedWidth = makeEven(probeData.width * (level.height / probeData.height));
       masterRenditions.push({
         playlistName,
         bandwidth: level.bandwidth,
-        resolution: `${calculatedWidth}x${level.height}`,
+        resolution: `${level.width}x${level.height}`, tier: level.tier,
       });
     }
   }
@@ -446,7 +419,7 @@ export async function transcodeToHls(fileData, originalFileName, onProgress) {
 
   let masterContent = '#EXTM3U\n#EXT-X-VERSION:3\n';
   for (const r of masterRenditions) {
-    masterContent += `#EXT-X-STREAM-INF:BANDWIDTH=${r.bandwidth},RESOLUTION=${r.resolution}\n`;
+    masterContent += `#EXT-X-STREAM-INF:BANDWIDTH=${r.bandwidth},RESOLUTION=${r.resolution},X-TUBELOCK-QUALITY=${r.tier}\n`;
     masterContent += `${r.playlistName}\n`;
   }
 
@@ -461,6 +434,6 @@ export async function transcodeToHls(fileData, originalFileName, onProgress) {
   if (onProgress) onProgress(100);
   return {
     files: allHlsFiles,
-    probeData,
+    probeData: { ...probeData, outputTier: masterRenditions[0].tier },
   };
 }

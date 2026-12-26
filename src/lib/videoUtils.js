@@ -53,48 +53,7 @@ export function classifyResolution(width = 0, height = 0, fallbackStr = '') {
   const w = Number(width) || 0;
   const h = Number(height) || 0;
 
-  if (w > 0 || h > 0) {
-    const maxDim = Math.max(w, h);
-    const minDim = Math.min(w, h) || maxDim;
-
-    // 4K Ultra HD (Standard 3840x2160, Cinema 4096x2160, Widescreen 3840x2026/1600)
-    if (maxDim >= 3600 || minDim >= 2000) {
-      return '4K';
-    }
-
-    // 2K / 1440p Quad HD (Standard 2560x1440, Ultrawide 2560x1080)
-    if (maxDim >= 2300 || minDim >= 1350) {
-      return '2K';
-    }
-
-    // 1080p Full HD (Standard 1920x1080, Cinematic 1920x800)
-    if (maxDim >= 1700 || minDim >= 950) {
-      return '1080p';
-    }
-
-    // 720p HD (Standard 1280x720, Cinematic 1280x536)
-    if (maxDim >= 1100 || minDim >= 650) {
-      return '720p';
-    }
-
-    // 480p SD (Standard 854x480, 720x480, 640x480)
-    if (maxDim >= 750 || minDim >= 440) {
-      return '480p';
-    }
-
-    // 360p (Standard 640x360)
-    if (maxDim >= 540 || minDim >= 320) {
-      return '360p';
-    }
-
-    // 240p (Standard 426x240)
-    if (maxDim >= 380 || minDim >= 200) {
-      return '240p';
-    }
-
-    // 144p
-    return '144p';
-  }
+  if (w > 0 && h > 0) return getSourceResolutionLabel(w, h);
 
   // Fallback parsing from existing text like '2026p', '2160p', '1080p', '2K'
   return formatResolutionBadge(fallbackStr);
@@ -107,6 +66,9 @@ export function classifyResolution(width = 0, height = 0, fallbackStr = '') {
 export function formatResolutionBadge(resStr = '') {
   if (!resStr) return 'HD';
   const str = String(resStr).trim().toUpperCase();
+
+  const dimensions = str.match(/^(\d+)\s*[X×]\s*(\d+)/);
+  if (dimensions) return getSourceResolutionLabel(dimensions[1], dimensions[2]);
 
   if (str === '4K' || str === 'UHD' || str.includes('2160')) return '4K';
   if (str === '2K' || str === 'QHD' || str.includes('1440')) return '2K';
