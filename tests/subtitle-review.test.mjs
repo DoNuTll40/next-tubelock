@@ -53,6 +53,26 @@ test('kana equivalents need acoustic agreement and cannot alter numbers, negatio
   assert.deepEqual(verifiedCues({...group,spans:[]},[a],[b]),[]);
 });
 
+test('retain only a complete shared Japanese sentence at aligned #997 boundaries', () => {
+  const g = { target:15, language:'ja-JP',start:152864,end:155380,spans:[[152864,153792],[154144,154560],[155072,155380]] };
+  const a = cue(152874,155714,'気持ちいい。めっちゃ');
+  const b = cue(152854,155214,'気持ちいい。');
+  assert.deepEqual(verifiedCues(g,[a],[b]),[cue(152874,155214,b.text)]);
+  for(const other of [{...b,startMs:153400},{...b,text:'気持ちいい？'},{...b,text:'気持ちいいけど。'}]) {
+    assert.deepEqual(verifiedCues(g,[a],[other]),[]);
+  }
+  assert.deepEqual(verifiedCues({...g,language:'zh'},[a],[b]),[]);
+  const tail = { target:12, language:'ja-JP',start:132000,end:134144,spans:[[132000,134144]] };
+  const c=cue(132428,133788,'うしよう。どうしよう。'), d=cue(132598,133758,'ばいよ。どうしよう。');
+  assert.deepEqual(verifiedCues(tail,[c],[d]),[cue(132598,133758,'どうしよう。')]);
+  assert.deepEqual(verifiedCues(tail,[c],[{...d,text:'ばいよ。どうしようかな。'}]),[]);
+  const questions = { target:25, language:'ja-JP',start:273346,end:278946,spans:[[273346,278946]] };
+  const short=cue(275946,277026,'いける? 大丈夫?');
+  const long=cue(275336,277536,'丈夫? いける? いける? 大丈夫? ゆっくりでいいよ。');
+  assert.deepEqual(verifiedCues(questions,[short],[long]),[short]);
+  assert.deepEqual(verifiedCues(questions,[short],[{...long,text:'いける? 違う。 大丈夫?'}]),[]);
+});
+
 test('checkpoint survives quota interruption, stores rejection cause and raw evidence and reuses only identical audio', async () => {
   const calls = [];
   let durable;

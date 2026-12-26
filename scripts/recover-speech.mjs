@@ -65,6 +65,29 @@ function alternatives(cues) {
   return result;
 }
 
+// Recognise a complete, identically punctuated Japanese sentence even if one
+// encode attached the next phrase. Never infer timing by splitting proportionally.
+// Keep only the intersection of the two aligned utterance windows.
+function sharedSentence(a,b) {
+  if (Math.abs(a.startMs-b.startMs)>650 || Math.abs(a.endMs-b.endMs)>550 ||
+      Math.max(a.endMs-a.startMs,b.endMs-b.startMs)>3200) return null;
+  const sentences = text => text.normalize('NFKC').trim().split(/(?<=[。?!])/u).map(s=>s.trim());
+  const x=sentences(a.text), y=sentences(b.text);
+  // Two whole questions sometimes form one cue on one pass and sit inside
+  // a longer turn on the other. Require both consecutive boundaries verbatim.
+  for (const [short,long] of [[x,y],[y,x]]) {
+    if (short.length===2 && long.length>2 && short.every(s=>/^[\p{Script=Han}ぁ-ゖァ-ヺー]{3,}[。!?]$/u.test(s)) &&
+        long.some((s,i)=>s===short[0] && long[i+1]===short[1])) return short.join(' ');
+  }
+  if (Math.abs(a.startMs-b.startMs)>250) return null;
+  if (x.length>2 || y.length>2 || x.length+y.length<3) return null;
+  const complete = s => /^[\p{Script=Han}ぁ-ゖァ-ヺー]{4,}[。!?]$/u.test(s);
+  if (x[0]===y[0] && complete(x[0])) return x[0];
+  if (x.length===2 && y.length===2 && x[1]===y[1] && complete(x[1]) &&
+      Math.abs(a.endMs-b.endMs)<=200 && Math.max(a.endMs-a.startMs,b.endMs-b.startMs)<=1600) return x[1];
+  return null;
+}
+
 export function verifiedCues(group, first, second, reject = () => {}) {
   const result = [];
   const compare = group.target ? readingKey : normalize;
@@ -74,9 +97,17 @@ export function verifiedCues(group, first, second, reject = () => {}) {
     if (!/[\p{L}\p{N}]/u.test(key) || /^(.)\1{2,}$/u.test(key) ||
         (group.target && /^(.{2,})\1{2,}$/u.test(key))) { reject('repetition'); continue; }
     const matching = second.filter(other => compare(other.text) === key);
-    const match = matching.find(other =>
+    let match = matching.find(other =>
       Math.abs(other.startMs - cue.startMs) <= 650 &&
       Math.min(other.endMs, cue.endMs) - Math.max(other.startMs, cue.startMs) >= 160);
+    let text = cue.text;
+    if (!match && group.target && /^ja\b/i.test(group.language)) {
+      const aligned = second.filter(other=>sharedSentence(cue,other));
+      if (aligned.length===1) {
+        match = aligned[0];
+        text = sharedSentence(cue,match);
+      }
+    }
     if (!match) { reject(matching.length ? 'timing' : 'disagreement'); continue; }
     const startMs = Math.max(group.start, cue.startMs, match.startMs, result.at(-1)?.endMs ?? 0);
     const end = Math.min(group.end, cue.endMs, match.endMs);
@@ -84,7 +115,7 @@ export function verifiedCues(group, first, second, reject = () => {}) {
     const voiced = spans.reduce((sum, [a,b]) => sum + Math.min(end,b) - Math.max(startMs,a), 0);
     if (voiced < Math.max(240, (end - startMs) * 0.4)) { reject('insufficient-signal'); continue; }
     if (spans.some(([a], i) => i && a - spans[i-1][1] > 1000)) { reject('long-pause'); continue; }
-    result.push({ ...cue, startMs: Math.max(startMs, spans[0][0]),
+    result.push({ ...cue, text, startMs: Math.max(startMs, spans[0][0]),
       endMs: Math.min(end, spans.at(-1)[1] + 160) });
   }
   return result;
