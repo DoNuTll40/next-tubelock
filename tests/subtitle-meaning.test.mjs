@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { dialogueWindow } from '../scripts/subtitle-meaning.mjs';
 import assert from 'node:assert/strict';
 import { signature } from '../scripts/subtitle-progress.mjs';
 import { cuesToSrt } from '../src/lib/subtitleUtils.js';
@@ -7,6 +8,25 @@ import { auditMeaning, guardNewTranslation, guidePrompt, translationGuide, repai
 const lines=items=>items.map((text,i)=>({text,startMs:2000*i,endMs:2000*i+1800}));
 const audit=(ja,th,lang='ja')=>auditMeaning(lines(ja),lines(th),lang,'audio').rows;
 const stamp=(a,b)=>signature([a.startMs,a.endMs,a.text,b.text]);
+
+test('dialogue reaches the callback but stops at a long pause',()=>{
+  const a=lines(Array.from({length:14},(_,i)=>String(i)));
+  assert.deepEqual(dialogueWindow(a,0,1),a.slice(1,11).map(c=>c.text));
+  a[13].startMs+=8000;
+  assert.deepEqual(dialogueWindow(a,13,-1),[]);
+  assert.deepEqual(dialogueWindow(a,11,1),['12']);
+  assert.deepEqual(dialogueWindow(a,2,-1),['0','1']);
+});
+test('spoken guide is opt-in for old checkpoints and fluency stays advisory',()=>{
+  const a=lines(['そうか']);
+  const guide=translationGuide(a,'ja');
+  assert.match(guidePrompt(guide,a),/รับมุก/);
+  delete guide.spoken;
+  assert.doesNotMatch(guidePrompt(guide,a),/รับมุก/);
+  assert.ok(audit(['そうか'],['อ๋อ อย่างนี้นี่เอง'])[0].meaning.includes('fluency'));
+  assert.deepEqual(audit(['そうか'],['อ๋อ งี้เอง'])[0].meaning,[]);
+  assert.ok(audit(['a','b','c'],['“เอ”','“บี”','“ซี”'])[1].meaning.includes('fluency'));
+});
 const tracks=(a,b)=>[cuesToSrt(a),cuesToSrt(b)];
 function fixture(){
   const original=lines(['掃除てら。','はい。','ありがとう。']),thai=lines(['เลียทำความสะอาด','ค่ะ','ขอบคุณค่ะ']);

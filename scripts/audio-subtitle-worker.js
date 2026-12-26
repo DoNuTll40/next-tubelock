@@ -22,7 +22,7 @@ import { recoverSpeech, readGeneratedTrack, activityProbes, speechGaps } from '.
 import { joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes } from './subtitle-quality.mjs';
 import { targetsFrom, archiveName, checkTiming, cleanGloss, untranslated, protectCoverage, reviewSummary, summarizeIssues } from './subtitle-review.mjs';
 import { offlineReview } from './offline-subtitles.mjs';
-import { MEANING_VERSION, translationGuide, guidePrompt, recordMeaning, repairMeaning, guardNewTranslation } from './subtitle-meaning.mjs';
+import { MEANING_VERSION, translationGuide, guidePrompt, dialogueWindow, recordMeaning, repairMeaning, guardNewTranslation } from './subtitle-meaning.mjs';
 import {
   checkpointError, checkpointWriter, checkIntervals, identifyAudio, progressOf, signature, translateSaved,
 } from './subtitle-progress.mjs';
@@ -1478,13 +1478,14 @@ async function generateSubtitlesWithGemini(
       const after = allOriginalCues.indexOf(batch.at(-1)) + 1;
       const neighbours=checkpoint.guide && after-first!==batch.length ? batch.map(c=>{
         const i=allOriginalCues.indexOf(c);
+        if(checkpoint.guide.spoken) return [dialogueWindow(allOriginalCues,i,-1),dialogueWindow(allOriginalCues,i,1)];
         return [allOriginalCues[i-1]?.text,allOriginalCues[i+1]?.text];
       }) : null;
       return translateCuesToThaiWithGemini(batch, dominantLang.shortLabel || dominantLang.englishName,
         TRANSLATE_MODEL, customPrompt, {
           chunkInfo, logger, review, guardRequests:Boolean(targets), guide:checkpoint.guide, neighbours,
-          before: allOriginalCues.slice(Math.max(0, first - 2), first).map(c => c.text),
-          after: allOriginalCues.slice(after, after + 2).map(c => c.text),
+          before: checkpoint.guide?.spoken ? dialogueWindow(allOriginalCues,first,-1) : allOriginalCues.slice(Math.max(0, first - 2), first).map(c => c.text),
+          after: checkpoint.guide?.spoken ? dialogueWindow(allOriginalCues,after-1,1) : allOriginalCues.slice(after, after + 2).map(c => c.text),
         });
     },
   });

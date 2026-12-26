@@ -471,7 +471,7 @@ export default function StudioSubtitlesTab({
                 fragment:'อาจถอดคำไม่ครบ', particle:'ตรวจคำช่วย', boundary:'ตรวจรอยต่อประโยค',
                 'split-word':'คำอาจแยกข้ามคิว', listen:'ฟังเสียงต้นฉบับซ้ำ', action:'อาจเพิ่มการกระทำ',
                 question:'ตรวจประโยคคำถาม', negative:'ตรวจคำปฏิเสธ', speaker:'ตรวจผู้พูด',
-                number:'ตรวจตัวเลข', term:'ตรวจศัพท์เฉพาะ', consistency:'คำเดิมแปลต่างกัน',
+                number:'ตรวจตัวเลข', term:'ตรวจศัพท์เฉพาะ', consistency:'คำเดิมแปลต่างกัน', fluency:'ทวนสำนวนภาษาพูด',
               })[reason] || reason).join(' · ')}</li>
             ))}
           </ul>

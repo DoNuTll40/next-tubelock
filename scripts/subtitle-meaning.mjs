@@ -53,13 +53,30 @@ export function translationGuide(source,lang) {
   const glossary=(terms[lang]||[]).filter(([term])=>text.includes(normalize(term)));
   const checks=source.map((c,i)=>({at:c.startMs,issues:sourceChecks(source,i,lang)}))
     .filter(q=>q.issues.length);
-  return {glossary,checks};
+  return {glossary,checks,spoken:1};
+}
+
+// Bound the extra context at long pauses and avoid repeating whole batches.
+export function dialogueWindow(source,index,direction) {
+  const lines=[];
+  for(let i=index+direction;source[i] && lines.length<10;i+=direction) {
+    const left=source[Math.min(i,i-direction)],right=source[Math.max(i,i-direction)];
+    if(right.startMs-left.endMs>6000 || Math.abs(source[index].startMs-source[i].startMs)>30000) break;
+    lines.push(source[i].text);
+  }
+  return direction<0 ? lines.reverse() : lines;
 }
 
 export function guidePrompt(guide,items) {
   if (!guide) return '';
   const times=new Set(items.map(c=>c.startMs));
   return [
+    ...(guide.spoken ? [
+      'อ่านบททั้งช่วงและบริบทก่อนแปล แยกคนถาม คนตอบ และคนพูดแทรกจากป้ายและบทสนทนา รักษาน้ำเสียง ความสนิท สรรพนามและคำลงท้ายของแต่ละคนตามหลักฐาน',
+      'ใช้ภาษาไทยที่พูดกันจริง เรียงคำใหม่ตามจังหวะไทย ละประธานที่เข้าใจกันได้ คงอารมณ์ คำลังเล คำย้ำและระดับความสุภาพ ถ้าเสียงตอบรับสั้นให้ดูว่ารับคำ เห็นด้วย หรือเพิ่งเข้าใจ',
+      'ศัพท์ด้านล่างเป็นแนวความหมาย เลือกสำนวนตามฉาก อย่าแปลทับคำ รักษาคำตั้งมุกและจังหวะรับมุกหรือทวนคำ ห้ามแต่งมุกหรือใส่อัญประกาศครอบศัพท์ทุกครั้ง',
+      'ก่อนตอบให้อ่านไทยต่อกันเป็นบทสนทนาในใจ ปรับคำแข็งและคำแปลติดรูปประโยคต้นฉบับ เช่น ถ้าพูดกันเอง อ๋อ อย่างนี้นี่เอง อาจใช้ อ๋อ งี้เอง ตรวจความหมายซ้ำ คงขอบเขตแต่ละ id และส่งเฉพาะผลแปล',
+    ] : []),
     'ตรวจต้นฉบับกับคำแปลทีละคิว รักษาคำถาม คำปฏิเสธ ตัวเลข และผู้พูด ห้ามเดาเพศหรือเติมกริยาที่ต้นฉบับไม่มี',
     'คำที่พูดถึงการทำความสะอาดไม่ได้ระบุวิธี ห้ามเติมว่าเลียหรือดูดเอง อย่านำคำของผู้พูดอีกคนมาต่อกัน',
     'ใช้ความหมายและระดับภาษาสม่ำเสมอเมื่อบริบทตรงกัน ศัพท์ประกอบการแปล '+JSON.stringify(guide.glossary),
@@ -104,10 +121,14 @@ export function auditMeaning(source,thai,lang,audioId,cache={},notes={}) {
   const rows=source.map((a,i)=>{
     const b=thai[i], variants=glossary.get(plain(a.text))||[];
     const context=source.slice(Math.max(0,i-2),i+3).map((c,j)=>pair(c,thai[Math.max(0,i-2)+j]));
-    const key=signature([MEANING_VERSION,audioId,lang,pair(a,b),context,source[i+3]?.text,variants,notes[i+1]]);
+    const key=signature([MEANING_VERSION,'spoken-v1',audioId,lang,pair(a,b),context,source[i+3]?.text,variants,notes[i+1]]);
     if (cache[key]) reused++;
     else {
       const original=sourceChecks(source,i,lang), meaning=compare(a,b,lang);
+      const spoken=plain(b.text);
+      if (/^(?:อ๋อ *)?อย่างนี้นี่เอง$|^ถือโอกาส.+ไปด้วย$|แบบว่า มากเลย$/u.test(spoken) ||
+        (/[“”]/u.test(spoken) && context.filter(row=>/[“”]/u.test(row[3])).length>=3))
+        meaning.push('fluency');
       if (variants.length) meaning.push('consistency');
       if (notes[i+1]) original.push('listen');
       cache[key]={original,meaning};
