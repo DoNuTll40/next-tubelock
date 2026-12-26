@@ -166,6 +166,23 @@ test('repair replaces only confirmed fragments, gaps preserves both tracks and s
   }
 });
 
+test('repair translates a joined word only, preserving other Thai cues and upload resume', async () => {
+  const f = fixture();
+  f.vad = [[4423,5024],[6854,7968],[10000,11000]];
+  const original = ['気持','ちいい。','はい。'].map((text,i) => ({
+    startMs:f.vad[i][0],endMs:f.vad[i][1],text,
+  }));
+  const thai = ['ความ','รู้สึก','ค่ะ'].map((text,i) => ({...original[i],text}));
+  f.existing = {original,thai,tracks:[{lang:'ja'},{lang:'th'}],repair:true};
+  const result = await f.start('','ja');
+  assert.equal(result.quality.joinedWords,1);
+  assert.equal(result.totalCues,2);
+  assert.ok(result.thaiSrt.trimEnd().endsWith('ค่ะ'));
+  assert.equal(f.run.meta.translatedCues,1);
+  assert.deepEqual(await f.start('','ja'),result);
+  assert.deepEqual(f.calls,['vad','translate']);
+});
+
 test('changed language, prompt, audio, identity, missing cues and invalid timing preserve the original file', async () => {
   const f = fixture();
   await f.start('first');

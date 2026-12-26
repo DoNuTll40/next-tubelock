@@ -40,6 +40,35 @@ export function reconcileRepairs(original, candidates, language, repair) {
 }
 
 const segmenter = new Intl.Segmenter('th', { granularity: 'word' });
+const japanese = new Intl.Segmenter('ja', { granularity: 'word' });
+
+// Only join two entire pieces of a single dictionary word. Run after audio
+// recovery so any intervening verified utterance remains a hard boundary.
+export function joinJapaneseWords(cues, language) {
+  const result = [];
+  const pairs = [];
+  if (language !== 'ja') return { cues, pairs };
+  for (let i = 0; i < cues.length; i++) {
+    const a = cues[i], b = cues[i+1];
+    if (b && b.startMs >= a.endMs && b.startMs - a.endMs <= 2000 &&
+        b.endMs - a.startMs <= 5000 && /^[\p{Script=Han}ぁ-ゖァ-ヺー]+$/u.test(a.text) &&
+        /^[ぁ-ゖァ-ヺー]+[。！？!?…]*$/.test(b.text)) {
+      const text = a.text + b.text;
+      const bare = text.replace(/[。！？!?…]+$/, '');
+      const words = [...japanese.segment(bare)];
+      if (words.length === 1 && words[0].isWordLike && bare.length >= 3 &&
+          !/^(?:あ|う|え|ん|はい|いい|そう|ね|よ|いや|うん)$/.test(a.text)) {
+        pairs.push(i);
+        result.push({ ...a, endMs: b.endMs, text });
+        i++;
+        continue;
+      }
+    }
+    result.push(a);
+  }
+  return { cues: result, pairs };
+}
+
 export function splitThaiIndexes(source, thai, language) {
   const indexes = new Set();
   for (let i = 1; i < source.length; i++) {

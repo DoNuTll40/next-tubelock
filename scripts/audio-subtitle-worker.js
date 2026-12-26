@@ -19,7 +19,7 @@ import { neon } from '@neondatabase/serverless';
 import { canReuseSubtitleAudio, prepareSubtitleAudio, sliceAudioToMp3Chunk } from './asr-audio.mjs';
 import { detectSpeech, speechChunks, alignSpeech } from './speech-windows.mjs';
 import { recoverSpeech, readGeneratedTrack, activityProbes, speechGaps } from './recover-speech.mjs';
-import { reconcileRepairs, reviewTracks, splitThaiIndexes } from './subtitle-quality.mjs';
+import { joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes } from './subtitle-quality.mjs';
 import {
   checkpointError, checkpointWriter, checkIntervals, identifyAudio, progressOf, signature, translateSaved,
 } from './subtitle-progress.mjs';
@@ -1290,13 +1290,16 @@ async function generateSubtitlesWithGemini(
   });
   const { kept, added: recovered, removed } = reconcileRepairs(firstPass, candidates, langCode, repair);
   const merge = (base, additions) => [...base, ...additions].sort((a,b) => a.startMs - b.startMs);
-  const allOriginalCues = merge(kept, recovered);
+  const verified = merge(kept, recovered);
+  // Never change the cue list under a saved translation batch.
+  checkpoint.joinWords ??= repair && !checkpoint.translation;
+  const { cues: allOriginalCues, pairs } = joinJapaneseWords(verified, checkpoint.joinWords ? langCode : '');
   const qualityOf = async (source, thai, editable) => {
     const unconfirmed = speechGaps(intervals, source, durationMs);
     const windows = probes.concat(unconfirmed).sort((a,b) => a.start-b.start);
     const quality = reviewTracks(source, thai, durationMs, dominantLang.code, windows, new Set(editable));
     await logger.log(`ตรวจคุณภาพซับ • ตรวจคลื่นเสียงพบ ${probes.length} ช่วง • แทนที่ ${removed.size} คิว • ควรตรวจด้วยตนเอง ${quality.count} จุด`, { toDb: true });
-    return { ...quality, replaced: removed.size, activityGroups: probes.length };
+    return { ...quality, replaced: removed.size, joinedWords: pairs.length, activityGroups: probes.length };
   };
   const chunkLangVotes = [];
   const usedTranscribeModel = TRANSCRIBE_MODEL;
@@ -1346,8 +1349,12 @@ async function generateSubtitlesWithGemini(
   const mergedOriginalSrt = cuesToSrt(displayOriginalCues);
 
   const retranslate = existing?.repair ? splitThaiIndexes(firstPass, existing.thai, langCode) : new Set();
-  const retainedThai = existing?.thai.filter((_,i) => !removed.has(i) && !retranslate.has(i)) || [];
-  const pending = existing ? merge(firstPass.filter((_,i) => retranslate.has(i) && !removed.has(i)), recovered) : allOriginalCues;
+  const unchanged = new Map();
+  if (existing) firstPass.forEach((cue,i) => {
+    if (!retranslate.has(i)) unchanged.set(cue,existing.thai[i]);
+  });
+  const retainedThai = allOriginalCues.filter(c => unchanged.has(c)).map(c => unchanged.get(c));
+  const pending = allOriginalCues.filter(c => !unchanged.has(c));
   const translated = await translateSaved({
     checkpoint, pending, context: allOriginalCues, model: TRANSLATE_MODEL, language: dominantLang.code,
     prompt: [SUBTITLE_THAI_TRANSLATE_PROMPT, customPrompt, ...(review ? ['timed-review-v1'] : [])], concurrency: TRANSLATE_CONCURRENCY, save, logger,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activityProbes, recoveryPlan, recoverGroup } from '../scripts/recover-speech.mjs';
-import { reconcileRepairs, reviewTracks, splitThaiIndexes, suspectAt } from '../scripts/subtitle-quality.mjs';
+import { joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes, suspectAt } from '../scripts/subtitle-quality.mjs';
 
 const cue = (startMs,endMs,text) => ({startMs,endMs,text});
 const source = [
@@ -62,6 +62,19 @@ test('probe budget, window length, short clips and silence', () => {
   assert.ok(windows.every(g=>g.end-g.start <= 24000));
   assert.equal(recoveryPlan([],[],3600000,'en',false,windows).length,24);
   assert.deepEqual(activityProbes([[0,5000]],[[0,5000]],[],5000),[]);
+});
+
+test('join only one Japanese dictionary word within the cue limit, without bridging other speech', () => {
+  const a = cue(4423,5024,'気持'), b = cue(6854,7968,'ちいい。');
+  const c = cue(183540,185040,'初'), d = cue(186500,188000,'めて。');
+  assert.deepEqual(joinJapaneseWords([a,b,c,d],'ja'), {
+    cues:[cue(4423,7968,'気持ちいい。'),cue(183540,188000,'初めて。')], pairs:[0,2],
+  });
+  for (const list of [
+    [a,cue(5100,6200,'はい。'),b], [a,{...b,endMs:10000}], [a,{...b,startMs:7500}],
+    [{...a,text:'[M] 気持'},b], [a,{...b,text:'ちいい。はい'}], source,
+  ]) assert.deepEqual(joinJapaneseWords(list,'ja').cues,list);
+  assert.deepEqual(joinJapaneseWords([a,b],'zh').cues,[a,b]);
 });
 
 test('publication rejects out of bounds, overlapping or desynchronized cues', () => {
