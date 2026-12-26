@@ -63,7 +63,7 @@ export function checkpointWriter(checkpoint, upload, confirmed) {
 // Preserve split boundaries and completed sub-batches, including out-of-order
 // results. Stop scheduling on failure, then drain work already in flight.
 export async function translateSaved({ checkpoint, pending, context, model, language, prompt,
-  concurrency, translate, save, logger, batchSize = 65 }) {
+  concurrency, translate, save, logger, batchSize = 65, guardRequests = false }) {
   const key = signature([model, language, prompt, pending, context, batchSize]);
   const state = checkpoint.translation ??= {
     key, texts: Array(pending.length).fill(null), splits: {}, done: 0, total: Math.ceil(pending.length / batchSize),
@@ -84,6 +84,12 @@ export async function translateSaved({ checkpoint, pending, context, model, lang
     if (!state.splits[id]) {
       if (state.texts.slice(start, end).some(Boolean)) throw checkpointError('ข้อมูลการแบ่งชุดแปลไม่ครบ');
       let result;
+      if (guardRequests) {
+        state.inflight ??= {};
+        if (state.inflight[id]) throw checkpointError('ยังไม่ทราบผลแปลชุดเดิม หยุดก่อนใช้โควตาซ้ำ');
+        state.inflight[id]=true;
+        await save('translate');
+      }
       try {
         result = await translate(pending.slice(start, end), label);
         if (!validCues(result) || result.length !== end - start ||
@@ -91,12 +97,21 @@ export async function translateSaved({ checkpoint, pending, context, model, lang
           throw Error('จำนวนคิวหรือเวลาแปลไม่ตรงกัน');
         }
       } catch (err) {
+        if (guardRequests) {
+          if (err.httpStatus===429) {
+            delete state.inflight[id];
+            await save('translate');
+          }
+          // A timeout may have been charged. Do not split or replay it.
+          throw err;
+        }
         if (err.isDailyQuotaExceeded || err.httpStatus || err.code?.startsWith('CHECKPOINT_') ||
             depth >= 2 || end - start < 2) throw err;
         state.splits[id] = true;
         await save('translate');
       }
       if (result && !state.splits[id]) {
+        if (guardRequests) delete state.inflight[id];
         result.forEach((cue, i) => { state.texts[start + i] = cue.text; });
         state.done = count();
         await save('translate');

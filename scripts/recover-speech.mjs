@@ -123,7 +123,7 @@ export function verifiedCues(group, first, second, reject = () => {}) {
 
 // Require agreement across distinct encodes. A blank response or a partial
 // match on the initial pair is not enough to give up on a voiced gap.
-export async function recoverGroup(group, listen, report = () => {}, accepted = [], reject = () => {}) {
+export async function recoverGroup(group, listen, report = () => {}, accepted = [], reject = () => {}, cacheOnly = false) {
   const attempts = [];
   const settings = group.target ? [[0,360],[9,850]] : group.probe ? [[6, 900], [18, 1500]] :
     group.repair ? [[8, 1200], [18, 1800], [12, 700]] :
@@ -133,7 +133,7 @@ export async function recoverGroup(group, listen, report = () => {}, accepted = 
     const current = await listen(group, gain, padding);
     if (!current.length) {
       reject('empty');
-      if (group.target) break; // Two votes are impossible, do not buy a second empty vote.
+      if (group.target && !cacheOnly) break; // An archived second vote is free.
     }
     for (const previous of attempts) {
       const confirmed = verifiedCues(group, previous, current, reject);
@@ -194,11 +194,39 @@ export function recoveryPlan(intervals, cues, durationMs, language, repair, prob
   return groups.concat(selected).sort((a,b) => a.start-b.start);
 }
 
+// Index original responses, including empty ones. Never turn an assembled
+// range into another independent observation or reuse a different gain.
+export function evidenceIndex(checkpoint, language) {
+  const byGain = new Map();
+  for (const [id,row] of Object.entries(checkpoint.audit.requests)) {
+    const {start,end,gain}=row;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end<=start ||
+        id!==signature([checkpoint.audioId,checkpoint.model,language,start,end,gain])) continue;
+    if (!byGain.has(gain)) byGain.set(gain,[]);
+    byGain.get(gain).push({...row,id});
+  }
+  for (const rows of byGain.values()) rows.sort((a,b)=>a.start-b.start || b.end-a.end);
+  return (start,end,gain)=>{
+    const rows = (byGain.get(gain)||[]).filter(r=>r.start<end && r.end>start);
+    let cursor=start;
+    const cues=new Map(), ids=[];
+    for (const row of rows) {
+      if (row.start<=cursor) cursor=Math.max(cursor,row.end);
+      ids.push(row.id);
+      for (const c of row.cues) {
+        if (c.startMs<end && c.endMs>start) cues.set(signature([c.startMs,c.endMs,c.text]),c);
+      }
+    }
+    return { ids, complete:cursor>=end, cues:[...cues.values()].sort((a,b)=>a.startMs-b.startMs) };
+  };
+}
+
 export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger,
-  checkpoint = {}, save = async () => {}, listenOverride, repair = false, probes = [], targets }) {
+  checkpoint = {}, save = async () => {}, listenOverride, repair = false, probes = [], targets, cacheOnly = false }) {
+  if (cacheOnly && !targets) throw checkpointError('ต้องระบุช่วงซ่อมสำหรับโหมดออฟไลน์');
   const groups = targets ? reviewGroups(targets,intervals,checkpoint.activity,cues,durationMs,languageCode) :
     recoveryPlan(intervals,cues,durationMs,languageCode,repair,probes);
-  const key = signature([groups, cues, languageCode]);
+  const key = signature([groups, cues, languageCode, ...(cacheOnly ? ['offline'] : [])]);
   const state = checkpoint.recovery ??= { key, total: groups.length, done: 0, cues: [], attempts: {} };
   const audit = checkpoint.audit ??= { requests:{}, decisions:[] };
   if (state.key !== key || state.total !== groups.length || !Number.isInteger(state.done) ||
@@ -208,6 +236,7 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
       !Object.values(audit.requests).every(entry => validCues(entry?.cues))) {
     throw checkpointError('ช่วงตรวจเสียงที่บันทึกไว้ไม่ตรงกับซับต้นฉบับ');
   }
+  const lookup = targets && evidenceIndex(checkpoint,languageCode);
   function bounds(group, padding) {
     const start = Math.max(group.repair ? 0 : group.left, group.start - padding);
     const end = Math.min(group.repair ? durationMs : group.right, group.end + padding);
@@ -241,19 +270,49 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
       const id = gain + '-' + padding;
       const {start,end} = bounds(g,padding);
       const token = signature([checkpoint.audioId, checkpoint.model, languageCode, start, end, gain]);
-      requests.push(token);
-      if (!state.attempts[id]) {
-        state.attempts[id] = audit.requests[token]?.cues ?? await (listenOverride || listen)(g, gain, padding);
-        audit.requests[token] = {start,end,gain,cues:state.attempts[id]};
+      let result = state.attempts[id] ?? audit.requests[token]?.cues;
+      if (!result && lookup) {
+        const hit = lookup(start,end,gain);
+        // A re-cut may include just the tail of an old 0 dB transcript.
+        // Never buy a whole boosted pass for a partially cached range:
+        // partial evidence remains available for local confirmation.
+        if (hit.complete || cacheOnly || (gain===9 && hit.ids.length && requests.length &&
+            !state.attempts['0-360'])) {
+          requests.push(...hit.ids);
+          if (!hit.complete) reject('uncached');
+          result=hit.cues;
+        }
+      }
+      if (!result) {
+        if (cacheOnly) throw checkpointError('ห้ามส่งคำขอในโหมดออฟไลน์');
+        if (targets) {
+          if (audit.inflight) throw checkpointError('ยังไม่ทราบผลคำขอเดิม หยุดก่อนใช้โควตาซ้ำ');
+          audit.inflight=token;
+          await save('recovery');
+        }
+        try {
+          result=await (listenOverride || listen)(g,gain,padding);
+          if (!validCues(result)) throw checkpointError('ข้อมูลถอดเสียงไม่ถูกต้อง');
+        } catch (error) {
+          if (targets && error.httpStatus===429) {
+            delete audit.inflight;
+            await save('recovery');
+          }
+          throw error;
+        }
+        delete audit.inflight;
+        state.attempts[id]=result;
+        audit.requests[token]={start,end,gain,cues:result};
         await save('recovery');
       }
-      audit.requests[token] ??= {start,end,gain,cues:state.attempts[id]};
-      return state.attempts[id].filter(c => {
+      if (state.attempts[id]) audit.requests[token] ??= {start,end,gain,cues:result};
+      if (audit.requests[token]) requests.push(token);
+      return result.filter(c => {
         if (repair && fragment(c,languageCode)) { reject('fragment'); return false; }
         if (targets && (c.startMs >= g.end || c.endMs <= g.start)) { reject('context-only'); return false; }
         return true;
       });
-    }, undefined, [], reject);
+    }, undefined, [], reject, cacheOnly);
     audit.decisions.push({ group, requests, reasons, verified });
     state.cues.push(...verified);
     state.done++;

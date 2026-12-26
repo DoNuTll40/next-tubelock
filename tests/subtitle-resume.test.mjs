@@ -9,6 +9,7 @@ import { speechChunks, alignSpeech } from '../scripts/speech-windows.mjs';
 import { recoverSpeech, activityProbes, speechGaps } from '../scripts/recover-speech.mjs';
 import * as quality from '../scripts/subtitle-quality.mjs';
 import * as review from '../scripts/subtitle-review.mjs';
+import { offlineReview } from '../scripts/offline-subtitles.mjs';
 import { TRANSCRIBE_MODEL, throttleInterjectionStreaks, transcribeWithAutoSplit } from '../scripts/gemini-transcribe.js';
 import { cuesToSrt, fitGeneratedCueTiming } from '../src/lib/subtitleUtils.js';
 
@@ -39,7 +40,7 @@ function fixture() {
   const f = { calls: [], writes: [], prompts: [], run: {}, vad: intervals, mode: 'resume', audioId: 'mp3' };
   f.start = async (prompt = '', language = 'en') => {
     const deps = {
-      ...cp, ...progress, ...quality, ...review, activityProbes, speechGaps, speechChunks, alignSpeech, throttleInterjectionStreaks, fitGeneratedCueTiming, cuesToSrt,
+      ...cp, ...progress, ...quality, ...review, offlineReview, process:{env:{}}, activityProbes, speechGaps, speechChunks, alignSpeech, throttleInterjectionStreaks, fitGeneratedCueTiming, cuesToSrt,
       TRANSCRIBE_MODEL, ASR_CHUNK_SECONDS: 180, GEMINI_API_KEY: 'test', TRANSLATE_MODEL: 'translator',
       SUBTITLE_THAI_TRANSLATE_PROMPT: 'base', TRANSLATE_CONCURRENCY: 3, RESUME_MODE: f.mode,
       formatDurationShort: String, stripSpeakerTags: String, localizeThaiSpeakerTags: String,
@@ -200,6 +201,21 @@ test('targeted repair keeps other cues, handles the Thai gloss and resumes witho
   assert.equal(f.run.archive.data.audit.decisions.length,1);
   assert.deepEqual(await f.start('','ja'),result);
   assert.deepEqual(f.calls,['vad','gain0','gain9','gain9','translate']);
+});
+
+test('worker offline mode replays an upload checkpoint without ASR or translation even with an empty archive',async()=>{
+  const f=fixture();
+  const targets=[{kind:'activity',startMs:20000,endMs:21500}];
+  f.existing={original:[cue(0),cue(2)],thai:[{...cue(0),text:'เริ่ม'},{...cue(2),text:'จบ'}],
+    tracks:[{lang:'ja'},{lang:'th'}],targets,offline:true,prior:{count:1,issues:targets}};
+  const result=await f.start('','ja');
+  assert.equal(result.quality.offline.checked,1);
+  assert.equal(result.quality.offline.providerRequests,0);
+  assert.equal(f.run.meta.offline,true);
+  assert.equal(f.run.meta.phase,'upload');
+  assert.deepEqual(await f.start('','ja'),result);
+  assert.deepEqual(f.calls,['vad']);
+  assert.equal(f.run.archive.data.audit.decisions.length,1);
 });
 
 test('only untranslated lines are rechecked, persisted and skipped during publication resume', async () => {

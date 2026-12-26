@@ -68,7 +68,7 @@ const tooFast = (a,b) => Math.max(cueDisplayUnits(a.text),cueDisplayUnits(b.text
 
 // Extend severely truncated lines only along detected speech and only within
 // an available gap. Keep the same start and never steal time from a neighbour.
-export function checkTiming(source, thai, intervals, durationMs, editable, activity = []) {
+export function checkTiming(source, thai, intervals, durationMs, editable, activity = [], reviewSpeed = false) {
   const issues = [], changes = [];
   let cursor = 0, acoustic = 0;
   source.forEach((c,i) => {
@@ -85,6 +85,13 @@ export function checkTiming(source, thai, intervals, durationMs, editable, activ
       for (let j=cursor; j<intervals.length && intervals[j][0]<limit; j++) {
         if (intervals[j][0]-end > 1000) break;
         end = Math.max(end,Math.min(limit,intervals[j][1]));
+      }
+      // A short reading tail is safe in a verified gap. Never absorb the next
+      // utterance merely because its cue has not yet been transcribed.
+      if (reviewSpeed) {
+        const nextSignal = [...intervals,...activity].reduce((min,[a]) =>
+          a>=c.endMs ? Math.min(min,a) : min,limit);
+        end=Math.min(limit,nextSignal,c.endMs+500);
       }
       if (end-c.endMs >= 160) {
         changes.push({ startMs:start, previousEndMs:c.endMs, endMs:end });
@@ -134,4 +141,25 @@ export function reviewSummary(targets, source) {
     const coveredMs = source.reduce((ms,c)=>ms+Math.max(0,Math.min(endMs,c.endMs)-Math.max(startMs,c.startMs)),0);
     return { target:i+1, startMs,endMs,coveredMs };
   });
+}
+
+// Preserve the first warning's ID across splits. A single new line may
+// increase the number of fragments without creating another missing phrase.
+export function summarizeIssues(quality, prior) {
+  const roots = (prior?.roots ?? prior?.reviewed ?? []).map(({target,startMs,endMs}) =>
+    ({target,startMs,endMs}));
+  let next = Math.max(0,...roots.map(r=>r.target))+1;
+  const counts = {}, open = new Set();
+  for (const issue of quality.issues) {
+    counts[issue.kind]=(counts[issue.kind]||0)+1;
+    if (issue.kind!=='activity') continue;
+    let root=roots.find(r=>r.startMs<=issue.startMs && r.endMs>=issue.endMs);
+    if (!root) {
+      root={target:next++,startMs:issue.startMs,endMs:issue.endMs};
+      roots.push(root);
+    }
+    issue.target=root.target;
+    open.add(root.target);
+  }
+  return Object.assign(quality,{roots,counts,openTargets:open.size});
 }
