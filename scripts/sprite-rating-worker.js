@@ -17,7 +17,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { neon } from '@neondatabase/serverless';
 import { EVALUATED_RATING_STATUSES } from '../src/lib/ratingStatus.js';
-import { CONTENT_WARNING_LABELS, normalizeContentWarnings } from '../src/lib/contentWarnings.mjs';
+import { analyzeGrid, compareRating } from './vision-rating.mjs';
 import { renderVisionSpriteHeader, restoreVisionSpriteFrames } from './vision-sprite-header.mjs';
 import {
   ensureWorkerLogsColumn,
@@ -46,13 +46,6 @@ const AZURE_CLIENT_SECRET = (process.env.AZURE_CLIENT_SECRET || '').replace(/['"
 let ONEDRIVE_USER_ID = (process.env.ONEDRIVE_USER_ID || '').replace(/['"]/g, '').trim();
 ONEDRIVE_USER_ID = ONEDRIVE_USER_ID.replace('@donuttll40.', '@donutll40.');
 
-const GEMINI_API_KEY = (
-  process.env.GEMINI_API_KEY ||
-  process.env.GOOGLE_AI_API_KEY ||
-  process.env.GOOGLE_API_KEY ||
-  ''
-).replace(/['"]/g, '').trim();
-
 if (!VIDEO_ID) {
   console.error('❌ Missing required parameter: VIDEO_ID');
   process.exit(1);
@@ -64,26 +57,6 @@ if (!DATABASE_URL || !AZURE_TENANT_ID || !AZURE_CLIENT_ID || !AZURE_CLIENT_SECRE
 }
 
 const sql = neon(DATABASE_URL);
-
-const RATING_SEVERITY = {
-  all: 0,
-  '13+': 1,
-  '15+': 2,
-  '16+': 3,
-  '18+': 4,
-  '20+': 5,
-  mature: 6,
-};
-
-const RATING_LABELS = {
-  all: 'ทั่วไป (All Ages)',
-  '13+': 'วัยรุ่น (13+)',
-  '15+': '15 ปีขึ้นไป (15+)',
-  '16+': '16 ปีขึ้นไป (16+)',
-  '18+': 'ผู้ใหญ่ (18+)',
-  '20+': '20 ปีขึ้นไป (20+)',
-  mature: 'เนื้อหาสำหรับผู้ใหญ่ (Mature)',
-};
 
 async function ensureSpriteRatingColumns() {
   try {
@@ -253,220 +226,6 @@ function probeVideoMetadata(videoPath) {
     });
     proc.on('error', () => resolve({}));
   });
-}
-
-async function analyzeSpriteWithGeminiVision(spriteImagePath, videoTitle, userRating, logger = null) {
-  const log = async (msg, opts) => {
-    if (logger) await logger.log(msg, opts);
-    else console.log(msg);
-  };
-  if (!GEMINI_API_KEY) {
-    throw new Error('ไม่ได้ตั้งค่า GEMINI_API_KEY ในระบบ Environment / GitHub Secrets');
-  }
-
-  const imageBuffer = await fs.promises.readFile(spriteImagePath);
-  const imageKb = Math.max(1, Math.round(imageBuffer.length / 1024));
-  const base64Image = imageBuffer.toString('base64');
-
-  const isAutoMode = !userRating || userRating === 'auto';
-  const prompt = `คุณคือระบบ AI Content Moderation & Rating Inspector สำหรับแพลตฟอร์มวิดีโอ TubeLock
-ภาพที่แนบมานี้คือ Detailed Sprite Sheet Grid (ตาราง 5x5 รวม 25 เฟรมความละเอียดสูง) ที่ดึงมาจากตลอดความยาวของวิดีโอชื่อ: "${videoTitle || 'Untitled'}"
-${isAutoMode ? 'ผู้ใช้งานเลือกโหมด: ให้ AI ประเมินและกำหนดเรตเนื้อหาให้อัตโนมัติ' : `ผู้ใช้งานได้เลือกเรตเนื้อหาไว้เป็น: "${userRating.toUpperCase()}" (${RATING_LABELS[userRating] || userRating})`}
-
-เกณฑ์เรตเนื้อหาภายใน TubeLock:
-- "all": ทั่วไป (All Ages) - ไม่มีเนื้อหารุนแรง เพศ ภาพโป๊เปลือย หรือสิ่งผิดกฎหมาย เหมาะสำหรับทุกวัย
-- "13+": วัยรุ่น (13+) - มีฉากต่อสู้แอ็กชัน เกมยิงปืน หรือความรุนแรงระดับแฟนตาซี ไม่โป๊เปลือย
-- "15+": 15 ปีขึ้นไป - มีฉากต่อสู้หรือยิงกันแบบสมจริง เห็นเลือดได้บ้าง แต่ไม่เน้นภาพบาดแผลสยดสยอง
-- "18+": ผู้ใหญ่ (18+) - มีเนื้อหาสำหรับผู้ใหญ่ การแต่งกายวาบหวาม วับๆ แวมๆ บิกินี่ ฉากวาบหวามในอ่างน้ำ ความรุนแรง หรือพฤติกรรมเสี่ยง
-  สำหรับความรุนแรง ให้ใช้ "18+" เมื่อเห็นเลือดมาก ภาพบาดแผลรุนแรง หรือภาพสยดสยองชัดเจน
-- "20+": 20 ปีขึ้นไป - เนื้อหาที่มีความรุนแรงหรือประเด็นสำหรับผู้ใหญ่ระดับสูงกว่าช่วง 18+
-- "mature": สำหรับผู้ใหญ่ (Mature) - พบภาพเปลือยที่เห็นอวัยวะสงวนชัดเจน หรือกิจกรรมทางเพศแบบโจ่งแจ้ง แม้พบเพียงเฟรมเดียว ให้ระบุ nudity หรือ explicit_sexual_content ตามหลักฐาน
-- ฉากรุนแรงหรือเลือดอย่างเดียวให้จัดตามเกณฑ์ 13+, 15+, 18+ หรือ 20+ ตามระดับ ฉากล่อแหลมหรือเครื่องแต่งกายเปิดเผยที่ไม่มีภาพเปลือยชัดเจนให้ประเมินเป็น 18+ ตามความเหมาะสม
-
-กรุณาตรวจสอบทั้ง 25 เฟรมอย่างละเอียด แล้วตอบกลับเป็น JSON เท่านั้น (ห้ามครอบด้วย markdown):
-contentWarnings คือรายการรหัสคำเตือนสำหรับผู้ชม เลือกเฉพาะรหัสที่มีหลักฐานจากภาพหรือข้อความที่อ่านได้ในเฟรม ใช้ [] เมื่อไม่พบหลักฐาน
-รหัสที่ใช้ได้: ${Object.entries(CONTENT_WARNING_LABELS).map(([code, label]) => `${code} (${label})`).join(', ')}
-เลือก mild_violence หรือ violence ตามความรุนแรงอย่างใดอย่างหนึ่ง ภาพนิ่งยืนยันความถี่ของแสงกะพริบไม่ได้ ใช้ flashing_lights เฉพาะเมื่อมีข้อความเตือนเรื่องแสงในเฟรม และใช้ profanity เมื่อมีคำหยาบที่อ่านได้ในเฟรม
-{
-  "suggestedRating": "all" | "13+" | "15+" | "18+" | "20+" | "mature",
-  "safetyScores": [
-    { "name": "Sexual Content", "status": "SAFE (Negligible)" | "LOW" | "MEDIUM" | "HIGH" },
-    { "name": "Violence / Gore", "status": "SAFE (Negligible)" | "LOW" | "MEDIUM" | "HIGH" },
-    { "name": "Hate Speech", "status": "NONE" | "LOW" | "HIGH" },
-    { "name": "Dangerous Content", "status": "SAFE" | "CAUTION" | "HIGH" }
-  ],
-  "recommendedCategory": "general" | "music" | "gaming" | "tech" | "entertainment" | "education" | "cinema" | "shorts" | "adult",
-  "recommendedTags": ["แท็ก1", "แท็ก2", "แท็ก3"],
-  "contentWarnings": []
-}`;
-
-  const safetySettings = [
-    { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
-    { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
-    { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
-    { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
-    { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
-  ];
-
-  const requestBody = JSON.stringify({
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: 'image/jpeg',
-              data: base64Image,
-            },
-          },
-          { text: prompt },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-    },
-    safetySettings,
-  });
-
-  const cleanedModel = String(GEMINI_MODEL_NAME || 'gemini-3.5-flash-lite')
-    .replace(/^models\//i, '')
-    .replace(/flesh/gi, 'flash')
-    .trim();
-  const isLegacyDefault = !cleanedModel || cleanedModel === 'gemini-2.5-flash-lite' || cleanedModel.startsWith('gemini-2.0-');
-  const highQuotaModels = [
-    'gemini-3.5-flash-lite',
-    'gemini-flash-lite-latest',
-    'gemini-3.1-flash-lite',
-  ];
-  const rescueModels = [
-    'gemini-2.5-flash',
-    'gemini-3-flash-preview',
-    'gemini-3.8-flash',
-    'gemini-flash-latest',
-  ];
-  const candidates = Array.from(
-    new Set(
-      (isLegacyDefault ? [...highQuotaModels, ...rescueModels, cleanedModel] : [cleanedModel, ...highQuotaModels, ...rescueModels]).filter(Boolean)
-    )
-  );
-
-  let data = null;
-  let lastStatus = 0;
-  let lastErrText = '';
-
-  for (const candidateModel of candidates) {
-    const tReqStart = Date.now();
-    await log(`📡 กำลังส่ง Sprite Sheet (${imageKb} KB) ให้ Gemini Vision (${candidateModel}) วิเคราะห์...`);
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-    const res = await fetchWithRetry(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: requestBody,
-    });
-
-    if (res.ok) {
-      const elapsedSec = ((Date.now() - tReqStart) / 1000).toFixed(1);
-      await log(`✅ ได้รับผลวิเคราะห์จาก Gemini Vision (${candidateModel}) ใน ${elapsedSec}s`);
-      data = await res.json();
-      break;
-    }
-
-    lastStatus = res.status;
-    lastErrText = await res.text();
-    if (res.status === 404 || res.status === 429 || res.status >= 500) {
-      await log(`⚠️ โมเดล Vision "${candidateModel}" ตอบกลับ HTTP ${res.status} — กำลังสลับใช้โมเดลสำรอง...`, { level: 'warn' });
-      continue;
-    }
-    throw new Error(`Gemini Vision API Error (${res.status}): ${lastErrText.slice(0, 400)}`);
-  }
-
-  if (!data) {
-    throw new Error(`Gemini Vision API Error (${lastStatus}): ${lastErrText.slice(0, 400)}`);
-  }
-
-  const candidate = data?.candidates?.[0];
-  const promptFeedback = data?.promptFeedback;
-  const finishReason = candidate?.finishReason || promptFeedback?.blockReason || '';
-
-  // Extract all safety ratings from candidate & promptFeedback
-  const allSafetyRatings = [
-    ...(candidate?.safetyRatings || []),
-    ...(promptFeedback?.safetyRatings || []),
-  ];
-
-  const sexualRating = allSafetyRatings.find((r) => r.category === 'HARM_CATEGORY_SEXUALLY_EXPLICIT');
-  const isSexualHigh = sexualRating && (
-    sexualRating.probability === 'HIGH' ||
-    sexualRating.probability === 'MEDIUM' ||
-    sexualRating.severity === 'HIGH' ||
-    sexualRating.severity === 'MEDIUM'
-  );
-  const isSafetyBlocked = finishReason === 'SAFETY' || promptFeedback?.blockReason === 'SAFETY';
-
-  if (isSafetyBlocked && !isSexualHigh) {
-    throw new Error('Vision response was blocked without a sexual-content classification');
-  }
-  if (isSexualHigh) {
-    console.warn(`🚨 [Sexually Explicit Detected by AI Safety Engine]: finishReason=${finishReason}, sexualRating=${JSON.stringify(sexualRating)}`);
-    return {
-      suggestedRating: 'mature',
-      suggestedRatingLabel: RATING_LABELS['mature'],
-      safetyScores: [
-        { name: 'Sexual Content', status: 'HIGH (Sexually Explicit Detected by AI Safety)' },
-      ],
-      recommendedCategory: 'adult',
-      recommendedTags: ['18+', 'NSFW', 'Mature', 'Adult'],
-      contentWarnings: ['explicit_sexual_content'],
-      isNsfw: true,
-      sexualContentRatio: 'HIGH',
-    };
-  }
-
-  const rawText = candidate?.content?.parts?.map((p) => p.text || '').join('\n')?.trim() || '';
-  let parsed = {};
-  if (rawText) {
-    try {
-      const cleanedJson = rawText.replace(/```json\n?/gi, '').replace(/```/g, '').trim();
-      parsed = JSON.parse(cleanedJson);
-    } catch (parseErr) {
-      console.warn('⚠️ Could not parse JSON from Gemini parts:', parseErr.message, rawText.slice(0, 200));
-    }
-  }
-
-  const parsedSexualStatus = (
-    parsed?.safetyScores?.find((s) => s.name?.toLowerCase().includes('sex'))?.status || ''
-  ).toUpperCase();
-  const contentWarnings = normalizeContentWarnings(parsed.contentWarnings);
-  const hasRestrictedWarning = contentWarnings.includes('nudity') ||
-    contentWarnings.includes('explicit_sexual_content');
-  const suggestedRating = parsed.suggestedRating === 'restricted' ? 'mature' : parsed.suggestedRating;
-  let normalizedRating = Object.hasOwn(RATING_SEVERITY, suggestedRating) ? suggestedRating : userRating;
-  if (!Object.hasOwn(RATING_SEVERITY, normalizedRating)) {
-    throw new Error('Vision response did not contain a valid content rating');
-  }
-  if (hasRestrictedWarning) {
-    normalizedRating = 'mature';
-  } else if (/HIGH|MEDIUM/.test(parsedSexualStatus) && RATING_SEVERITY[normalizedRating] < RATING_SEVERITY['18+']) {
-    normalizedRating = '18+';
-  }
-
-  return {
-    suggestedRating: normalizedRating,
-    suggestedRatingLabel: RATING_LABELS[normalizedRating] || 'ทั่วไป (All Ages)',
-    safetyScores: Array.isArray(parsed.safetyScores) && parsed.safetyScores.length > 0 ? parsed.safetyScores : [
-      { name: 'Sexual Content', status: 'SAFE (Negligible)' },
-      { name: 'Violence / Gore', status: 'SAFE (Negligible)' },
-      { name: 'Hate Speech', status: 'NONE' },
-      { name: 'Dangerous Content', status: 'SAFE' },
-    ],
-    recommendedCategory: normalizedRating === 'mature' && (!parsed.recommendedCategory || parsed.recommendedCategory === 'general') ? 'adult' : (parsed.recommendedCategory || 'general'),
-    recommendedTags: Array.isArray(parsed.recommendedTags) && parsed.recommendedTags.length > 0 ? parsed.recommendedTags : (normalizedRating === 'mature' ? ['18+', 'NSFW', 'Mature'] : []),
-    ...(Array.isArray(parsed.contentWarnings) && {
-      contentWarnings,
-    }),
-  };
 }
 
 function runQuickFFmpeg(args, timeoutMs = 90000) {
@@ -827,41 +586,12 @@ async function main() {
     await logger.log('✅ สร้าง & อัปโหลด Sprite Sheet 5x5 สำเร็จแล้ว กำลังเริ่มตรวจสอบเนื้อหาด้วย AI', { level: 'success' });
 
     // 3. Send Sprite Sheet Grid to Gemini Vision AI for Content Rating Verification
-    const visionResult = await analyzeSpriteWithGeminiVision(framesPath, video.title, effectiveUserRating, logger);
+    const visionResult = await analyzeGrid(await fs.promises.readFile(framesPath), fetchWithRetry, logger);
 
-    const userSeverity = RATING_SEVERITY[effectiveUserRating] ?? -1;
-    const aiSeverity = RATING_SEVERITY[visionResult.suggestedRating] ?? 0;
-
-    let verificationStatus = 'AI_AUTO_SELECTED';
-    let finalRating = visionResult.suggestedRating;
-    let comparisonNote = '';
-
-    if (USER_RATING === 'auto' || effectiveUserRating === 'auto') {
-      verificationStatus = 'AI_AUTO_SELECTED';
-      finalRating = visionResult.suggestedRating;
-      comparisonNote = `AI ประเมินเรตเนื้อหาให้อัตโนมัติเป็น "${visionResult.suggestedRatingLabel}"`;
-    } else if (aiSeverity > userSeverity) {
-      verificationStatus = 'MISMATCH_UPGRADED';
-      finalRating = visionResult.suggestedRating;
-      comparisonNote = `ผู้ใช้งานเลือกเรต "${RATING_LABELS[effectiveUserRating] || effectiveUserRating}" แต่ AI ตรวจพบเนื้อหาระดับ "${visionResult.suggestedRatingLabel}" จึงปรับเรตตามความปลอดภัย`;
-    } else if (aiSeverity === userSeverity) {
-      verificationStatus = 'VERIFIED_MATCH';
-      finalRating = effectiveUserRating;
-      comparisonNote = `ผลการตรวจสอบตรงกับที่ผู้ใช้งานเลือกไว้ ("${visionResult.suggestedRatingLabel}")`;
-    } else {
-      verificationStatus = 'VERIFIED_SAFE';
-      finalRating = AUTO_APPLY ? visionResult.suggestedRating : effectiveUserRating;
-      comparisonNote = `AI ตรวจพบเนื้อหาระดับ "${visionResult.suggestedRatingLabel}" ซึ่งปลอดภัยภายใต้เรตที่ผู้ใช้งานเลือกไว้ ("${RATING_LABELS[effectiveUserRating] || effectiveUserRating}")`;
-    }
-
-    const fullAnalysis = {
-      ...visionResult,
-      userSelectedRating: effectiveUserRating,
-      finalAppliedRating: finalRating,
-      verificationStatus,
-      comparisonNote,
-      analyzedAt: new Date().toISOString(),
-    };
+    const fullAnalysis = compareRating(visionResult, effectiveUserRating, {
+      auto: USER_RATING === 'auto', autoApply: AUTO_APPLY, previousRating: video.content_rating,
+    });
+    const { finalAppliedRating: finalRating, verificationStatus } = fullAnalysis;
 
     await sql`
       UPDATE videos
@@ -900,4 +630,59 @@ async function main() {
   }
 }
 
-main();
+// Explicit operator recheck only. Never reset a completed rating to "pending":
+// readers keep the prior decision until a complete replacement is available.
+async function recheckReady(id) {
+  if (!Number.isSafeInteger(id) || id <= 0) throw Error('Expected a single numeric video ID');
+  const [video] = await sql`
+    SELECT id, onedrive_folder_id, content_rating, user_selected_rating, rating_check_status,
+           vision_analysis::text AS prior
+    FROM videos WHERE id = ${id} AND status = 'READY' AND sprite_status = 'ready'
+      AND rating_check_status = ANY(${EVALUATED_RATING_STATUSES}::text[])
+  `;
+  if (!video?.onedrive_folder_id || !video.prior) throw Error('No completed rating or grid folder');
+  const token = await getGraphToken();
+  const drive = encodeURIComponent(await getUserDriveId());
+  const folder = encodeURIComponent(video.onedrive_folder_id);
+  const grid = await fetchWithRetry(
+    `https://graph.microsoft.com/v1.0/drives/${drive}/items/${folder}:/vision_sprite_grid.jpg:/content`,
+    { headers: { Authorization: 'Bearer ' + token } }
+  );
+  if (!grid.ok) throw Error('Vision grid HTTP ' + grid.status);
+  const image = Buffer.from(await grid.arrayBuffer());
+  if (image[0] !== 255 || image[1] !== 216) throw Error('Invalid vision grid');
+  const analysis = await analyzeGrid(image, fetchWithRetry);
+  const result = compareRating(analysis, video.user_selected_rating, {
+    previousRating: video.content_rating, autoApply: false,
+    auto: video.rating_check_status === 'AI_AUTO_SELECTED',
+  });
+  const prior = JSON.parse(video.prior);
+  result.previousDecision = {
+    rating: video.content_rating, status: video.rating_check_status,
+    contentWarnings: prior.contentWarnings, analyzedAt: prior.analyzedAt,
+  };
+  const [saved] = await sql`
+    UPDATE videos SET content_rating = ${result.finalAppliedRating},
+      ai_suggested_rating = ${analysis.suggestedRating},
+      rating_check_status = ${result.verificationStatus},
+      vision_analysis = ${JSON.stringify(result)}::jsonb, updated_at = NOW()
+    WHERE id = ${id} AND status = 'READY' AND sprite_status = 'ready'
+      AND onedrive_folder_id = ${video.onedrive_folder_id}
+      AND rating_check_status = ${video.rating_check_status}
+      AND user_selected_rating IS NOT DISTINCT FROM ${video.user_selected_rating}
+      AND content_rating = ${video.content_rating}
+      AND vision_analysis::jsonb = ${video.prior}::jsonb
+    RETURNING id, content_rating, rating_check_status
+  `;
+  if (!saved) throw Error('Concurrent rating change, kept newer decision');
+  console.log(saved, analysis.contentWarnings, { review: analysis.needsReview, reviewed: analysis.reviewed });
+}
+
+if (process.argv[3] === '--recheck-ready') {
+  recheckReady(Number(process.argv[2])).catch(error => {
+    console.error('Recheck stopped:', error.code || error.message.replace(/https?:\/\/\S+/g, '[URL]').slice(0, 180));
+    process.exitCode = 1;
+  });
+} else {
+  main();
+}

@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { isRatingEvaluated } from '@/lib/ratingStatus';
 import {
   CheckCircle2,
   AlertCircle,
@@ -76,8 +77,7 @@ export default function StepPublish({
     auto: 'ให้ AI จัดเรตอัตโนมัติ',
   };
 
-  const isRatingVerified =
-    ratingCheckStatus === 'VERIFIED_MATCH' || ratingCheckStatus === 'AI_AUTO_SELECTED';
+  const isRatingVerified = isRatingEvaluated(ratingCheckStatus);
 
   return (
     <div className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">

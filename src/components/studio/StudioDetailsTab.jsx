@@ -580,6 +580,9 @@ export default function StudioDetailsTab({
                 </button>
               )}
             </div>
+            {visionResult.needsReview && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">ผลตรวจยังไม่ชัดเจน ควรตรวจทานเนื้อหาเพิ่มเติม</p>
+            )}
             {warningText && (
               <p className="text-xs text-[#6C655D] dark:text-[#CCCCCC] leading-relaxed [word-break:normal] [overflow-wrap:break-word]">
                 คำเตือนเนื้อหา · {warningText}

@@ -2,6 +2,7 @@
 
 import { formatSourceCodec, formatSourceAudio } from '@/lib/sourceTracks.mjs';
 import { subtitleProgressLabel } from '@/lib/subtitleCheckpoint.mjs';
+import { isRatingEvaluated } from '@/lib/ratingStatus';
 import { useState } from 'react';
 import {
   CheckCircle2,
@@ -45,7 +46,7 @@ export default function UploadSidebar({
     if (!isRawUploaded) return Math.max(5, Math.round((uploadStats?.percent || 0) * 0.4));
     let pct = 50;
     if (subtitleStatus === 'ready') pct += 25;
-    if (ratingCheckStatus === 'VERIFIED_MATCH' || ratingCheckStatus === 'AI_AUTO_SELECTED') pct += 25;
+    if (isRatingEvaluated(ratingCheckStatus)) pct += 25;
     return pct;
   };
 
@@ -77,6 +78,8 @@ export default function UploadSidebar({
     const liveRating = workerDetails?.rating?.message || '';
     if (ratingCheckStatus === 'AI_AUTO_SELECTED') return { label: 'AI จัดเรตแล้ว', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400', desc: 'AI ประเมินและตั้งเรตให้อัตโนมัติแล้ว' };
     if (ratingCheckStatus === 'VERIFIED_MATCH') return { label: 'ตรวจสอบแล้ว', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400', desc: 'AI ตรวจยืนยันเรตตรงตามที่เลือก' };
+    if (ratingCheckStatus === 'VERIFIED_SAFE') return { label: 'ตรวจสอบแล้ว', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400', desc: 'ผลตรวจอยู่ในขอบเขตเรตที่เลือก' };
+    if (ratingCheckStatus === 'MISMATCH_UPGRADED') return { label: 'ปรับเรตแล้ว', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400', desc: 'AI ปรับเรตขึ้นตามเนื้อหาที่พบ' };
     if (ratingCheckStatus === 'MISMATCH_WARNING') return { label: 'แจ้งเตือนเรต', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400', desc: 'ผลตรวจต่างจากที่เลือก — ตรวจดูใน Step 3' };
     if (ratingCheckStatus === 'failed' || spriteSheetStatus === 'failed') return { label: 'ไม่สำเร็จ', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-400', desc: liveRating || 'ลองกดให้ AI จัดเรตใหม่ใน Step 3' };
     if (spriteSheetStatus === 'generating' || ratingCheckStatus === 'analyzing') return { label: 'กำลังจัดเรต', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400', desc: liveRating || 'กำลังสร้างภาพและวิเคราะห์เรต...' };

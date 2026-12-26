@@ -2,6 +2,7 @@
 
 import { useState, useRef } from 'react';
 import { extractContentAdvisory } from '@/lib/mediaBadges.mjs';
+import { isRatingEvaluated } from '@/lib/ratingStatus';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -37,7 +38,8 @@ export default function StepRatingVision({
   const isSpriteReady = spriteSheetStatus === 'ready';
   const isVisionAnalyzing =
     isDispatching || spriteSheetStatus === 'generating' || ratingCheckStatus === 'analyzing';
-  const canTriggerAiRating = Boolean(isRawUploaded) && !isVisionAnalyzing && !isDispatching;
+  const locked = isRatingEvaluated(ratingCheckStatus);
+  const canTriggerAiRating = Boolean(isRawUploaded) && !isVisionAnalyzing && !isDispatching && !locked;
 
   // Single AI Rating trigger: lets AI analyze frames & assign rating
   const handleRunAiRating = async () => {
@@ -92,8 +94,8 @@ export default function StepRatingVision({
           <span>
             {isVisionAnalyzing
               ? 'AI กำลังจัดเรต...'
-              : ratingCheckStatus === 'AI_AUTO_SELECTED'
-              ? 'ให้ AI จัดเรตใหม่'
+              : locked
+              ? 'ประเมินเรตแล้ว'
               : 'ให้ AI จัดเรต'}
           </span>
         </button>
@@ -116,19 +118,19 @@ export default function StepRatingVision({
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs sm:text-sm font-semibold text-[#212529] dark:text-[#F1F1F1]">
-            เลือกระดับความเหมาะสมด้วยตนเอง
+            {locked ? 'เรตที่บันทึกแล้ว' : 'เลือกระดับความเหมาะสมด้วยตนเอง'}
           </span>
           <span
             className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${
-              ratingCheckStatus === 'AI_AUTO_SELECTED'
+              locked
                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                 : isVisionAnalyzing || contentRating === 'auto'
                 ? 'bg-[#FF7A00]/10 text-[#FF7A00]'
                 : 'bg-[#F4F0E8] dark:bg-[#222222] text-[#6C655D] dark:text-[#AAAAAA]'
             }`}
           >
-            {ratingCheckStatus === 'AI_AUTO_SELECTED'
-              ? 'จัดเรตโดย AI'
+            {locked
+              ? ratingCheckStatus === 'MISMATCH_UPGRADED' ? 'AI ปรับเรตขึ้นแล้ว' : 'ตรวจสอบแล้ว'
               : isVisionAnalyzing
               ? 'AI กำลังวิเคราะห์'
               : contentRating === 'auto'
@@ -145,6 +147,7 @@ export default function StepRatingVision({
                 key={item.id}
                 type="button"
                 aria-pressed={isSelected}
+                disabled={locked}
                 onClick={() => setContentRating(item.id)}
                 className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
                   isSelected
@@ -223,7 +226,7 @@ export default function StepRatingVision({
                   </span>
                 </div>
 
-                {contentRating !== visionResult.suggestedRating && (
+                {!locked && contentRating !== visionResult.suggestedRating && (
                   <button
                     type="button"
                     onClick={handleApplyResult}

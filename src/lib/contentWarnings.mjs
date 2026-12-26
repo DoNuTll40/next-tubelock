@@ -2,21 +2,71 @@ export const CONTENT_WARNING_LABELS = Object.freeze({
   nudity: 'ภาพเปลือย',
   sexual_content: 'เนื้อหาทางเพศ',
   explicit_sexual_content: 'เนื้อหาทางเพศแบบโจ่งแจ้ง',
+  revealing_clothing: 'การแต่งกายเปิดเผย',
+  suggestive_behavior: 'ท่าทางหรือการแสดงยั่วยุทางเพศ',
+  sexual_dialogue: 'ข้อความหรือบทสนทนาสื่อเรื่องเพศ',
+  intimate_scenes: 'ฉากใกล้ชิดทางกาย',
+  implied_sex: 'ฉากสื่อถึงกิจกรรมทางเพศโดยไม่แสดงชัดเจน',
+  partial_nudity: 'ภาพเปลือยบางส่วนที่มีการปกปิด',
+  full_nudity: 'ภาพเปลือยเต็มตัวแบบไม่ปกปิด',
+  exposed_chest: 'ภาพเปลือยเห็นหน้าอกหรือเต้านมชัดเจน',
+  exposed_genitals: 'ภาพเปลือยเห็นอวัยวะเพศชัดเจน',
+  explicit_sexual_activity: 'ภาพกิจกรรมทางเพศชัดเจน',
+  sexual_harassment: 'การคุกคามทางเพศ',
+  sexual_violence: 'ความรุนแรงทางเพศ',
   mild_violence: 'ฉากต่อสู้หรือความรุนแรงเล็กน้อย',
   violence: 'ความรุนแรง',
   gore: 'ภาพเลือดหรือบาดแผลรุนแรง',
+  blood: 'ภาพเลือด',
+  injury: 'ภาพบาดเจ็บ',
+  physical_assault: 'การทำร้ายร่างกาย',
+  domestic_abuse: 'ความรุนแรงในครอบครัว',
+  torture: 'การทรมาน',
+  death: 'การเสียชีวิต',
+  dead_body: 'ภาพศพ',
+  animal_cruelty: 'การทารุณสัตว์',
+  weapons: 'การใช้อาวุธ',
+  gunfire: 'การยิงปืน',
+  war: 'สงครามหรือการสู้รบ',
+  explosion: 'การระเบิด',
+  accident: 'ภาพอุบัติเหตุ',
+  disaster: 'ภัยพิบัติ',
+  horror: 'ภาพสยองขวัญ',
+  distressing_images: 'ภาพที่อาจกระทบจิตใจ',
+  medical_procedure: 'ภาพการผ่าตัดหรือหัตถการ',
+  needles: 'ภาพเข็มฉีดยา',
+  self_harm: 'การทำร้ายตนเอง',
+  suicide: 'การกล่าวถึงหรือแสดงเหตุการณ์ฆ่าตัวตาย',
+  eating_disorder: 'เนื้อหาเกี่ยวกับความผิดปกติในการกิน',
+  grief: 'การสูญเสียและความโศกเศร้า',
   alcohol: 'มีการดื่มแอลกอฮอล์',
   smoking: 'มีการสูบบุหรี่',
   drugs: 'มีการใช้สารเสพติด',
+  vaping: 'การใช้บุหรี่ไฟฟ้า',
+  intoxication: 'ภาวะมึนเมา',
+  gambling: 'การพนัน',
   profanity: 'ภาษาหยาบคาย',
   hate_speech: 'ถ้อยคำสร้างความเกลียดชัง',
+  discrimination: 'การเหยียดหรือเลือกปฏิบัติ',
+  bullying: 'การกลั่นแกล้ง',
+  threats: 'การข่มขู่',
+  abusive_language: 'ถ้อยคำดูหมิ่นหรือด่าทอ',
+  kidnapping: 'การลักพาตัวหรือกักขัง',
   dangerous_behavior: 'พฤติกรรมเสี่ยงหรือเป็นอันตราย',
+  dangerous_driving: 'การขับขี่ที่เป็นอันตราย',
+  dangerous_stunts: 'การแสดงผาดโผนที่เสี่ยงอันตราย',
+  fire_hazard: 'เหตุเพลิงไหม้หรือการเล่นกับไฟ',
+  drowning: 'เหตุจมน้ำหรือเสี่ยงจมน้ำ',
   flashing_lights: 'แสงกะพริบอาจส่งผลต่อผู้ชมที่ไวต่อแสง',
 });
 
 export function normalizeContentWarnings(warnings) {
   if (!Array.isArray(warnings)) return [];
-  return [...new Set(warnings.filter((warning) =>
+  const codes = new Set(warnings.filter((warning) =>
     typeof warning === 'string' && Object.hasOwn(CONTENT_WARNING_LABELS, warning)
-  ))];
+  ));
+  if (codes.has('violence')) codes.delete('mild_violence');
+  if (codes.has('explicit_sexual_content') || codes.has('explicit_sexual_activity')) codes.delete('sexual_content');
+  if (codes.has('full_nudity')) codes.delete('partial_nudity');
+  return [...codes];
 }

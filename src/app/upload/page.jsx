@@ -1,4 +1,5 @@
 'use client';
+import { isRatingEvaluated } from '@/lib/ratingStatus';
 import { subtitleProgressLabel } from '@/lib/subtitleCheckpoint.mjs';
 import { MANUAL_LANES } from '@/lib/uploadConcurrency.mjs';
 
@@ -376,7 +377,7 @@ export default function UploadPage() {
           if (vid.visionAnalysis) {
             setVisionResult(vid.visionAnalysis);
           }
-          if (vid.ratingCheckStatus === 'AI_AUTO_SELECTED' && vid.contentRating) {
+          if (isRatingEvaluated(vid.ratingCheckStatus) && vid.contentRating) {
             setContentRating(vid.contentRating);
           }
 
@@ -603,7 +604,7 @@ export default function UploadPage() {
           : [];
         selectedPlaylistIdsRef.current = restoredPlaylistIds;
         setSelectedPlaylistIds(restoredPlaylistIds);
-        setContentRating(draft?.contentRating ?? job.userSelectedRating ?? job.contentRating);
+        setContentRating(isRatingEvaluated(job.ratingCheckStatus) ? job.contentRating : draft?.contentRating ?? job.userSelectedRating ?? job.contentRating);
         setVisibility(draft?.visibility ?? job.visibility ?? 'public');
         setActiveStep(job.status === 'UPLOADING' ? draft?.activeStep ?? 1 : 4);
         setSubtitleMode(draft?.subtitleMode === 'requested-ai' || draft?.subtitleMode === 'manual' ? draft.subtitleMode : 'auto');
@@ -1387,15 +1388,11 @@ export default function UploadPage() {
           : `พร้อมสร้างซับ (${selectedSourceLang.shortLabel})`,
     },
     3: {
-      completed: Boolean(
-        ratingCheckStatus === 'VERIFIED_MATCH' ||
-          ratingCheckStatus === 'AI_AUTO_SELECTED' ||
-          activeStep > 3
-      ),
+      completed: isRatingEvaluated(ratingCheckStatus) || activeStep > 3,
       statusText:
         ratingCheckStatus === 'AI_AUTO_SELECTED'
           ? 'AI จัดเรตแล้ว'
-          : ratingCheckStatus === 'VERIFIED_MATCH'
+          : isRatingEvaluated(ratingCheckStatus)
           ? 'ตรวจสอบแล้ว'
           : ratingCheckStatus === 'analyzing' || spriteSheetStatus === 'generating'
           ? 'กำลังจัดเรต...'
