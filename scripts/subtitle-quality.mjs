@@ -84,11 +84,34 @@ export function splitThaiIndexes(source, thai, language) {
   return indexes;
 }
 
+// A translator may insert ellipses inside a word even with correct cue IDs.
+// Keep both timings and all letters. Only move a boundary if both cues remain
+// nonempty and the first complete word fits the original display interval.
+export function balanceThaiWords(thai, editable) {
+  let changed = 0;
+  for (let i = 1; i < thai.length; i++) {
+    const a = thai[i-1], b = thai[i];
+    if (!editable.has(a) || !editable.has(b) || b.startMs - a.endMs > 700) continue;
+    const left = a.text.match(/^([ก-๙]+)(?:\.{3}|…)$/)?.[1];
+    const right = b.text.match(/^(?:\.{3}|…)([ก-๙]+)$/)?.[1];
+    if (!left || !right) continue;
+    const combined = left + right;
+    const [first,second] = segmenter.segment(combined);
+    if (!second || first.segment.length <= left.length ||
+        a.endMs - a.startMs < first.segment.length * 90) continue;
+    a.text = first.segment;
+    b.text = combined.slice(second.index);
+    changed++;
+  }
+  return changed;
+}
+
 export function reviewTracks(source, thai, durationMs, language, probes, editable) {
   if (!validCues(source,0,durationMs) || !validCues(thai,0,durationMs) || source.length !== thai.length ||
       source.some((c,i) => c.startMs !== thai[i].startMs || c.endMs !== thai[i].endMs ||
         (i && c.startMs < source[i-1].endMs))) throw Error('เวลาในแทร็กซับซ้อนกันหรือไม่ตรงกัน');
   const issues = [];
+  const balanced = balanceThaiWords(thai, editable);
   const note = (kind, startMs, endMs) => issues.push({ kind, startMs, endMs });
   const split = splitThaiIndexes(source, thai, language);
   source.forEach((cue,i) => {
@@ -113,5 +136,5 @@ export function reviewTracks(source, thai, durationMs, language, probes, editabl
     }
   }
   issues.sort((a,b) => a.startMs-b.startMs);
-  return { count: issues.length, issues: issues.slice(0,100) };
+  return { count: issues.length, issues: issues.slice(0,100), balanced };
 }

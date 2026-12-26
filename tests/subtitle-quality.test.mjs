@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activityProbes, recoveryPlan, recoverGroup } from '../scripts/recover-speech.mjs';
-import { joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes, suspectAt } from '../scripts/subtitle-quality.mjs';
+import { balanceThaiWords, joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes, suspectAt } from '../scripts/subtitle-quality.mjs';
 
 const cue = (startMs,endMs,text) => ({startMs,endMs,text});
 const source = [
@@ -75,6 +75,18 @@ test('join only one Japanese dictionary word within the cue limit, without bridg
     [{...a,text:'[M] 気持'},b], [a,{...b,text:'ちいい。はい'}], source,
   ]) assert.deepEqual(joinJapaneseWords(list,'ja').cues,list);
   assert.deepEqual(joinJapaneseWords([a,b],'zh').cues,[a,b]);
+});
+
+test('Thai ellipses inside a word can move only between two editable adjacent lines', () => {
+  const thai = [cue(0,1500,'ขอ...'),cue(1500,3500,'...โทษนะคะ')];
+  assert.equal(balanceThaiWords(thai,new Set([thai[0]])),0);
+  assert.equal(balanceThaiWords(thai,new Set(thai)),1);
+  assert.deepEqual(thai,[cue(0,1500,'ขอโทษ'),cue(1500,3500,'นะคะ')]);
+  for (const lines of [
+    [cue(0,1500,'รู้...'),cue(3500,5500,'...สึกดีจัง')],
+    [cue(0,1500,'ขอ...'),cue(1500,3500,'...โทษ')],
+    [cue(0,1500,'ครั้ง...'),cue(1500,2500,'ผมก็'),cue(2500,3500,'...แรก')],
+  ]) assert.equal(balanceThaiWords(lines,new Set(lines)),0);
 });
 
 test('publication rejects out of bounds, overlapping or desynchronized cues', () => {
