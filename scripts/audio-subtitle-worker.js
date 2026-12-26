@@ -20,6 +20,7 @@ import { canReuseSubtitleAudio, prepareSubtitleAudio, sliceAudioToMp3Chunk } fro
 import { detectSpeech, speechChunks, alignSpeech } from './speech-windows.mjs';
 import { recoverSpeech, readGeneratedTrack, activityProbes, speechGaps } from './recover-speech.mjs';
 import { joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes } from './subtitle-quality.mjs';
+import { targetsFrom, archiveName, checkTiming, cleanGloss, untranslated, protectCoverage, reviewSummary } from './subtitle-review.mjs';
 import {
   checkpointError, checkpointWriter, checkIntervals, identifyAudio, progressOf, signature, translateSaved,
 } from './subtitle-progress.mjs';
@@ -1072,7 +1073,9 @@ async function generateSubtitlesWithGemini(
   if (!GEMINI_API_KEY) throw new Error('Missing GEMINI_API_KEY');
   if (!Number.isFinite(audioDurationSec) || audioDurationSec <= 0) throw new Error('Cannot determine audio duration');
 
-  const file = existing ? 'subtitle_gaps_' + (existing.repair ? 'repair_' : '') + signature(existing.tracks) + '.json' : SUBTITLE_CHECKPOINT_FILE;
+  const targets = existing?.targets;
+  const file = targets ? 'subtitle_gaps_' + signature(['review',existing.tracks,targets]) + '.json' :
+    existing ? 'subtitle_gaps_' + (existing.repair ? 'repair_' : '') + signature(existing.tracks) + '.json' : SUBTITLE_CHECKPOINT_FILE;
   if (existing && run.meta?.checkpointFile?.startsWith('subtitle_gaps_') && run.meta.checkpointFile !== file) {
     throw checkpointError('แทร็กที่ต้องซ่อมเปลี่ยนไป');
   }
@@ -1147,6 +1150,20 @@ async function generateSubtitlesWithGemini(
   // even if a new pass misses speech detected by the original pass.
   checkpoint.legacyAlignment ??= Boolean(existingCp && !existingCp.intervals);
   Object.assign(checkpoint, { audioId, intervals, customPrompt, activity });
+  const archiveFile = archiveName(vidNum,audioId,langCode);
+  if (targets && !checkpoint.audit) {
+    const archive = await loadSubtitleCheckpointFromOneDrive(driveId,streamFolderId,archiveFile);
+    if (archive) {
+      if (archive.audioId !== audioId || archive.language !== langCode || archive.videoId !== vidNum ||
+          !archive.audit?.requests) throw checkpointError('ประวัติตรวจซับไม่ตรงกับเสียงเดิม');
+      checkpoint.audit = { requests:archive.audit.requests, decisions:[] };
+    }
+  }
+  if (run.previousTracks) {
+    const baseline = signature(run.previousTracks);
+    if (checkpoint.baseline && checkpoint.baseline !== baseline) throw checkpointError('ซับเปลี่ยนไประหว่างทำงาน');
+    checkpoint.baseline = baseline;
+  }
   // Legacy checkpoints retain their original recovery plan and translation key.
   const review = Array.isArray(activity);
   const repair = review && (!existing || existing.repair === true);
@@ -1154,6 +1171,7 @@ async function generateSubtitlesWithGemini(
     ranges.forEach((range,i) => { checkpoint.chunks[i+1] ??= { ...range, cues: [] }; });
   }
   const base = {
+    ...(targets && {reviewTargets:targets}),
     state: 'running', model: TRANSCRIBE_MODEL, translateModel: TRANSLATE_MODEL,
     sourceLanguage: langCode, sourceLanguageLabel: langLabel, resumedFromChunk, checkpointFile: file, issue: null,
   };
@@ -1284,7 +1302,7 @@ async function generateSubtitlesWithGemini(
   if (!validCues(firstPass, 0, durationMs)) throw checkpointError('เวลาในซับต้นฉบับไม่ถูกต้อง');
   const probes = review ? activityProbes(activity, intervals, firstPass, durationMs) : [];
   const candidates = await recoverSpeech({
-    repair, probes,
+    repair, probes, targets,
     file: seekAudioPath, intervals, cues: firstPass, durationMs, checkpoint, save,
     languageCode: sourceLangMeta?.bcp47 || '', apiKey: GEMINI_API_KEY, request: pacedTranscribeRequest, logger,
   });
@@ -1295,9 +1313,30 @@ async function generateSubtitlesWithGemini(
   checkpoint.joinWords ??= repair && !checkpoint.translation;
   const { cues: allOriginalCues, pairs } = joinJapaneseWords(verified, checkpoint.joinWords ? langCode : '');
   const qualityOf = async (source, thai, editable) => {
+    const previous = !existing && run.previous?.language === dominantLang.code ? run.previous : null;
+    const comparison = protectCoverage(previous,source,thai,intervals,durationMs,dominantLang.code);
+    const allowed = new Set(editable);
+    const timing = checkTiming(source,thai,intervals,durationMs,(c,i) =>
+      !existing || allowed.has(thai[i]) || Boolean(targets?.some(q => q.startMs >= c.endMs && q.startMs-c.endMs <= 1000)), activity);
     const unconfirmed = speechGaps(intervals, source, durationMs);
     const windows = probes.concat(unconfirmed).sort((a,b) => a.start-b.start);
-    const quality = reviewTracks(source, thai, durationMs, dominantLang.code, windows, new Set(editable));
+    const quality = reviewTracks(source, thai, durationMs, dominantLang.code, windows, allowed);
+    const extra = [...comparison.issues,...timing.issues];
+    if (!dominantLang.isThai) thai.forEach(({text,startMs,endMs}) => {
+      if (untranslated(text)) extra.push({kind:'language',startMs,endMs});
+    });
+    quality.count += extra.length;
+    quality.issues = quality.issues.concat(extra).sort((a,b)=>a.startMs-b.startMs).slice(0,100);
+    quality.restored = comparison.restored.length;
+    quality.retimed = timing.changes.length;
+    if (targets) quality.reviewed = reviewSummary(targets,source);
+    if (targets && existing.original.some(c => !source.some(s =>
+        s.text === c.text && s.startMs === c.startMs && s.endMs >= c.endMs))) {
+      throw checkpointError('การตรวจจะทำให้คิวเดิมหาย จึงหยุดก่อนเผยแพร่');
+    }
+    checkpoint.quality = { quality, comparison, timing, output:signature([source,thai]) };
+    run.archive = { file:archiveFile, data:{ videoId:vidNum,audioId,language:langCode,
+      jobId, audit:checkpoint.audit, quality:checkpoint.quality, previous:run.previousTracks || [] } };
     await logger.log(`ตรวจคุณภาพซับ • ตรวจคลื่นเสียงพบ ${probes.length} ช่วง • แทนที่ ${removed.size} คิว • ควรตรวจด้วยตนเอง ${quality.count} จุด`, { toDb: true });
     return { ...quality, replaced: removed.size, joinedWords: pairs.length, activityGroups: probes.length };
   };
@@ -1315,12 +1354,12 @@ async function generateSubtitlesWithGemini(
   );
 
   if (dominantLang.isThai) {
-    const cleanThaiCues = allOriginalCues.map((cue) => existing && !recovered.includes(cue) ? cue : ({
+    const cleanThaiCues = allOriginalCues.map((cue) => existing && !recovered.includes(cue) ? {...cue} : ({
       ...cue,
       text: localizeThaiSpeakerTags(cue.text),
     }));
-    const thaiOriginalSrt = cuesToSrt(cleanThaiCues);
     const quality = await qualityOf(cleanThaiCues, cleanThaiCues, []);
+    const thaiOriginalSrt = cuesToSrt(cleanThaiCues);
     if (checkpoint.phase !== 'upload') await save('upload');
     await logger.log(
       `🇹🇭 เสียงพูดภาษาไทยล้วน (${cleanThaiCues.length} ประโยค) -> จบที่ 1 แทร็กภาษาไทยต้นฉบับ`,
@@ -1342,16 +1381,17 @@ async function generateSubtitlesWithGemini(
   }
 
   // Clean original track (strip internal [M]/[F] hints after using them for Thai translation)
-  const displayOriginalCues = allOriginalCues.map((cue) => existing && !recovered.includes(cue) ? cue : ({
+  const displayOriginalCues = allOriginalCues.map((cue) => existing && !recovered.includes(cue) ? {...cue} : ({
     ...cue,
     text: stripSpeakerTags(cue.text) || cue.text,
   }));
-  const mergedOriginalSrt = cuesToSrt(displayOriginalCues);
 
   const retranslate = existing?.repair ? splitThaiIndexes(firstPass, existing.thai, langCode) : new Set();
   const unchanged = new Map();
   if (existing) firstPass.forEach((cue,i) => {
-    if (!retranslate.has(i)) unchanged.set(cue,existing.thai[i]);
+    const old = existing.thai[i];
+    const text = targets ? cleanGloss(old.text) : old.text;
+    if (!retranslate.has(i) && !(targets && untranslated(text))) unchanged.set(cue,{...old,text});
   });
   const retainedThai = allOriginalCues.filter(c => unchanged.has(c)).map(c => unchanged.get(c));
   const pending = allOriginalCues.filter(c => !unchanged.has(c));
@@ -1370,7 +1410,31 @@ async function generateSubtitlesWithGemini(
     },
   });
   const allThaiCues = merge(retainedThai, translated);
+  const missing = [];
+  allThaiCues.forEach((c,i) => {
+    if (!unchanged.has(allOriginalCues[i])) {
+      c.text = cleanGloss(c.text);
+      if (untranslated(c.text)) missing.push(i);
+    }
+  });
+  if (missing.length) {
+    const fixes = checkpoint.languageFixes ??= {};
+    const corrected = await translateSaved({
+      checkpoint:fixes, pending:missing.map(i=>allOriginalCues[i]), context:allOriginalCues,
+      model:TRANSLATE_MODEL, language:dominantLang.code, prompt:['thai-only-v1',customPrompt],
+      concurrency:1, save:()=>save('translate'), logger,
+      translate:(batch,chunkInfo)=>translateCuesToThaiWithGemini(batch,dominantLang.shortLabel || dominantLang.englishName,
+        TRANSLATE_MODEL,customPrompt + '\nตรวจเฉพาะคิวที่ยังมีภาษาอื่นปน แปลเป็นไทยล้วน ใช้อักษรไทยสำหรับคำทับศัพท์',
+        {chunkInfo,logger,review:true}),
+    });
+    corrected.forEach((cue,k) => {
+      const i = missing[k], text = cleanGloss(cue.text);
+      allThaiCues[i].text = !untranslated(text) ? text :
+        (existing?.thai[firstPass.indexOf(allOriginalCues[i])]?.text || '[ฟังไม่ชัด]');
+    });
+  }
   const quality = await qualityOf(displayOriginalCues, allThaiCues, translated);
+  const mergedOriginalSrt = cuesToSrt(displayOriginalCues);
   if (checkpoint.phase !== 'upload') await save('upload');
 
   return {
@@ -1380,7 +1444,7 @@ async function generateSubtitlesWithGemini(
     detectedLangName: dominantLang.shortLabel || dominantLang.englishName,
     originalSrt: mergedOriginalSrt,
     thaiSrt: cuesToSrt(allThaiCues),
-    totalCues: allOriginalCues.length,
+    totalCues: displayOriginalCues.length,
     totalChunks,
     totalDurationSec: Math.round(audioDurationSec),
     resumedFromChunk,
@@ -1464,7 +1528,7 @@ async function main() {
       SET updated_at = NOW()
       WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}
         AND audio_status = 'extracting'
-      RETURNING id, subtitle_meta, title, raw_file_name, onedrive_folder_id, master_playlist_path,
+      RETURNING id, subtitle_meta, subtitle_tracks, title, raw_file_name, onedrive_folder_id, master_playlist_path,
         COALESCE(source_language, '') AS source_language
     `
     : await sql`
@@ -1472,7 +1536,7 @@ async function main() {
       SET subtitle_status = 'processing', updated_at = NOW()
       WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}
         AND subtitle_status = 'extracting' AND audio_status IN ('extracting', 'ready')
-      RETURNING id, subtitle_meta, title, raw_file_name, onedrive_folder_id, master_playlist_path,
+      RETURNING id, subtitle_meta, subtitle_tracks, title, raw_file_name, onedrive_folder_id, master_playlist_path,
         COALESCE(source_language, '') AS source_language
     `;
   if (!video) {
@@ -1506,9 +1570,16 @@ async function main() {
   }
 
   const run = { meta: video.subtitle_meta?.hasCheckpoint ? video.subtitle_meta : null };
+  const targeted = process.env.RESUME_MODE === 'review' ||
+    (RESUME_MODE !== 'fresh' && Boolean(video.subtitle_meta?.reviewTargets));
   let currentPhase = 'audio';
 
   try {
+    if (targeted && !audioOnly) {
+      const reviewTargets = targetsFrom(video.subtitle_meta);
+      if (!reviewTargets.length || (run.meta && !run.meta.reviewTargets)) throw checkpointError('ไม่มีจุดให้ซ่อมหรือมีงานอื่นค้างอยู่');
+      run.meta = { ...run.meta, reviewTargets };
+    }
     if (audioOnly) {
       await logger.log(`🎵 เริ่มงานสกัดไฟล์เสียง audio.mp3 อย่างเดียว (วิดีโอ #${vidNum} • ไม่บูตเสียงและไม่ส่งให้ AI)...`, { toDb: true });
     } else {
@@ -1522,7 +1593,7 @@ async function main() {
       await saveSubtitleMeta(vidNum, {
         ...run.meta, state: 'running', phase: 'audio', issue: null,
         model: TRANSCRIBE_MODEL, translateModel: TRANSLATE_MODEL,
-        sourceLanguage: sourceLangMeta?.code || '', hasCheckpoint: Boolean(run.meta),
+        sourceLanguage: sourceLangMeta?.code || '', hasCheckpoint: Boolean(run.meta?.hasCheckpoint),
       });
     }
 
@@ -1612,7 +1683,8 @@ async function main() {
     // 3. Generate or resume subtitles using the cached audio identity.
     currentPhase = 'asr';
     let existing = null;
-    if (['gaps','repair'].includes(process.env.RESUME_MODE) ||
+    run.previousTracks = video.subtitle_tracks;
+    if (targeted || ['gaps','repair'].includes(process.env.RESUME_MODE) ||
         (RESUME_MODE !== 'fresh' && run.meta?.checkpointFile?.startsWith('subtitle_gaps_'))) {
       const [row] = await sql`SELECT subtitle_tracks FROM videos WHERE id = ${vidNum}`;
       const tracks = row.subtitle_tracks;
@@ -1623,11 +1695,24 @@ async function main() {
         throw Error('Expected generated original and Thai tracks only');
       }
       existing = { original: readGeneratedTrack(original.srt), thai: readGeneratedTrack(thai.srt), tracks };
+      if (targeted) existing.targets = run.meta.reviewTargets;
       existing.repair = process.env.RESUME_MODE === 'repair' ||
         run.meta?.checkpointFile?.startsWith('subtitle_gaps_repair_');
       if (existing.original.length !== existing.thai.length || existing.original.some((c,i) =>
         c.startMs !== existing.thai[i].startMs || c.endMs !== existing.thai[i].endMs)) {
         throw Error('Subtitle timings differ');
+      }
+    } else if (video.subtitle_tracks?.length) {
+      const original = video.subtitle_tracks.find(t=>t.isOriginal);
+      const thai = video.subtitle_tracks.find(t=>t.lang==='th');
+      if (original && thai && (thai.isAutoTranslate || original===thai)) {
+        try {
+          const a = readGeneratedTrack(original.srt), b = readGeneratedTrack(thai.srt);
+          if (a.length===b.length && a.every((c,i) => c.startMs===b[i].startMs && c.endMs===b[i].endMs &&
+              (!i || c.startMs>=a[i-1].endMs))) run.previous = {original:a,thai:b,language:original.lang};
+        } catch {
+          await logger.log('สำรองแทร็กเดิมที่ไม่ได้อยู่ในรูปแบบซับอัตโนมัติ', {toDb:true});
+        }
       }
     }
     const subResult = await generateSubtitlesWithGemini(
@@ -1708,6 +1793,11 @@ async function main() {
     fs.writeFileSync(vttPath, thaiVtt, 'utf8');
 
     await assertSubtitleJob(vidNum, jobId);
+    if (run.archive) {
+      const [current] = await sql`SELECT subtitle_tracks FROM videos WHERE id=${vidNum} AND subtitle_job_id=${jobId}`;
+      if (signature(current?.subtitle_tracks ?? null)!==signature(run.previousTracks ?? null)) throw Error('Subtitle tracks changed before publication');
+      await saveSubtitleCheckpointToOneDrive(driveId,streamFolderId,tempDir,run.archive.data,run.archive.file,jobId);
+    }
     const uploadPromises = [
       uploadSmallOrChunkedFile(driveId, streamFolderId, 'subtitles.srt', srtPath, 'text/plain; charset=utf-8'),
       uploadSmallOrChunkedFile(driveId, streamFolderId, 'subtitles.vtt', vttPath, 'text/vtt; charset=utf-8'),
@@ -1762,7 +1852,7 @@ async function main() {
           source_cache_expires_at = 0,
           updated_at = NOW()
       WHERE id = ${vidNum} AND subtitle_job_id = ${jobId}
-        AND subtitle_status = 'processing' AND (${!existing}::boolean OR subtitle_tracks = ${JSON.stringify(existing?.tracks ?? [])}::jsonb)
+        AND subtitle_status = 'processing' AND subtitle_tracks IS NOT DISTINCT FROM ${run.previousTracks == null ? null : JSON.stringify(run.previousTracks)}::jsonb
       RETURNING id;
     `;
     if (!saved) throw Error('Subtitle job or tracks changed during upload');

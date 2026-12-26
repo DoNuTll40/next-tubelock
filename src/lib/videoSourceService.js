@@ -215,7 +215,7 @@ async function hydrateM3u8Contents(items, existingContentMap = {}) {
 // และเริ่มดึงเนื้อหา .m3u8 ขนานไปทันทีตั้งแต่ได้หน้าแรก (Page 1) ขณะรอหน้าถัดไป
 function isPlaybackItem(item) {
   // Subtitle checkpoints contain unpublished text and the owner's translation instructions.
-  return !/^subtitle_(?:asr_checkpoint|gaps_[a-f0-9]+)\.json$/i.test(item?.name);
+  return !/^subtitle_(?:asr_checkpoint|gaps_(?:repair_)?[a-f0-9]+)\.json$/i.test(item?.name);
 }
 
 async function listHlsFolderItems(token, driveId, folderId, existingM3u8Map = {}, slim = true) {

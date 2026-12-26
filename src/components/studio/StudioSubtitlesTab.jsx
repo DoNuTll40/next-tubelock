@@ -464,7 +464,11 @@ export default function StudioSubtitlesTab({
             {subtitleMeta.quality.issues.map(({ kind, startMs, endMs }, i) => (
               <li key={i}>
                 {formatMsToSrtTimestamp(startMs)} – {formatMsToSrtTimestamp(endMs)} ·{' '}
-                {kind === 'activity' ? 'มีเสียงแต่ยังไม่มีซับ' : kind === 'split' ? 'คำแปลอาจถูกแบ่งข้ามคิว' : 'อาจถอดคำไม่ครบ'}
+                {({
+                  activity: 'มีเสียงแต่ยังไม่มีซับ', split: 'คำแปลอาจถูกแบ่งข้ามคิว',
+                  timing: 'เวลาอาจไม่ตรงเสียง', speed: 'เวลาแสดงซับอาจสั้นเกินไป',
+                  language: 'มีภาษาอื่นปนในซับไทย', lost: 'ซับเดิมขาดช่วงในรอบใหม่',
+                })[kind] || 'อาจถอดคำไม่ครบ'}
               </li>
             ))}
           </ul>

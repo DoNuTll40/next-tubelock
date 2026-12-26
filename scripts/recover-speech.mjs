@@ -5,6 +5,7 @@ import { transcribeAudio } from './gemini-transcribe.js';
 import { checkpointError, signature } from './subtitle-progress.mjs';
 import { validCues } from '../src/lib/subtitleCheckpoint.mjs';
 import { fragment, suspectAt } from './subtitle-quality.mjs';
+import { reviewGroups } from './subtitle-review.mjs';
 
 // Only accept our own generated format. General SRT import normalizes short
 // durations, which would move existing cues during an incremental repair.
@@ -44,21 +45,45 @@ export function speechGaps(intervals, cues, durationMs) {
 }
 
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
-export function verifiedCues(group, first, second) {
+// Fold equivalent Japanese kana readings, not arbitrary edit distance:
+// a single changed digit, polarity or inflection must never count as agreement.
+export function readingKey(text) {
+  return normalize(text).replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0)-96))
+    .replace(/([ぁ-ん])ー{2,}/gu,'$1ー');
+}
+
+// A complete utterance can confirm the same words split into two neighbouring
+// annotations. Never combine across a speaker change, sentence or long pause.
+function alternatives(cues) {
+  const result = [...cues];
+  for (let i=1;i<cues.length;i++) {
+    const a=cues[i-1], b=cues[i];
+    if (b.startMs < a.endMs || b.startMs-a.endMs>300 || b.endMs-a.startMs>5000 ||
+        /[。！？!?.\n]$/.test(a.text) || /[\[\]\n]/.test(a.text+b.text)) continue;
+    result.push({startMs:a.startMs,endMs:b.endMs,text:a.text+' '+b.text});
+  }
+  return result;
+}
+
+export function verifiedCues(group, first, second, reject = () => {}) {
   const result = [];
+  const compare = group.target ? readingKey : normalize;
+  if (group.target) second = alternatives(second);
   for (const cue of first) {
-    const key = normalize(cue.text);
-    if (!/[\p{L}\p{N}]/u.test(key) || /^(.)\1{2,}$/u.test(key)) continue;
-    const match = second.find(other => normalize(other.text) === key &&
+    const key = compare(cue.text);
+    if (!/[\p{L}\p{N}]/u.test(key) || /^(.)\1{2,}$/u.test(key) ||
+        (group.target && /^(.{2,})\1{2,}$/u.test(key))) { reject('repetition'); continue; }
+    const matching = second.filter(other => compare(other.text) === key);
+    const match = matching.find(other =>
       Math.abs(other.startMs - cue.startMs) <= 650 &&
       Math.min(other.endMs, cue.endMs) - Math.max(other.startMs, cue.startMs) >= 160);
-    if (!match) continue;
+    if (!match) { reject(matching.length ? 'timing' : 'disagreement'); continue; }
     const startMs = Math.max(group.start, cue.startMs, match.startMs, result.at(-1)?.endMs ?? 0);
     const end = Math.min(group.end, cue.endMs, match.endMs);
     const spans = group.spans.filter(([a,b]) => a < end && b > startMs);
     const voiced = spans.reduce((sum, [a,b]) => sum + Math.min(end,b) - Math.max(startMs,a), 0);
-    if (voiced < Math.max(240, (end - startMs) * 0.4)) continue;
-    if (spans.some(([a], i) => i && a - spans[i-1][1] > 1000)) continue;
+    if (voiced < Math.max(240, (end - startMs) * 0.4)) { reject('insufficient-signal'); continue; }
+    if (spans.some(([a], i) => i && a - spans[i-1][1] > 1000)) { reject('long-pause'); continue; }
     result.push({ ...cue, startMs: Math.max(startMs, spans[0][0]),
       endMs: Math.min(end, spans.at(-1)[1] + 160) });
   }
@@ -67,16 +92,24 @@ export function verifiedCues(group, first, second) {
 
 // Require agreement across distinct encodes. A blank response or a partial
 // match on the initial pair is not enough to give up on a voiced gap.
-export async function recoverGroup(group, listen, report = () => {}, accepted = []) {
+export async function recoverGroup(group, listen, report = () => {}, accepted = [], reject = () => {}) {
   const attempts = [];
-  const settings = group.probe ? [[6, 900], [18, 1500]] :
+  const settings = group.target ? [[0,360],[9,850]] : group.probe ? [[6, 900], [18, 1500]] :
     group.repair ? [[8, 1200], [18, 1800], [12, 700]] :
     [[18, 480], [22, 700], [20, 320], [24, 900]];
+  if (group.target && group.voiced < 240) { reject('insufficient-signal'); return accepted; }
   for (const [gain, padding] of settings) {
     const current = await listen(group, gain, padding);
+    if (!current.length) {
+      reject('empty');
+      if (group.target) break; // Two votes are impossible, do not buy a second empty vote.
+    }
     for (const previous of attempts) {
-      for (const cue of verifiedCues(group, previous, current)) {
-        if (group.probe && /^(?:[あぁはんうーっ\s。、…!?！？]+|[ahum\s.,!?]+)$/iu.test(cue.text)) continue;
+      const confirmed = verifiedCues(group, previous, current, reject);
+      if (group.target) confirmed.push(...verifiedCues(group,current,previous));
+      for (const cue of confirmed) {
+        if (group.target && fragment(cue,group.language)) { reject('fragment'); continue; }
+        if (group.probe && /^(?:[あぁはんうーっ\s。、…!?！？]+|[ahum\s.,!?]+)$/iu.test(cue.text)) { reject('nonlexical'); continue; }
         if (accepted.some(other =>
           (other.startMs < cue.endMs && cue.startMs < other.endMs) ||
           (normalize(other.text) === normalize(cue.text) && Math.abs(other.startMs - cue.startMs) <= 650)
@@ -131,18 +164,26 @@ export function recoveryPlan(intervals, cues, durationMs, language, repair, prob
 }
 
 export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger,
-  checkpoint = {}, save = async () => {}, listenOverride, repair = false, probes = [] }) {
-  const groups = recoveryPlan(intervals,cues,durationMs,languageCode,repair,probes);
+  checkpoint = {}, save = async () => {}, listenOverride, repair = false, probes = [], targets }) {
+  const groups = targets ? reviewGroups(targets,intervals,checkpoint.activity,cues,durationMs,languageCode) :
+    recoveryPlan(intervals,cues,durationMs,languageCode,repair,probes);
   const key = signature([groups, cues, languageCode]);
   const state = checkpoint.recovery ??= { key, total: groups.length, done: 0, cues: [], attempts: {} };
+  const audit = checkpoint.audit ??= { requests:{}, decisions:[] };
   if (state.key !== key || state.total !== groups.length || !Number.isInteger(state.done) ||
       state.done < 0 || state.done > groups.length || !validCues(state.cues, 0, durationMs) ||
-      !state.attempts || !Object.values(state.attempts).every(items => validCues(items))) {
+      !state.attempts || !Object.values(state.attempts).every(items => validCues(items)) ||
+      !audit.requests || !Array.isArray(audit.decisions) ||
+      !Object.values(audit.requests).every(entry => validCues(entry?.cues))) {
     throw checkpointError('ช่วงตรวจเสียงที่บันทึกไว้ไม่ตรงกับซับต้นฉบับ');
   }
-  async function listen(group, gain, padding) {
+  function bounds(group, padding) {
     const start = Math.max(group.repair ? 0 : group.left, group.start - padding);
     const end = Math.min(group.repair ? durationMs : group.right, group.end + padding);
+    return { start,end };
+  }
+  async function listen(group, gain, padding) {
+    const { start,end } = bounds(group,padding);
     const { stdout } = await promisify(execFile)('ffmpeg', [
       '-v','error','-ss',String(start / 1000),'-t',String((end - start) / 1000),'-i',file,
       '-af',`volume=${gain}dB,alimiter=limit=0.9:level=0:latency=1`,
@@ -153,21 +194,36 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
   if (checkpoint.phase === 'asr' || !checkpoint.phase) await save('recovery');
   for (let index = state.done; index < groups.length; index++) {
     const group = groups[index];
-    if (group.probe || group.repair) {
+    if (group.target) {
+      await logger.log('ตรวจจุด ' + group.target + '/' + targets.length + ' • ' + group.start/1000 + '–' + group.end/1000 + ' วินาที', { toDb:true });
+    } else if (group.probe || group.repair) {
       await logger.log(`ตรวจ${group.probe ? 'คลื่นเสียงนอก VAD' : 'เศษคำพร้อมบริบท'} ${group.start/1000}–${group.end/1000} วินาที`, { toDb: true });
     }
     if (index % 10 === 0) {
       await logger.log(`ตรวจเสียงที่ยังไม่มีซับ ${index+1}/${groups.length} ช่วง • ยืนยันแล้ว ${state.cues.length} คิว`, { toDb: true });
     }
     // Replay the local agreement checks, never a completed provider request.
+    const reasons = {};
+    const reject = reason => { reasons[reason] = (reasons[reason] || 0)+1; };
+    const requests = [];
     const verified = await recoverGroup(group, async (g, gain, padding) => {
       const id = gain + '-' + padding;
+      const {start,end} = bounds(g,padding);
+      const token = signature([checkpoint.audioId, checkpoint.model, languageCode, start, end, gain]);
+      requests.push(token);
       if (!state.attempts[id]) {
-        state.attempts[id] = await (listenOverride || listen)(g, gain, padding);
+        state.attempts[id] = audit.requests[token]?.cues ?? await (listenOverride || listen)(g, gain, padding);
+        audit.requests[token] = {start,end,gain,cues:state.attempts[id]};
         await save('recovery');
       }
-      return repair ? state.attempts[id].filter(c => !fragment(c,languageCode)) : state.attempts[id];
-    });
+      audit.requests[token] ??= {start,end,gain,cues:state.attempts[id]};
+      return state.attempts[id].filter(c => {
+        if (repair && fragment(c,languageCode)) { reject('fragment'); return false; }
+        if (targets && (c.startMs >= g.end || c.endMs <= g.start)) { reject('context-only'); return false; }
+        return true;
+      });
+    }, undefined, [], reject);
+    audit.decisions.push({ group, requests, reasons, verified });
     state.cues.push(...verified);
     state.done++;
     state.attempts = {};

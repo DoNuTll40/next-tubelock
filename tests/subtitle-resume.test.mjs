@@ -8,6 +8,7 @@ import * as progress from '../scripts/subtitle-progress.mjs';
 import { speechChunks, alignSpeech } from '../scripts/speech-windows.mjs';
 import { recoverSpeech, activityProbes, speechGaps } from '../scripts/recover-speech.mjs';
 import * as quality from '../scripts/subtitle-quality.mjs';
+import * as review from '../scripts/subtitle-review.mjs';
 import { TRANSCRIBE_MODEL, throttleInterjectionStreaks, transcribeWithAutoSplit } from '../scripts/gemini-transcribe.js';
 import { cuesToSrt, fitGeneratedCueTiming } from '../src/lib/subtitleUtils.js';
 
@@ -38,7 +39,7 @@ function fixture() {
   const f = { calls: [], writes: [], prompts: [], run: {}, vad: intervals, mode: 'resume', audioId: 'mp3' };
   f.start = async (prompt = '', language = 'en') => {
     const deps = {
-      ...cp, ...progress, ...quality, activityProbes, speechGaps, speechChunks, alignSpeech, throttleInterjectionStreaks, fitGeneratedCueTiming, cuesToSrt,
+      ...cp, ...progress, ...quality, ...review, activityProbes, speechGaps, speechChunks, alignSpeech, throttleInterjectionStreaks, fitGeneratedCueTiming, cuesToSrt,
       TRANSCRIBE_MODEL, ASR_CHUNK_SECONDS: 180, GEMINI_API_KEY: 'test', TRANSLATE_MODEL: 'translator',
       SUBTITLE_THAI_TRANSLATE_PROMPT: 'base', TRANSLATE_CONCURRENCY: 3, RESUME_MODE: f.mode,
       formatDurationShort: String, stripSpeakerTags: String, localizeThaiSpeakerTags: String,
@@ -71,7 +72,7 @@ function fixture() {
         f.calls.push('translate');
         f.prompts.push(custom);
         if (f.stop === 'translate') throw quota();
-        return items.map(c => ({ ...c, text: 'ไทย ' + c.text }));
+        return items.map(c => ({ ...c, text: f.translateText?.(c) || 'แปลไทย' }));
       },
     };
     const { generateSubtitlesWithGemini } = load(['loadSubtitleCheckpointFromOneDrive', 'generateSubtitlesWithGemini'], deps);
@@ -181,6 +182,38 @@ test('repair translates a joined word only, preserving other Thai cues and uploa
   assert.equal(f.run.meta.translatedCues,1);
   assert.deepEqual(await f.start('','ja'),result);
   assert.deepEqual(f.calls,['vad','translate']);
+});
+
+test('targeted repair keeps other cues, handles the Thai gloss and resumes without retranslating', async () => {
+  const f=fixture();
+  f.existing={original:[cue(0),cue(2)],thai:[{...cue(0),text:'수고하셨습니다 (เหนื่อยหน่อยนะ)'},{...cue(2),text:'จบ'}],
+    tracks:[{lang:'ja'},{lang:'th'}],targets:[{kind:'activity',startMs:20000,endMs:21500}]};
+  f.answer=()=>[{...cue(1),text:'こんにちは'}];
+  f.stop='gain9';
+  await assert.rejects(f.start('','ja'),{httpStatus:429});
+  f.stop=null;
+  const result=await f.start('','ja');
+  assert.equal(result.quality.reviewed[0].coveredMs,1500);
+  assert.match(result.thaiSrt,/เหนื่อยหน่อยนะ/);
+  assert.doesNotMatch(result.thaiSrt,/수고/);
+  assert.equal(result.totalCues,3);
+  assert.equal(f.run.archive.data.audit.decisions.length,1);
+  assert.deepEqual(await f.start('','ja'),result);
+  assert.deepEqual(f.calls,['vad','gain0','gain9','gain9','translate']);
+});
+
+test('only untranslated lines are rechecked, persisted and skipped during publication resume', async () => {
+  const f=fixture();
+  let seen=0;
+  f.translateText=c=>{
+    seen++;
+    return c.startMs===20000 && seen<4 ? 'ยังมี 日本語' : 'แปลแล้ว';
+  };
+  const result=await f.start();
+  assert.equal(seen,4);
+  assert.equal(JSON.parse(f.saved).languageFixes.translation.texts.length,1);
+  assert.deepEqual(await f.start(),result);
+  assert.equal(seen,4);
 });
 
 test('changed language, prompt, audio, identity, missing cues and invalid timing preserve the original file', async () => {
@@ -299,7 +332,8 @@ test('checkpoint URLs stay private on cached playback responses including adult 
   const service = readFileSync(new URL('../src/lib/videoSourceService.js', import.meta.url), 'utf8');
   const { formatSourceForClient } = load(['isPlaybackItem', 'formatSourceForClient'],
     { protectSourcePreviews: d => d, wrapWithWorkerCache: (_, url) => url }, service);
-  const items = ['master.m3u8', cp.SUBTITLE_CHECKPOINT_FILE, 'subtitle_gaps_abc.json'].map(name => ({ name }));
+  const items = ['master.m3u8', cp.SUBTITLE_CHECKPOINT_FILE, 'subtitle_gaps_abc.json', 'subtitle_gaps_repair_def.json',
+    review.archiveName(8,'mp3','ja')].map(name => ({ name }));
   for (const preview of [true, false]) {
     assert.deepEqual(formatSourceForClient({ items }, preview).items.map(i => i.name), ['master.m3u8']);
   }

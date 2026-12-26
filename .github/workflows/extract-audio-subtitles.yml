@@ -33,7 +33,7 @@ on:
         type: string
         default: ''
       resume_mode:
-        description: 'resume, fresh, gaps (add only), or repair (gaps and suspect fragments on generated tracks)'
+        description: 'resume, fresh, gaps (add only), repair (gaps and fragments), or review (saved quality warnings only)'
         required: false
         type: string
         default: 'resume'
