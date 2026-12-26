@@ -22,6 +22,7 @@ import { recoverSpeech, readGeneratedTrack, activityProbes, speechGaps } from '.
 import { joinJapaneseWords, reconcileRepairs, reviewTracks, splitThaiIndexes } from './subtitle-quality.mjs';
 import { targetsFrom, archiveName, checkTiming, cleanGloss, untranslated, protectCoverage, reviewSummary, summarizeIssues } from './subtitle-review.mjs';
 import { offlineReview } from './offline-subtitles.mjs';
+import { MEANING_VERSION, translationGuide, guidePrompt, recordMeaning, repairMeaning, guardNewTranslation } from './subtitle-meaning.mjs';
 import {
   checkpointError, checkpointWriter, checkIntervals, identifyAudio, progressOf, signature, translateSaved,
 } from './subtitle-progress.mjs';
@@ -673,16 +674,18 @@ async function translateCuesToThaiWithGemini(
   detectedLangName,
   modelName,
   customPrompt,
-  { chunkInfo = '', logger = null, before = [], after = [], review = false, guardRequests = false } = {}
+  { chunkInfo = '', logger = null, before = [], after = [], review = false, guardRequests = false, guide, neighbours } = {}
 ) {
   const items = cuesBatch.map((cue, idx) => ({
     id: idx + 1,
     clip_start_seconds: cue.startMs / 1000,
     ...(review && { clip_end_seconds: cue.endMs / 1000 }),
+    ...(neighbours && {context_only:neighbours[idx]}),
     text: cue.text.trim(),
   }));
   const prompt = [
     SUBTITLE_THAI_TRANSLATE_PROMPT,
+    guidePrompt(guide,cuesBatch),
     'คงคำอุทาน คำลังเล คำพูดซ้ำ และการแก้คำกลางประโยคไว้ในคำแปลตามต้นฉบับ',
     `ภาษาต้นฉบับ: ${detectedLangName}`,
     customPrompt ? `คำสั่งเพิ่มเติมจากผู้ใช้งาน:\n${customPrompt}` : '',
@@ -1077,7 +1080,7 @@ async function generateSubtitlesWithGemini(
   if (!Number.isFinite(audioDurationSec) || audioDurationSec <= 0) throw new Error('Cannot determine audio duration');
 
   const targets = existing?.targets;
-  const file = existing?.offline ? 'subtitle_gaps_' + signature(['offline',existing.tracks,existing.prior]) + '.json' :
+  const file = existing?.offline ? 'subtitle_gaps_' + signature([existing.meaning?'meaning':'offline',existing.tracks,existing.prior]) + '.json' :
     targets ? 'subtitle_gaps_' + signature(['review',existing.tracks,targets]) + '.json' :
     existing ? 'subtitle_gaps_' + (existing.repair ? 'repair_' : '') + signature(existing.tracks) + '.json' : SUBTITLE_CHECKPOINT_FILE;
   if (existing && run.meta?.checkpointFile?.startsWith('subtitle_gaps_') && run.meta.checkpointFile !== file) {
@@ -1160,9 +1163,9 @@ async function generateSubtitlesWithGemini(
     if (archive) {
       if (archive.audioId !== audioId || archive.language !== langCode || archive.videoId !== vidNum ||
           !archive.audit?.requests) throw checkpointError('ประวัติตรวจซับไม่ตรงกับเสียงเดิม');
-      const { decisions,review,...saved }=archive.audit;
+      const { decisions,review,meaning,...saved }=archive.audit;
       checkpoint.audit = { ...saved, decisions:[], history:[...(saved.history||[]),
-        {jobId:archive.jobId,decisions,review,quality:archive.quality}] };
+        {jobId:archive.jobId,decisions,review,meaning,quality:archive.quality}] };
     }
   }
   if (run.previousTracks) {
@@ -1179,6 +1182,7 @@ async function generateSubtitlesWithGemini(
   const base = {
     ...(targets && {reviewTargets:targets}),
     ...(existing?.prior && {reviewPrior:existing.prior,offline:!!existing.offline}),
+    ...(existing?.meaning && {meaningReview:true}),
     state: 'running', model: TRANSCRIBE_MODEL, translateModel: TRANSLATE_MODEL,
     sourceLanguage: langCode, sourceLanguageLabel: langLabel, resumedFromChunk, checkpointFile: file, issue: null,
   };
@@ -1189,14 +1193,14 @@ async function generateSubtitlesWithGemini(
   const save = checkpointWriter(checkpoint,
     snapshot => saveSubtitleCheckpointToOneDrive(driveId, streamFolderId, tempDir, snapshot, file, jobId), confirm);
   if (existing?.offline) {
-    if (existing.prior.trackSignature &&
+    if (!existing.meaning && existing.prior.trackSignature &&
         existing.prior.trackSignature!==signature([cuesToSrt(existing.original),cuesToSrt(existing.thai)]))
       throw checkpointError('ซับเปลี่ยนไปหลังตรวจครั้งก่อน');
     checkpoint.audit ??= {requests:{},decisions:[]};
     if (!checkpoint.offlinePlan) {
       const input=process.env.SUBTITLE_REVIEW_FILE;
       const {local={},...plan}=input ? JSON.parse(await fs.promises.readFile(input,'utf8')) : {};
-      if (!input && process.env.SUBTITLE_LOCAL_MODEL) {
+      if (!existing.meaning && !input && process.env.SUBTITLE_LOCAL_MODEL) {
         Object.assign(plan,{model:process.env.SUBTITLE_LOCAL_MODEL,baseline:signature(existing.tracks),audioId});
       }
       if (Object.keys(plan).length && (plan.audioId!==audioId || plan.baseline!==signature(existing.tracks)))
@@ -1205,7 +1209,8 @@ async function generateSubtitlesWithGemini(
       checkpoint.audit.local={...checkpoint.audit.local,...local};
       await save('recovery');
     }
-    const result=await offlineReview({existing,prior:existing.prior,language:langCode,
+    const reviewer=existing.meaning ? repairMeaning : offlineReview;
+    const result=await reviewer({existing,prior:existing.prior,language:langCode,
       languageCode:sourceLangMeta.bcp47, audioId, file:seekAudioPath, jobId,
       durationMs:Math.round(audioDurationSec*1000),checkpoint,save,model:TRANSCRIBE_MODEL,
       logger,plan:checkpoint.offlinePlan});
@@ -1213,7 +1218,10 @@ async function generateSubtitlesWithGemini(
       throw checkpointError('ผลซ่อมต่างจากแผนที่ตรวจไว้');
     run.archive={file:archiveFile,data:{videoId:vidNum,audioId,language:langCode,jobId,
       audit:checkpoint.audit,quality:checkpoint.quality,previous:run.previousTracks}};
-    await logger.log('ตรวจออฟไลน์ '+result.quality.offline.checked+' รายการ • เพิ่ม '+result.quality.offline.added+
+    if (existing.meaning) {
+      const stats=result.quality.meaning;
+      await logger.log('ตรวจความหมาย '+stats.checked+' คิว • แก้ไข '+stats.changed+' คิว • ไม่เรียก API ถอดเสียงหรือแปล',{toDb:true});
+    } else await logger.log('ตรวจออฟไลน์ '+result.quality.offline.checked+' รายการ • เพิ่ม '+result.quality.offline.added+
       ' คิว • ไม่เรียก API ถอดเสียงหรือแปล',{toDb:true});
     return {...result,totalChunks,detectedLangName:sourceLangMeta.label};
   }
@@ -1375,11 +1383,12 @@ async function generateSubtitlesWithGemini(
       throw checkpointError('การตรวจจะทำให้คิวเดิมหาย จึงหยุดก่อนเผยแพร่');
     }
     quality.trackSignature=signature([cuesToSrt(source),cuesToSrt(thai)]);
+    if (!dominantLang.isThai) quality.meaning=recordMeaning(checkpoint,source,thai,dominantLang.code);
     checkpoint.quality = { quality, comparison, timing, output:signature([source,thai]) };
     if (checkpoint.audit) {
       const pairs=checkpoint.audit.pairs??={};
       source.forEach((c,i)=>{
-        if (!untranslated(thai[i].text) && !thai[i].text.includes('[ฟังไม่ชัด]'))
+        if (!untranslated(thai[i].text) && !/\[(ฟังไม่ชัด|รอตรวจคำแปล)\]/.test(thai[i].text))
           pairs[signature([audioId,langCode,c.startMs,c.endMs,c.text])]=thai[i].text;
       });
     }
@@ -1455,15 +1464,25 @@ async function generateSubtitlesWithGemini(
   }
   const retainedThai = allOriginalCues.filter(c => unchanged.has(c)).map(c => unchanged.get(c));
   const pending = allOriginalCues.filter(c => !unchanged.has(c));
+  // Never change the prompt key of a partially translated checkpoint.
+  if (!checkpoint.translation && !checkpoint.meaningVersion) {
+    checkpoint.meaningVersion=MEANING_VERSION;
+    checkpoint.guide=translationGuide(allOriginalCues,dominantLang.code);
+  }
   const translated = await translateSaved({
     checkpoint, pending, context: allOriginalCues, model: TRANSLATE_MODEL, language: dominantLang.code, guardRequests:Boolean(targets),
-    prompt: [SUBTITLE_THAI_TRANSLATE_PROMPT, customPrompt, ...(review ? ['timed-review-v1'] : [])], concurrency: TRANSLATE_CONCURRENCY, save, logger,
+    prompt: [SUBTITLE_THAI_TRANSLATE_PROMPT, customPrompt, ...(review ? ['timed-review-v1'] : []),
+      ...(checkpoint.meaningVersion ? [checkpoint.meaningVersion,checkpoint.guide] : [])], concurrency: TRANSLATE_CONCURRENCY, save, logger,
     translate: (batch, chunkInfo) => {
       const first = allOriginalCues.indexOf(batch[0]);
       const after = allOriginalCues.indexOf(batch.at(-1)) + 1;
+      const neighbours=checkpoint.guide && after-first!==batch.length ? batch.map(c=>{
+        const i=allOriginalCues.indexOf(c);
+        return [allOriginalCues[i-1]?.text,allOriginalCues[i+1]?.text];
+      }) : null;
       return translateCuesToThaiWithGemini(batch, dominantLang.shortLabel || dominantLang.englishName,
         TRANSLATE_MODEL, customPrompt, {
-          chunkInfo, logger, review, guardRequests:Boolean(targets),
+          chunkInfo, logger, review, guardRequests:Boolean(targets), guide:checkpoint.guide, neighbours,
           before: allOriginalCues.slice(Math.max(0, first - 2), first).map(c => c.text),
           after: allOriginalCues.slice(after, after + 2).map(c => c.text),
         });
@@ -1493,6 +1512,15 @@ async function generateSubtitlesWithGemini(
         (existing?.thai[firstPass.indexOf(allOriginalCues[i])]?.text || '[ฟังไม่ชัด]');
     });
   }
+  if (checkpoint.meaningVersion) allThaiCues.forEach((c,i)=>{
+    const cue=allOriginalCues[i];
+    if (unchanged.has(cue)) return;
+    const safe=guardNewTranslation(cue,c,dominantLang.code,existing?.thai[firstPass.indexOf(cue)]);
+    if (safe!==c.text) {
+      (checkpoint.audit.withheld??={})[cue.startMs]=c.text;
+      c.text=safe;
+    }
+  });
   const quality = await qualityOf(displayOriginalCues, allThaiCues, translated);
   const mergedOriginalSrt = cuesToSrt(displayOriginalCues);
   if (checkpoint.phase !== 'upload') await save('upload');
@@ -1630,7 +1658,9 @@ async function main() {
   }
 
   const run = { meta: video.subtitle_meta?.hasCheckpoint ? video.subtitle_meta : null };
-  const offline = process.env.RESUME_MODE === 'review-local' ||
+  const meaning = process.env.RESUME_MODE === 'review-meaning' ||
+    (RESUME_MODE !== 'fresh' && Boolean(video.subtitle_meta?.meaningReview));
+  const offline = meaning || process.env.RESUME_MODE === 'review-local' ||
     (RESUME_MODE !== 'fresh' && Boolean(video.subtitle_meta?.offline));
   const targeted = offline || process.env.RESUME_MODE === 'review' ||
     (RESUME_MODE !== 'fresh' && Boolean(video.subtitle_meta?.reviewTargets));
@@ -1640,9 +1670,10 @@ async function main() {
     if (targeted && !audioOnly) {
       const reviewTargets = targetsFrom(video.subtitle_meta);
       const reviewPrior=video.subtitle_meta?.reviewPrior ?? video.subtitle_meta?.quality;
-      if ((!reviewTargets.length && !(offline && reviewPrior?.issues?.some(q=>q.kind==='speed'))) ||
+      if ((!meaning && !reviewTargets.length && !(offline && reviewPrior?.issues?.some(q=>q.kind==='speed'))) ||
+          (run.meta?.hasCheckpoint && Boolean(run.meta.meaningReview)!==meaning) ||
           (run.meta && !run.meta.reviewTargets)) throw checkpointError('ไม่มีจุดให้ซ่อมหรือมีงานอื่นค้างอยู่');
-      run.meta = { ...run.meta, reviewTargets,reviewPrior,offline };
+      run.meta = { ...run.meta, reviewTargets,reviewPrior,offline,meaningReview:meaning };
     }
     if (audioOnly) {
       await logger.log(`🎵 เริ่มงานสกัดไฟล์เสียง audio.mp3 อย่างเดียว (วิดีโอ #${vidNum} • ไม่บูตเสียงและไม่ส่งให้ AI)...`, { toDb: true });
@@ -1765,7 +1796,11 @@ async function main() {
         existing.targets = run.meta.reviewTargets;
         existing.prior = run.meta.reviewPrior;
         existing.offline=offline;
-        if (offline && (!original.isOriginal || (!sourceLangMeta.isThai && !thai.isAutoTranslate)))
+        existing.meaning=meaning;
+        if (meaning && (sourceLangMeta.isThai || original.id!=='original' || thai.id!=='th' ||
+            original.isOriginal===false || thai.isAutoTranslate===false || !existing.prior?.trackSignature))
+          throw checkpointError('ต้องมีแทร็กต้นฉบับและคำแปลที่มีประวัติตรวจ');
+        if (offline && !meaning && (!original.isOriginal || (!sourceLangMeta.isThai && !thai.isAutoTranslate)))
           throw checkpointError('ซ่อมออฟไลน์ได้เฉพาะแทร็กอัตโนมัติ');
       }
       existing.repair = process.env.RESUME_MODE === 'repair' ||

@@ -455,6 +455,29 @@ export default function StudioSubtitlesTab({
         }}
       />
 
+      {subtitleStatus === 'ready' && subtitleMeta?.quality?.meaning && (
+        <details className="rounded-xl border border-sky-500/30 p-3 text-xs">
+          <summary className="cursor-pointer font-semibold">
+            ตรวจความหมาย {subtitleMeta.quality.meaning.checked} คิว · ควรทวน {subtitleMeta.quality.meaning.count} คิว
+          </summary>
+          <p className="my-2">ต้นฉบับอาจถอดคลาดเคลื่อน {subtitleMeta.quality.meaning.source} คิว
+            {' · '}คำแปลอาจคลาดเคลื่อน {subtitleMeta.quality.meaning.translation} คิว</p>
+          {subtitleMeta.quality.meaning.providerRequests === 0 && <p className="mb-2">
+            แก้ต้นฉบับ {subtitleMeta.quality.meaning.sourceEdits} คิว · แก้คำแปล {subtitleMeta.quality.meaning.translated} คิว · ไม่ใช้โควตา API เพิ่ม
+          </p>}
+          <ul className="max-h-44 overflow-y-auto">
+            {subtitleMeta.quality.meaning.issues.map(({cue,startMs,original,meaning})=>(
+              <li key={cue}>#{cue} · {formatMsToSrtTimestamp(startMs)} · {[...original,...meaning].map(reason=>({
+                fragment:'อาจถอดคำไม่ครบ', particle:'ตรวจคำช่วย', boundary:'ตรวจรอยต่อประโยค',
+                'split-word':'คำอาจแยกข้ามคิว', listen:'ฟังเสียงต้นฉบับซ้ำ', action:'อาจเพิ่มการกระทำ',
+                question:'ตรวจประโยคคำถาม', negative:'ตรวจคำปฏิเสธ', speaker:'ตรวจผู้พูด',
+                number:'ตรวจตัวเลข', term:'ตรวจศัพท์เฉพาะ', consistency:'คำเดิมแปลต่างกัน',
+              })[reason] || reason).join(' · ')}</li>
+            ))}
+          </ul>
+          {subtitleMeta.quality.meaning.count>100 && <p>แสดง 100 คิวแรก</p>}
+        </details>
+      )}
       {/* Track List & Actions */}
       {subtitleStatus === 'ready' && subtitleMeta?.quality?.count > 0 && (
         <details className="rounded-xl border border-amber-500/30 p-3 text-xs">

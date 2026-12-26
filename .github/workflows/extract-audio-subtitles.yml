@@ -33,7 +33,7 @@ on:
         type: string
         default: ''
       resume_mode:
-        description: 'resume, fresh, gaps, repair, review, or review-local (saved warnings, zero provider calls)'
+        description: 'resume, fresh, gaps, repair, review, review-local or review-meaning (offline bilingual checks)'
         required: false
         type: string
         default: 'resume'
