@@ -12,6 +12,8 @@
  * - Legacy (`all`):      Runs all 5 lanes + finalize sequentially in one process (local CLI fallback)
  */
 
+import { FATAL_EXIT, workerExitCode } from './transcode-retry.mjs';
+import { checkHlsBatch } from './hls-batch.mjs';
 import { videoPlan, planExtras } from './video-plan.mjs';
 import { createUploadLimiter, DIRECT_UPLOAD_LIMIT, retryAfterMs } from './upload-limiter.mjs';
 import { assertAudioSamples } from './audio-check.mjs';
@@ -39,7 +41,7 @@ import {
     DEFAULT_HLS_SEGMENT_SEC,
     getShardInitFileName,
     getShardManifestFileName,
-    getShardSegmentPrefix,
+    getShardSegmentPrefix, shardFmp4Args,
     mergeHlsShardManifests,
     parseHlsShardManifest,
 } from '../src/lib/uhdShards.mjs';
@@ -137,13 +139,13 @@ ONEDRIVE_USER_ID = ONEDRIVE_USER_ID.replace('@donuttll40.', '@donutll40.');
 
 if (!VIDEO_ID || (!RAW_FILE_NAME && TRANSCODE_LANE !== 'finalize' && !TRANSCODE_LANE.startsWith('merge_'))) {
     console.error('❌ Missing required parameters: VIDEO_ID and RAW_FILE_NAME must be provided.');
-    process.exit(1);
+    process.exit(FATAL_EXIT);
 }
 
 const vidNum = Number(VIDEO_ID);
 if (!Number.isFinite(vidNum) || vidNum <= 0) {
     console.error(`❌ Invalid VIDEO_ID: "${VIDEO_ID}". Expected a positive integer.`);
-    process.exit(1);
+    process.exit(FATAL_EXIT);
 }
 
 let versionNum = null;
@@ -151,13 +153,13 @@ if (VERSION_ID) {
     versionNum = Number(VERSION_ID);
     if (!Number.isFinite(versionNum) || versionNum <= 0) {
         console.error(`❌ Invalid VERSION_ID: "${VERSION_ID}". Expected a positive integer.`);
-        process.exit(1);
+        process.exit(FATAL_EXIT);
     }
 }
 
 if (!DATABASE_URL || !AZURE_TENANT_ID || !AZURE_CLIENT_ID || !AZURE_CLIENT_SECRET || !ONEDRIVE_USER_ID) {
     console.error('❌ Missing required environment secrets. Check GitHub Actions secrets configuration.');
-    process.exit(1);
+    process.exit(FATAL_EXIT);
 }
 
 // 2. Initialize Database Client
@@ -272,8 +274,12 @@ async function fetchWithRetry(url, { uploadLimiter, ...options } = {}, retries =
                 signal: AbortSignal.timeout(90000),
             });
             const res = uploadLimiter ? await uploadLimiter.run(send, delay) : await send();
-            if ((res.status === 423 || res.status === 429 || res.status === 503 || res.status === 504) && i < retries - 1) {
-                const waitMs = Math.max(delay, retryAfterMs(res));
+            const retryable = [423, 429, 503, 504].includes(res.status);
+            const retryMs = (retryable || res.status >= 500) && res.headers.get('Retry-After')
+                ? retryAfterMs(res) : 0;
+            if (retryMs > 0) process.send?.({ retryAt: Date.now() + Math.min(retryMs, 86400000) });
+            if (retryable && i < retries - 1 && retryMs < 345 * 60000) {
+                const waitMs = Math.max(delay, retryMs || 3000);
                 await res.body?.cancel().catch(() => {});
                 console.warn(`⏳ [HTTP ${res.status}] Rate limited/locked. Waiting ${(waitMs / 1000).toFixed(1)}s before retry ${i + 1}/${retries}...`);
                 await new Promise((r) => setTimeout(r, waitMs));
@@ -1065,7 +1071,9 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
                 const err = await res.text();
                 throw new Error(`Failed to upload ${fileName} (${res.status}): ${err}`);
             }
-            return await res.json();
+            const uploaded = await res.json();
+            if (!uploaded?.id) throw Error('Upload not confirmed: ' + fileName);
+            return uploaded;
         }
     }
 
@@ -1141,6 +1149,7 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
         await fh.close().catch(() => { });
     }
 
+    if (!uploadResult?.id) throw Error('Upload session did not confirm ' + fileName);
     return uploadResult;
 }
 
@@ -1149,8 +1158,10 @@ async function uploadFileToOneDrive(driveId, folderId, fileName, filePath, optio
 async function uploadBatchFilesAndCleanup(driveId, folderId, hlsOutputDir, fileNames, cleanupTsAfterUpload = true, passLabel = '', copy = false) {
     const uploadLimiter = createUploadLimiter(copy);
     const filtered = fileNames.filter((f) => f !== 'master.m3u8');
-    const segmentAndAssetFiles = filtered.filter((f) => !f.endsWith('.m3u8'));
-    const playlistFiles = filtered.filter((f) => f.endsWith('.m3u8'));
+    const isIndex = f => f.endsWith('.m3u8') || /^shard_.*\.json$/.test(f);
+    const segmentAndAssetFiles = filtered.filter(f => !isIndex(f));
+    const playlistFiles = filtered.filter(isIndex);
+    checkHlsBatch(hlsOutputDir, filtered);
 
     if (passLabel) {
         await logger.log(
@@ -1738,7 +1749,7 @@ function runFFmpeg(args, onProgress, stepLabel = '', durationSec = 0, options = 
         proc.stderr.on('data', (d) => {
             const str = d.toString();
             for (const line of str.split(/[\r\n]+/)) {
-                if (/error|corrupt|premature|invalid|failed|input\/output|no space|ended prematurely|timed out/i.test(line)) {
+                if (/error|corrupt|premature|invalid|failed|input\/output|unknown encoder|unknown decoder|no space|ended prematurely|timed out/i.test(line)) {
                     diagnostics.push(line.replace(/https?:\/\/\S+/gi, '[URL]').slice(0, 400));
                     if (diagnostics.length > 8) diagnostics.shift();
                 }
@@ -1981,11 +1992,7 @@ async function runHighQualityPass({
     const inputSeekArgs = isShardedPass && shardStartSec > 0 ? ['-ss', String(shardStartSec)] : [];
     const outputLimitArgs =
         isShardedPass && shardEndSec != null ? ['-t', String(shardEndSec - shardStartSec)] : [];
-    // Avoid adding the B-frame reorder delay again at each 1080p fMP4
-    // discontinuity. Keep both the tone-mapped and HDR tracks on the same clock.
-    const shardTimestampArgs = isShardedPass && ['hd', 'fhd'].includes(lane) && useFmp4
-        ? ['-avoid_negative_ts', 'disabled', '-hls_segment_options', 'movflags=+negative_cts_offsets']
-        : [];
+    const shardTimestampArgs = isShardedPass && useFmp4 ? shardFmp4Args(shardStartSec) : [];
     const shardInfoSuffix = isShardedPass
         ? ` • Shard ${shardIdx + 1}/${shardCount} (${formatTime(shardStartSec)}–${shardEndSec != null ? formatTime(shardEndSec) : formatTime(duration)})`
         : '';
@@ -2130,6 +2137,8 @@ async function runHighQualityPass({
         const manifestPayload = {
             ...parsedShard,
             runId: TRANSCODE_RUN_ID,
+            schema: 2, videoId: vidNum, versionId: versionNum,
+            startSec: shardStartSec, seconds: shardTargetDuration, endSec: shardEndSec ?? duration,
             qualityMeta: {
                 name: qualityName,
                 width,
@@ -2447,7 +2456,8 @@ async function runSdSlice(ctx, shard) {
     const storyboardReady = await publishStoryboard(hlsOutputDir, plan,
         args => runFFmpeg(args, null, 'Storyboard ' + shard.label, plan.storyboardSeconds, { cwd: hlsOutputDir }),
         names => uploadBatchFilesAndCleanup(driveId, streamFolderId, hlsOutputDir, names, false, 'Storyboard'));
-    const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID, storyboardReady);
+    const files = stageSdSlice(hlsOutputDir, plan, shard, meta, TRANSCODE_RUN_ID, storyboardReady,
+        { videoId: vidNum, versionId: versionNum });
     if (shard.index === 0 && SD_GROUP !== 'standard') {
         await prepareSdPreview(ctx);
         if (fs.existsSync(path.join(hlsOutputDir, PREVIEW_FILE_NAME))) files.push(PREVIEW_FILE_NAME);
@@ -3387,6 +3397,7 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
     let latestVideoMeta = null;
     let storyboardReady = true;
     const mergedSummaryParts = [];
+    let referencePlan;
 
     for (const qualityName of candidateQualities) {
         // Dual-range inputs produce an SDR fMP4 rendition AND a matching HDR
@@ -3411,6 +3422,11 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
         if (sd) {
             const { sdTiers, videoMeta } = manifests[0];
             const alignment = sdGroup ? DEFAULT_HLS_SEGMENT_SEC : 500;
+            const allowed = sdGroup === 'standard' ? [240, 360, 480] : sdGroup ? [144] : [144, 240, 360, 480];
+            if (!Array.isArray(sdTiers) || sdTiers[0] !== allowed[0] || !sdTiers.includes(parseInt(qualityName, 10)) ||
+                sdTiers.some((tier, i) => !allowed.includes(tier) || (i && tier <= sdTiers[i-1]))) {
+                throw Error('Invalid SD rendition list');
+            }
             let next = 0;
             for (const manifest of manifests) {
                 if (manifest.startSec !== next || manifest.startSec % alignment ||
@@ -3426,7 +3442,15 @@ async function runMergeShardedLane({ sdGroup = process.env.SD_GROUP, driveId, st
                 candidateQualities.push(...sdTiers.slice(1).map(t => t + 'p'));
             }
         }
-        const mergedPlaylist = mergeHlsShardManifests(manifests);
+        const mergedPlaylist = mergeHlsShardManifests(manifests, {
+            videoId: vidNum, versionId: versionNum, runId: TRANSCODE_RUN_ID, qualityName,
+        });
+        // Sibling SD renditions and both dynamic ranges must cover the same source cuts.
+        const plan = JSON.stringify(manifests.map(m => [
+            m.schema, m.videoMeta.duration, m.startSec, m.seconds, m.sdTiers, m.isFmp4,
+        ]));
+        if (referencePlan && referencePlan !== plan) throw Error('Inconsistent cuts across renditions');
+        referencePlan = plan;
         const outPlaylistName = `${qualityName}.m3u8`;
         const outPlaylistPath = path.join(hlsOutputDir, outPlaylistName);
         fs.writeFileSync(outPlaylistPath, mergedPlaylist.playlistText, 'utf8');
@@ -3834,7 +3858,7 @@ async function main() {
                 errorMsg: err.message,
             });
         }
-        process.exitCode = 1;
+        process.exitCode = workerExitCode(err);
     } finally {
         try {
             if (fs.existsSync(tempDir)) {

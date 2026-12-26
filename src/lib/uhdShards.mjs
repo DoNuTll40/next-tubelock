@@ -227,6 +227,13 @@ export function computeFhdShardPlan(options = {}) {
   return computeLaneShardPlan({ ...options, lane: 'fhd' });
 }
 
+// MP4 fragments otherwise restart tfdt at zero in each independent encode.
+// An output offset alone is absorbed by the muxer's edit list.
+export function shardFmp4Args(startSec) {
+  return ['-avoid_negative_ts', 'disabled', '-output_ts_offset', String(startSec),
+    '-hls_segment_options', 'movflags=+negative_cts_offsets+frag_discont'];
+}
+
 export function getShardSegmentPrefix(qualityName, shardIndex) {
   return `stream_${qualityName}_s${shardIndex}_`;
 }
@@ -255,6 +262,7 @@ export function parseHlsShardManifest(
     .map((line) => line.trim())
     .filter(Boolean);
 
+  if (lines[0] !== '#EXTM3U') throw Error('Invalid HLS header');
   let version = isFmp4 ? 7 : 3;
   let targetDuration = DEFAULT_HLS_SEGMENT_SEC;
   let initFile = null;
@@ -273,9 +281,12 @@ export function parseHlsShardManifest(
       if (Number.isFinite(parsed) && parsed > 0) targetDuration = parsed;
       continue;
     }
+    if (hasEndlist) throw Error('Data after HLS end marker');
     if (line.startsWith('#EXT-X-MAP:')) {
+      if (initFile || segments.length) throw Error('Unexpected init map in shard');
       const match = line.match(/URI="([^"]+)"/i);
-      if (match?.[1]) initFile = match[1].trim();
+      if (!match?.[1]?.trim()) throw Error('Invalid init map');
+      initFile = match[1].trim();
       continue;
     }
     if (line === '#EXT-X-ENDLIST') {
@@ -283,19 +294,22 @@ export function parseHlsShardManifest(
       continue;
     }
     if (line.startsWith('#EXTINF:')) {
-      const dur = parseFloat(line.slice(8).split(',')[0]);
-      pendingDuration = Number.isFinite(dur) && dur > 0 ? dur : DEFAULT_HLS_SEGMENT_SEC;
+      const dur = Number(line.slice(8).split(',')[0]);
+      if (pendingDuration != null || !Number.isFinite(dur) || dur <= 0) throw Error('Invalid HLS segment duration');
+      pendingDuration = dur;
       continue;
     }
     if (line.startsWith('#')) continue;
 
+    if (pendingDuration == null) throw Error('Missing HLS segment duration');
     segments.push({
-      duration: Number((pendingDuration ?? DEFAULT_HLS_SEGMENT_SEC).toFixed(6)),
+      duration: pendingDuration,
       uri: line,
     });
     pendingDuration = null;
   }
 
+  if (pendingDuration != null) throw Error('Missing HLS segment URI');
   if (!hasEndlist) {
     throw new Error(`Shard ${shardIndex} playlist for ${qualityName} is missing #EXT-X-ENDLIST`);
   }
@@ -319,12 +333,76 @@ export function parseHlsShardManifest(
   };
 }
 
+// Legacy HQ manifests lack identity and bounds. Accept whole legacy sets only.
+// A new worker always writes both, including an explicit null for the base version.
+function validateShards(sorted, job) {
+  const first = sorted[0];
+  const seen = new Set();
+  const duration = first.videoMeta?.duration;
+  const timed = sorted.some(s => s.startSec !== undefined || s.endSec !== undefined || s.seconds !== undefined);
+  const identified = sorted.some(s => s.videoId !== undefined || s.versionId !== undefined);
+  const close = (a, b) => Math.abs(a - b) <= 0.001;
+  let next = 0;
+  let actual = 0;
+  if (job && (!(duration > 0) || !Number.isFinite(duration))) throw Error('Invalid source duration');
+  if ((first.schema === 2 || identified) && !timed) throw Error('Missing shard timeline');
+  for (const [index, s] of sorted.entries()) {
+    if (s.shardIndex !== index || s.shardCount !== sorted.length) throw Error('Missing or duplicate shard index/count');
+    if (s.schema !== first.schema || (s.schema !== undefined && s.schema !== 2) ||
+        s.qualityName !== first.qualityName || s.runId !== first.runId ||
+        s.videoMeta?.duration !== duration || s.isFmp4 !== first.isFmp4) throw Error('Inconsistent shard metadata');
+    if (identified || s.schema === 2) {
+      if (!Number.isSafeInteger(s.videoId) || s.videoId <= 0 ||
+          !(s.versionId === null || (Number.isSafeInteger(s.versionId) && s.versionId > 0)) ||
+          s.videoId !== first.videoId || s.versionId !== first.versionId ||
+          (job && (s.videoId !== job.videoId || s.versionId !== job.versionId))) throw Error('Mismatched shard video/version');
+    }
+    if (job) {
+      const q = s.qualityMeta;
+      if (s.runId !== job.runId || s.qualityName !== job.qualityName || q?.name !== s.qualityName ||
+          q.tier + 'p' + (q.is_hdr ? '_hdr' : '') !== q.name || Boolean(q.is_fmp4) !== s.isFmp4 ||
+          ['width','height','audio_channels','audio_layout','hdr_type','hdr_codec'].some(k => q[k] !== first.qualityMeta[k])) {
+        throw Error('Mismatched shard rendition');
+      }
+    }
+    if (!Array.isArray(s.segments) || !s.segments.length) throw Error('Empty shard');
+    if (s.isFmp4 ? !s.initFile || (job && s.initFile !== getShardInitFileName(s.qualityName, index)) : s.initFile) {
+      throw Error('Invalid shard init file');
+    }
+    let sum = 0;
+    for (const [n, seg] of s.segments.entries()) {
+      if (!Number.isFinite(seg?.duration) || seg.duration <= 0) throw Error('Invalid segment duration');
+      if (typeof seg.uri !== 'string' || !seg.uri.trim() || seen.has(seg.uri)) throw Error('Invalid or duplicate segment URI');
+      seen.add(seg.uri);
+      if (job && seg.uri !== getShardSegmentPrefix(s.qualityName, index) +
+          String(n).padStart(3, '0') + (s.isFmp4 ? '.m4s' : '.ts')) throw Error('Unexpected segment sequence');
+      sum += seg.duration;
+    }
+    if ((job || s.totalDurationSec !== undefined) && !close(sum, s.totalDurationSec)) throw Error('Shard duration checksum mismatch');
+    actual += sum;
+    if (timed) {
+      const end = s.startSec + s.seconds;
+      if (!Number.isFinite(s.startSec) || !Number.isFinite(s.seconds) || s.seconds <= 0 ||
+          !close(s.startSec, next) || (job && s.startSec % DEFAULT_HLS_SEGMENT_SEC) ||
+          ((s.schema === 2 || s.endSec != null) && (!Number.isFinite(s.endSec) || !close(end, s.endSec))) ||
+          Math.abs(sum - s.seconds) > 2.001) throw Error('Invalid shard timeline at ' + index);
+      next = end;
+    }
+  }
+  // Source duration is rounded to seconds. Allow the existing two seconds of
+  // muxing tolerance plus one frame per extra join for fractional frame rates.
+  if (duration != null && ((timed && !close(next, duration)) ||
+      Math.abs(actual - duration) > 2.001 + (sorted.length - 1) / Math.max(1, Number(first.videoMeta.fps) || 24))) {
+    throw Error('Incomplete HLS coverage');
+  }
+}
+
 /**
  * Stitches all shard manifests (`0 .. shardCount - 1`) into a single RFC 8216 VOD HLS playlist
  * with `#EXT-X-DISCONTINUITY` (and per-shard `#EXT-X-MAP` for fMP4) at shard boundaries so
  * `hls.js` / Safari / ExoPlayer reset MSE timestamps seamlessly with zero A/V drift or stall.
  */
-export function mergeHlsShardManifests(manifests = []) {
+export function mergeHlsShardManifests(manifests = [], job) {
   if (!Array.isArray(manifests) || manifests.length === 0) {
     throw new Error('Cannot merge empty shard manifest list');
   }
@@ -335,14 +413,7 @@ export function mergeHlsShardManifests(manifests = []) {
     throw new Error(`Incomplete shards: got ${sorted.length} of ${expectedCount}`);
   }
 
-  for (let i = 0; i < expectedCount; i++) {
-    if (Number(sorted[i].shardIndex) !== i) {
-      throw new Error(`Missing shard index ${i} (found ${sorted[i].shardIndex})`);
-    }
-    if (!Array.isArray(sorted[i].segments) || sorted[i].segments.length === 0) {
-      throw new Error(`Shard ${i} contains no segments`);
-    }
-  }
+  validateShards(sorted, job);
 
   const isFmp4 = sorted.some((m) => m.isFmp4 || m.initFile);
   let maxVersion = isFmp4 ? 7 : 3;

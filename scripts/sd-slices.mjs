@@ -4,7 +4,7 @@ import {
   getRenditionBitratePlan, getRenditionDimensions, supportsRendition, getSdEncodeProfile, getSdRenditionTiers,
 } from '../src/lib/transcodeResolution.mjs';
 import {
-  DEFAULT_HLS_SEGMENT_SEC, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix, parseHlsShardManifest,
+  DEFAULT_HLS_SEGMENT_SEC, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix, parseHlsShardManifest, shardFmp4Args,
 } from '../src/lib/uhdShards.mjs';
 
 export function storyboardSizes(width, height) {
@@ -52,8 +52,8 @@ export function sdSliceArgs({ meta, shard, input, audio, keyframes, toneMap, gro
       ...(!keyframes.includes('-fps_mode') ? ['-fps_mode', 'cfr'] : []),
       ...(endSec != null ? ['-t', String(seconds)] : []),
       ...audio, '-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_flags','independent_segments',
-      ...(isHdr ? ['-hls_segment_type','fmp4','-avoid_negative_ts','disabled',
-        '-hls_segment_options','movflags=+negative_cts_offsets',
+      ...(isHdr ? ['-hls_segment_type','fmp4',...(shard.count > 1 ? shardFmp4Args(startSec) :
+        ['-avoid_negative_ts','disabled','-hls_segment_options','movflags=+negative_cts_offsets']),
         '-hls_fmp4_init_filename', getShardInitFileName(name, index)] : []),
       '-hls_segment_filename', getShardSegmentPrefix(name, index) + (isHdr ? '%03d.m4s' : '%03d.ts'),
       name + '.m3u8');
@@ -132,7 +132,7 @@ export async function publishStoryboard(dir, plan, encode, upload) {
   }
 }
 
-export function stageSdSlice(dir, plan, shard, meta, runId, storyboardReady = true) {
+export function stageSdSlice(dir, plan, shard, meta, runId, storyboardReady = true, job) {
   for (const quality of plan.qualities) {
     const playlist = path.join(dir, quality.name + '.m3u8');
     const parsed = parseHlsShardManifest(fs.readFileSync(playlist, 'utf8'), {
@@ -142,6 +142,7 @@ export function stageSdSlice(dir, plan, shard, meta, runId, storyboardReady = tr
     console.log('[SD check]', summary);
     if (Math.abs(parsed.totalDurationSec - plan.seconds) > 2) throw Error('SD duration mismatch: ' + summary);
     const manifest = { ...parsed, qualityMeta: quality, runId, storyboardReady,
+      ...(job && { schema: 2, videoId: job.videoId, versionId: job.versionId, endSec: shard.startSec + plan.seconds }),
       sdTiers: plan.qualities.map(q => q.tier), startSec: shard.startSec, seconds: plan.seconds,
       videoMeta: { tileSizes: plan.tileSizes, duration: meta.duration, resolution: meta.resolutionLabel, fps: meta.fps,
         codec: meta.codec, bitrate: meta.bitrate, audio_channels: meta.audioChannels } };

@@ -51,3 +51,6 @@ ANTIGRAVITY-*
 scripts/download_fc*
 
 /temp_transcode/
+
+# Local album exports must stay outside application history.
+/downloads/

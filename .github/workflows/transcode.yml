@@ -98,13 +98,7 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - name: Encode slice with bounded retry
         timeout-minutes: 345
-        run: |
-          started=$SECONDS
-          if ! node scripts/transcode-worker.js; then
-            if (( SECONDS - started > 9600 )); then exit 1; fi
-            sleep $((15 + RANDOM % 30))
-            node scripts/transcode-worker.js
-          fi
+        run: node scripts/run-transcode.mjs
 
   merge_fast_sd:
     permissions:
@@ -155,13 +149,7 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - name: Encode slice with bounded retry
         timeout-minutes: 345
-        run: |
-          started=$SECONDS
-          if ! node scripts/transcode-worker.js; then
-            if (( SECONDS - started > 9600 )); then exit 1; fi
-            sleep $((15 + RANDOM % 30))
-            node scripts/transcode-worker.js
-          fi
+        run: node scripts/run-transcode.mjs
 
   merge_sd:
     name: "Merge 240p–480p + Storyboard HD #${{ inputs.video_id }}"
@@ -205,13 +193,7 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - name: Encode slice with bounded retry
         timeout-minutes: 345
-        run: |
-          started=$SECONDS
-          if ! node scripts/transcode-worker.js; then
-            if (( SECONDS - started > 9600 )); then exit 1; fi
-            sleep $((15 + RANDOM % 30))
-            node scripts/transcode-worker.js
-          fi
+        run: node scripts/run-transcode.mjs
 
   merge_hd:
     name: "Merge 720p #${{ inputs.video_id }}"
@@ -254,13 +236,7 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - name: Encode slice with bounded retry
         timeout-minutes: 345
-        run: |
-          started=$SECONDS
-          if ! node scripts/transcode-worker.js; then
-            if (( SECONDS - started > 9600 )); then exit 1; fi
-            sleep $((15 + RANDOM % 30))
-            node scripts/transcode-worker.js
-          fi
+        run: node scripts/run-transcode.mjs
 
   merge_fhd:
     name: "Merge 1080p #${{ inputs.video_id }}"
@@ -303,13 +279,7 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - name: Encode slice with bounded retry
         timeout-minutes: 345
-        run: |
-          started=$SECONDS
-          if ! node scripts/transcode-worker.js; then
-            if (( SECONDS - started > 9600 )); then exit 1; fi
-            sleep $((15 + RANDOM % 30))
-            node scripts/transcode-worker.js
-          fi
+        run: node scripts/run-transcode.mjs
 
   merge_qhd:
     name: "Merge 2K #${{ inputs.video_id }}"
@@ -352,13 +322,7 @@ jobs:
       - uses: ./.github/actions/hls-setup
       - name: Encode slice with bounded retry
         timeout-minutes: 345
-        run: |
-          started=$SECONDS
-          if ! node scripts/transcode-worker.js; then
-            if (( SECONDS - started > 9600 )); then exit 1; fi
-            sleep $((15 + RANDOM % 30))
-            node scripts/transcode-worker.js
-          fi
+        run: node scripts/run-transcode.mjs
 
   merge_uhd:
     name: "Merge 4K #${{ inputs.video_id }}"

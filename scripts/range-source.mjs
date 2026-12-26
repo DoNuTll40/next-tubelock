@@ -85,6 +85,7 @@ function rangeReader(source, refresh, { now = Date.now, sleep = delay, cooldown 
             const until = time + backoff + Math.floor(Math.random() * 1000);
             deferredMs += Math.max(0, until - Math.max(time, blockedUntil));
             blockedUntil = Math.max(blockedUntil, until);
+            process.send?.({ retryAt: blockedUntil });
           }
           await response.body?.cancel();
           if (status === 429 && cooldown) await cooldown.publish(Math.max(1, blockedUntil - now()));

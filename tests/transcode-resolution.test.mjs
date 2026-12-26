@@ -32,7 +32,7 @@ import { readSourceTracks } from '../src/lib/sourceTracks.mjs';
 import { videoPlan } from '../scripts/video-plan.mjs';
 import { Level, M3U8Parser } from 'hls.js';
 import {
-  computeLaneShardPlan, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix,
+  computeLaneShardPlan, shardFmp4Args, getShardInitFileName, getShardManifestFileName, getShardSegmentPrefix,
 } from '../src/lib/uhdShards.mjs';
 
 const workerSource = readFileSync(new URL('../scripts/transcode-worker.js', import.meta.url), 'utf8');
@@ -683,7 +683,7 @@ test('both 1080p passes use the same shard and keep the single-runner rate contr
   const manifests = [];
   const { runLaneFhd } = loadWorkerFunctions(['runLaneFhd', 'runDualRangeLanePass', 'runHighQualityPass'], {
     LANE_TIERS: laneTiers, TRANSCODE_LANE: 'fhd', ACTIVE_SHARD: shard,
-    TRANSCODE_RUN_ID: 'current',
+    shardFmp4Args, TRANSCODE_RUN_ID: 'current', vidNum: 952, versionNum: 3,
     path, supportsRendition, getRenditionDimensions, getShardInitFileName, getShardManifestFileName,
     getShardSegmentPrefix, formatTime: String,
     buildAudioEncodeArgs: () => ['-an'],
@@ -708,6 +708,8 @@ test('both 1080p passes use the same shard and keep the single-runner rate contr
   });
   assert.deepEqual(manifests.map((m) => [m.qualityName, m.shardIndex, m.shardCount, m.qualityMeta.bitrate]),
     [['1080p', 1, 3, 8500000], ['1080p_hdr', 1, 3, 8500000]]);
+  for (const m of manifests) assert.deepEqual([m.schema, m.videoId, m.versionId, m.startSec, m.endSec, m.seconds],
+    [2, 952, 3, 2208, 4416, 2208]);
   assert.equal(passes.length, 2);
   for (const [i, args] of passes.entries()) {
     const value = (flag) => args[args.indexOf(flag) + 1];
@@ -716,7 +718,8 @@ test('both 1080p passes use the same shard and keep the single-runner rate contr
     assert.deepEqual(['-c:v', '-preset', '-pix_fmt'].map(value),
       i ? ['libx265', 'faster', 'yuv420p10le'] : ['libx264', 'fast', 'yuv420p']);
     assert.equal(value('-avoid_negative_ts'), 'disabled');
-    assert.equal(value('-hls_segment_options'), 'movflags=+negative_cts_offsets');
+    assert.equal(value('-hls_segment_options'), 'movflags=+negative_cts_offsets+frag_discont');
+    assert.equal(value('-output_ts_offset'), '2208');
     assert.equal(value('-hls_fmp4_init_filename'), `init_${manifests[i].qualityName}_s1.mp4`);
     assert.equal(args.at(-1), `${manifests[i].qualityName}_s1.m3u8`);
   }
