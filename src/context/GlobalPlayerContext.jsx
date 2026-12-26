@@ -22,6 +22,7 @@ import {
   resolveClientPlaybackSource,
   fetchVideoSourceClient,
   resolveStoryboard,
+  loadWatchStoryboard,
   preloadHlsModule,
 } from '@/lib/playbackResolver';
 import {
@@ -1332,22 +1333,11 @@ export function GlobalPlayerProvider({ children }) {
         if (isStale()) return;
 
         const needsRestrictedStoryboard =
-          !showAdultPoster && sourceData.type === 'hls' && isMatureVideo(sourceData.video);
+          sourceData.type === 'hls' && isMatureVideo(sourceData.video) &&
+          (!showAdultPoster || !sourceData.items?.some(item => /^sprite_/i.test(item.name)));
         if (needsRestrictedStoryboard) {
-          fetch(`/api/videos/${id}/storyboard${versionQuery}`, {
-            method: 'POST',
-            signal: storyboardRequest.signal,
-          })
-            .then((response) => (response.ok ? response.json() : null))
-            .then((data) =>
-              resolveStoryboard(
-                data?.items?.map((item) => ({
-                  ...item,
-                  downloadUrl: new URL(item.downloadUrl, window.location.origin).href,
-                }))
-              )
-            )
-            .then((preview) => {
+          loadWatchStoryboard(`/api/videos/${id}/storyboard${versionQuery}`, storyboardRequest.signal)
+            .then(preview => {
               if (!isStale() && preview) setStoryboard(preview);
             })
             .catch(() => { });

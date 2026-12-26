@@ -2025,6 +2025,7 @@ export default function VideoPlayer({
       const pendingHd = pendingScrubHdRef.current;
       if (pendingHd?.url === url && scrubThumbHdRef.current) {
         Object.assign(scrubThumbHdRef.current.style, pendingHd.style);
+        markScrubFrameReady();
       }
     }).catch(() => {
       if (sheets !== scrubSheetImagesRef.current || sheets.get(url) !== sheet) return;
@@ -2107,6 +2108,7 @@ export default function VideoPlayer({
         pendingScrubHdRef.current = hd;
         if (loadScrubSheet(hd.url, 'high').ready) {
           Object.assign(scrubThumbHdRef.current.style, hd.style);
+          markScrubFrameReady();
         }
       }, 300);
     }

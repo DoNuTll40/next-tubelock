@@ -1,6 +1,8 @@
+import { getSessionUserId, isAdmin } from '@/lib/access';
+import { canViewVideo } from '@/lib/videoVisibility';
 import { getDb } from '@/lib/db';
 import { getGraphToken, getUserDriveId } from '@/lib/onedriveServer';
-import { resolveVideoSourceServer, sourceCache } from '@/lib/videoSourceService';
+import { resolveVideoSourceServer } from '@/lib/videoSourceService';
 import { isMatureVideo } from '@/lib/videoUtils';
 
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -25,7 +27,7 @@ async function findVideo(params, requestedVersion = null) {
   try {
     const rows = await sql`
       SELECT
-        v.id, v.category, v.content_rating,
+        v.id, v.category, v.content_rating, v.visibility, v.user_id,
         COALESCE(vv.onedrive_folder_id, v.onedrive_folder_id) AS onedrive_folder_id,
         vv.id AS version_id
       FROM videos v
@@ -57,7 +59,7 @@ async function findVideo(params, requestedVersion = null) {
   } catch (err) {
     if (err?.code === '42P01') {
       const [legacy] = await sql`
-        SELECT id, category, content_rating, onedrive_folder_id, NULL::int AS version_id
+        SELECT id, category, content_rating, visibility, user_id, onedrive_folder_id, NULL::int AS version_id
         FROM videos WHERE id = ${vidNum} AND (status = 'READY' OR status IS NULL)
       `;
       video = legacy || null;
@@ -65,7 +67,12 @@ async function findVideo(params, requestedVersion = null) {
       throw err;
     }
   }
-  return isMatureVideo(video) ? video : null;
+  if (!isMatureVideo(video)) return null;
+  if (!canViewVideo(video, null)) {
+    const viewer = await getSessionUserId(sql);
+    if (!canViewVideo(video, viewer, isAdmin(viewer))) return null;
+  }
+  return video;
 }
 
 export async function POST(request, { params }) {
@@ -75,15 +82,16 @@ export async function POST(request, { params }) {
     const video = await findVideo(params, requestedVersion);
     if (!video) return Response.json({ error: 'Video not found' }, { status: 404, headers });
 
-    const { notReady } = await resolveVideoSourceServer(video.id, { version: requestedVersion });
+    // Partial startup contains playlists and initial segments only. Join the
+    // full refresh and use its result directly, even on a separate server instance.
+    // Signed URLs stay server-side. Only the authenticated asset proxy is exposed.
+    const { data, notReady } = await resolveVideoSourceServer(video.id, {
+      version: requestedVersion, preferFull: true, showAdultPreviews: true,
+    });
     if (notReady) return Response.json({ error: 'Video not found' }, { status: 404, headers });
-
-    const cacheKey = video.version_id ? `${video.id}:vid:${video.version_id}` : String(video.id);
-    const fallbackKey = requestedVersion ? `${video.id}:v:${requestedVersion.toLowerCase()}` : `${video.id}:v:default`;
-    const cachedData = sourceCache.get(cacheKey)?.data || sourceCache.get(fallbackKey)?.data;
     const verParam = video.version_id ? `&v=${encodeURIComponent(String(video.version_id))}` : '';
 
-    const items = (cachedData?.items || [])
+    const items = (data?.items || [])
       .filter(({ name }) => isStoryboardAsset(name))
       .map(({ name }) => ({
         name,
