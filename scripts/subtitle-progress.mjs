@@ -32,6 +32,7 @@ export function progressOf(cp, phase = cp.phase || 'asr') {
   return {
     ...summary, phase, hasCheckpoint: true,
     recoveryDone: recovery?.done || 0, recoveryTotal: recovery?.total || 0,
+    recoveryDeferred: recovery?.deferred?.length || 0,
     recoveredCount: recovery?.cues?.length || 0,
     translatedCues: translations?.texts?.filter(Boolean).length || 0,
     translationTotal: translations?.texts?.length || 0,

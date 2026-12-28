@@ -455,6 +455,14 @@ export default function StudioSubtitlesTab({
         }}
       />
 
+      {subtitleStatus === 'ready' && subtitleMeta?.quality?.deferred?.length > 0 && (
+        <details className="rounded-xl border border-amber-500/30 p-3 text-xs">
+          <summary>ผลถอดเสียงไม่ครบ ควรทวน {subtitleMeta.quality.deferred.length} ช่วง</summary>
+          {subtitleMeta.quality.deferred.map(({startMs,endMs,gain},i)=>(
+            <p key={i}>{formatMsToSrtTimestamp(startMs)} – {formatMsToSrtTimestamp(endMs)} · +{gain} dB</p>
+          ))}
+        </details>
+      )}
       {subtitleStatus === 'ready' && subtitleMeta?.quality?.meaning && (
         <details className="rounded-xl border border-sky-500/30 p-3 text-xs">
           <summary className="cursor-pointer font-semibold">

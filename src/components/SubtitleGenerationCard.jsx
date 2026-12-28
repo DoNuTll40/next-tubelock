@@ -97,7 +97,7 @@ function ProgressBlock({ completedChunks, totalChunks, completedDurationSec, tot
         </span>
         <span className="font-mono text-[#8C857B] dark:text-[#9A9A9A]">
           {translating ? `แปลครบ ${meta.translatedBatches || 0}/${meta.translationBatches || 0} ชุด`
-            : recovery ? `ยืนยันเพิ่ม ${meta.recoveredCount || 0} คิว` : <>
+            : recovery ? `ยืนยันเพิ่ม ${meta.recoveredCount || 0} คิว${meta.recoveryDeferred ? ' · ผลไม่ครบ '+meta.recoveryDeferred+' ช่วง' : ''}` : <>
             {formatSubtitleClock(completedDurationSec)} / {formatSubtitleClock(totalDurationSec)}
             {cuesCount > 0 ? ` • ${cuesCount.toLocaleString('th-TH')} ประโยค` : ''}
           </>}

@@ -222,7 +222,8 @@ export function evidenceIndex(checkpoint, language) {
 }
 
 export async function recoverSpeech({ file, intervals, cues, durationMs, languageCode, apiKey, request, logger,
-  checkpoint = {}, save = async () => {}, listenOverride, repair = false, probes = [], targets, cacheOnly = false }) {
+  checkpoint = {}, save = async () => {}, listenOverride, repair = false, probes = [], targets, cacheOnly = false,
+  legacyIncomplete = false }) {
   if (cacheOnly && !targets) throw checkpointError('ต้องระบุช่วงซ่อมสำหรับโหมดออฟไลน์');
   const groups = targets ? reviewGroups(targets,intervals,checkpoint.activity,cues,durationMs,languageCode) :
     recoveryPlan(intervals,cues,durationMs,languageCode,repair,probes);
@@ -237,6 +238,12 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
     throw checkpointError('ช่วงตรวจเสียงที่บันทึกไว้ไม่ตรงกับซับต้นฉบับ');
   }
   const lookup = targets && evidenceIndex(checkpoint,languageCode);
+  if (audit.inflight && !cacheOnly) throw checkpointError('ยังไม่ทราบผลคำขอเดิม หยุดก่อนใช้โควตาซ้ำ');
+  const partials=audit.incomplete ??= {};
+  const deferred=state.deferred ??= [];
+  // A legacy failure had no request journal. The first uncached pass
+  // of the unfinished group was already sent. Never submit it again.
+  let legacy=legacyIncomplete && !state.journal && !targets;
   function bounds(group, padding) {
     const start = Math.max(group.repair ? 0 : group.left, group.start - padding);
     const end = Math.min(group.repair ? durationMs : group.right, group.end + padding);
@@ -252,6 +259,57 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
     return transcribeAudio(stdout, start, apiKey, request, { languageCode });
   }
   if (checkpoint.phase === 'asr' || !checkpoint.phase) await save('recovery');
+  async function obtain(g,gain,padding,index,depth=0) {
+    const {start,end}=bounds(g,padding);
+    const token=signature([checkpoint.audioId,checkpoint.model,languageCode,start,end,gain]);
+    if (audit.requests[token]) return audit.requests[token].cues;
+    if (!partials[token]) {
+      if (legacy) {
+        legacy=false;
+        partials[token]={start,end,gain,cues:[],legacy:true};
+      } else {
+        audit.inflight=token;
+        state.journal=true;
+        await save('recovery');
+        try {
+          const cues=await (listenOverride || listen)(g,gain,padding);
+          if (!validCues(cues)) throw checkpointError('ข้อมูลถอดเสียงไม่ถูกต้อง');
+          audit.requests[token]={start,end,gain,cues};
+        } catch (error) {
+          if (error.httpStatus===429) {
+            delete audit.inflight;
+            await save('recovery');
+            throw error;
+          }
+          if (error.transcriptionStatus!=='incomplete') throw error;
+          const cues=(Array.isArray(error.partialCues)?error.partialCues:[])
+            .filter(c=>validCues([c],start,end)).sort((a,b)=>a.startMs-b.startMs);
+          partials[token]={start,end,gain,cues};
+        }
+        delete audit.inflight;
+      }
+      state.journal=true;
+      await save('recovery');
+      if (audit.requests[token]) return audit.requests[token].cues;
+    }
+    const {cues}=partials[token];
+    if (!validCues(cues,start,end)) throw checkpointError('ข้อมูลผลบางส่วนไม่ถูกต้อง');
+    const from=Math.max(start,...cues.map(c=>c.endMs));
+    if (from===end) return cues;
+    const split=depth===0 && end-from>=4000;
+    await logger.log(`ตรวจเสียงกลุ่ม ${index+1}/${groups.length} ผลไม่ครบ เก็บ ${cues.length} คิว • ${split?'แบ่งช่วงที่เหลือ':'แยกไว้ทวน'} ${from}–${end} ms`,{toDb:true});
+    if (!split) {
+      if (!deferred.some(d=>d.token===token)) deferred.push({token,index,startMs:from,endMs:end,gain});
+      await save('recovery');
+      return cues;
+    }
+    const mid=Math.floor((from+end)/2), combined=[...cues];
+    for (const [a,b] of [[from,mid],[mid,end]]) {
+      const part=await obtain({...g,left:a,start:a,right:b,end:b},gain,0,index,depth+1);
+      combined.push(...part.filter(c=>c.startMs>=a && c.endMs<=b));
+    }
+    return combined;
+  }
   for (let index = state.done; index < groups.length; index++) {
     const group = groups[index];
     if (group.target) {
@@ -285,27 +343,11 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
       }
       if (!result) {
         if (cacheOnly) throw checkpointError('ห้ามส่งคำขอในโหมดออฟไลน์');
-        if (targets) {
-          if (audit.inflight) throw checkpointError('ยังไม่ทราบผลคำขอเดิม หยุดก่อนใช้โควตาซ้ำ');
-          audit.inflight=token;
-          await save('recovery');
-        }
-        try {
-          result=await (listenOverride || listen)(g,gain,padding);
-          if (!validCues(result)) throw checkpointError('ข้อมูลถอดเสียงไม่ถูกต้อง');
-        } catch (error) {
-          if (targets && error.httpStatus===429) {
-            delete audit.inflight;
-            await save('recovery');
-          }
-          throw error;
-        }
-        delete audit.inflight;
+        result=await obtain(g,gain,padding,index);
         state.attempts[id]=result;
-        audit.requests[token]={start,end,gain,cues:result};
-        await save('recovery');
+        if (partials[token]) reject('incomplete');
       }
-      if (state.attempts[id]) audit.requests[token] ??= {start,end,gain,cues:result};
+      if (state.attempts[id] && !partials[token]) audit.requests[token] ??= {start,end,gain,cues:result};
       if (audit.requests[token]) requests.push(token);
       return result.filter(c => {
         if (repair && fragment(c,languageCode)) { reject('fragment'); return false; }
@@ -313,12 +355,15 @@ export async function recoverSpeech({ file, intervals, cues, durationMs, languag
         return true;
       });
     }, undefined, [], reject, cacheOnly);
+    legacy=false;
     audit.decisions.push({ group, requests, reasons, verified });
     state.cues.push(...verified);
     state.done++;
     state.attempts = {};
     await save('recovery');
   }
-  await logger.log(`ตรวจซ้ำแล้วได้ซับเพิ่ม ${state.cues.length} คิว`, { toDb: true });
+  if (audit.inflight || state.done!==groups.length || !validCues(state.cues,0,durationMs))
+    throw checkpointError('ยังตรวจเสียงไม่ครบหรือเวลาซับไม่ถูกต้อง');
+  await logger.log(`ตรวจซ้ำแล้วได้ซับเพิ่ม ${state.cues.length} คิว • แยกไว้ทวน ${deferred.length} ช่วง`, { toDb: true });
   return state.cues;
 }

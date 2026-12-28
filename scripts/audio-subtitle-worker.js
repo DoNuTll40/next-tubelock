@@ -1226,6 +1226,11 @@ async function generateSubtitlesWithGemini(
     return {...result,totalChunks,detectedLangName:sourceLangMeta.label};
   }
   if (resumePlan.checkpoint) {
+    if (checkpoint.phase==='recovery' && !checkpoint.recovery?.journal &&
+        run.meta?.issue?.code==='RECOVERY_ERROR' && /^Transcription status: incomplete/.test(run.meta.issue.detail)) {
+      checkpoint.legacyIncompleteAt=checkpoint.recovery?.done;
+      await save('recovery');
+    }
     await confirm(progressOf(checkpoint));
     await logger.log(`ใช้ Checkpoint เดิม ถอดเสียงแล้ว ${summary.completedChunks}/${totalChunks} ช่วง`, { toDb: true });
   } else if (!fresh) {
@@ -1251,7 +1256,7 @@ async function generateSubtitlesWithGemini(
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     lastTranscribeStartedAt = performance.now();
-    if (targets) args[1]=1;
+    if (targets || checkpoint.phase==='recovery') args[1]=1;
     return fetchWithRetry(url, ...args);
   };
 
@@ -1347,6 +1352,7 @@ async function generateSubtitlesWithGemini(
   if (!validCues(firstPass, 0, durationMs)) throw checkpointError('เวลาในซับต้นฉบับไม่ถูกต้อง');
   const probes = review ? activityProbes(activity, intervals, firstPass, durationMs) : [];
   const candidates = await recoverSpeech({
+    legacyIncomplete:checkpoint.legacyIncompleteAt!=null && checkpoint.legacyIncompleteAt===checkpoint.recovery?.done,
     repair, probes, targets,
     file: seekAudioPath, intervals, cues: firstPass, durationMs, checkpoint, save,
     languageCode: sourceLangMeta?.bcp47 || '', apiKey: GEMINI_API_KEY, request: pacedTranscribeRequest, logger,
@@ -1366,6 +1372,8 @@ async function generateSubtitlesWithGemini(
     const unconfirmed = speechGaps(intervals, source, durationMs);
     const windows = probes.concat(unconfirmed).sort((a,b) => a.start-b.start);
     const quality = reviewTracks(source, thai, durationMs, dominantLang.code, windows, allowed);
+    if (checkpoint.recovery?.deferred?.length)
+      quality.deferred=checkpoint.recovery.deferred.map(({startMs,endMs,gain})=>({startMs,endMs,gain}));
     const extra = [...comparison.issues,...timing.issues];
     if (!dominantLang.isThai) thai.forEach(({text,startMs,endMs}) => {
       if (untranslated(text)) extra.push({kind:'language',startMs,endMs});
