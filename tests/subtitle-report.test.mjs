@@ -13,6 +13,8 @@ test('329 findings survive storage and invalid legacy reconstructions fail close
   const legacy={...q,trackSignature:'x',issues:q.issues.slice(0,100)};
   assert.equal(q.count,329);
   assert.equal(targetsFrom({quality:restoreReport(legacy,q.issues)}).length,329);
+  const roundTrip=q.issues.map(({kind,startMs,endMs})=>({kind,endMs,startMs}));
+  assert.equal(signature(restoreReport(legacy,q.issues)),signature(restoreReport(legacy,roundTrip)));
   for (const list of [q.issues.slice(1),q.issues.toReversed(),q.issues.map((r,i)=>i===90?{...r,kind:'speed'}:r)])
     assert.throws(()=>restoreReport(legacy,list));
 });

@@ -1080,9 +1080,17 @@ async function generateSubtitlesWithGemini(
   if (!Number.isFinite(audioDurationSec) || audioDurationSec <= 0) throw new Error('Cannot determine audio duration');
 
   const targets = existing?.targets;
-  const file = existing?.offline ? 'subtitle_gaps_' + signature([existing.meaning?'meaning':'offline',existing.tracks,existing.prior]) + '.json' :
+  let file = existing?.offline ? 'subtitle_gaps_' + signature([existing.meaning?'meaning':'offline',existing.tracks,existing.prior]) + '.json' :
     targets ? 'subtitle_gaps_' + signature(['review',existing.tracks,targets]) + '.json' :
     existing ? 'subtitle_gaps_' + (existing.repair ? 'repair_' : '') + signature(existing.tracks) + '.json' : SUBTITLE_CHECKPOINT_FILE;
+  // Legacy restored reports used kind/start/end before PostgreSQL reordered
+  // those fields. Accept only the exact hash of the same rows and tracks.
+  if (existing?.offline && !existing.meaning && run.meta?.checkpointFile && file!==run.meta.checkpointFile &&
+      existing.prior.issues.every(r=>Object.keys(r).length===3 && 'kind' in r && 'startMs' in r && 'endMs' in r)) {
+    const issues=existing.prior.issues.map(({kind,startMs,endMs})=>({kind,startMs,endMs}));
+    const legacy='subtitle_gaps_'+signature(['offline',existing.tracks,{...existing.prior,issues}])+'.json';
+    if (legacy===run.meta.checkpointFile) file=legacy;
+  }
   if (existing && run.meta?.checkpointFile?.startsWith('subtitle_gaps_') && run.meta.checkpointFile !== file) {
     throw checkpointError('แทร็กที่ต้องซ่อมเปลี่ยนไป');
   }

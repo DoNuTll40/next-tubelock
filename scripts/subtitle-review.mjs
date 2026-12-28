@@ -43,7 +43,8 @@ export function restoreReport(prior,issues) {
       issues.some((r,i)=>!Number.isSafeInteger(r.startMs)||!Number.isSafeInteger(r.endMs)||
         r.startMs<0||r.endMs<=r.startMs||r.startMs<issues[i-1]?.startMs))
     throw checkpointError('ผลตรวจที่กู้คืนไม่ตรงกับข้อมูลเดิม');
-  return {...prior,issues};
+  // Use the same field order after a JSONB round trip and on first dispatch.
+  return {...prior,issues:issues.map(({kind,startMs,endMs})=>({kind,endMs,startMs}))};
 }
 
 export function targetsFrom(meta) {
