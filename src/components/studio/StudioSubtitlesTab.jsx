@@ -455,7 +455,7 @@ export default function StudioSubtitlesTab({
         }}
       />
 
-      {subtitleStatus === 'ready' && subtitleMeta?.quality?.deferred?.length > 0 && (
+      {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality?.deferred?.length > 0 && (
         <details className="rounded-xl border border-amber-500/30 p-3 text-xs">
           <summary>ผลถอดเสียงไม่ครบ ควรทวน {subtitleMeta.quality.deferred.length} ช่วง</summary>
           {subtitleMeta.quality.deferred.map(({startMs,endMs,gain},i)=>(
@@ -463,7 +463,7 @@ export default function StudioSubtitlesTab({
           ))}
         </details>
       )}
-      {subtitleStatus === 'ready' && subtitleMeta?.quality?.meaning && (
+      {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality?.meaning && (
         <details className="rounded-xl border border-sky-500/30 p-3 text-xs">
           <summary className="cursor-pointer font-semibold">
             ตรวจความหมาย {subtitleMeta.quality.meaning.checked} คิว · ควรทวน {subtitleMeta.quality.meaning.count} คิว
@@ -487,7 +487,7 @@ export default function StudioSubtitlesTab({
         </details>
       )}
       {/* Track List & Actions */}
-      {subtitleStatus === 'ready' && subtitleMeta?.quality?.count > 0 && (
+      {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality?.count > 0 && (
         <details className="rounded-xl border border-amber-500/30 p-3 text-xs">
           <summary className="cursor-pointer font-semibold">ผลตรวจซับล่าสุด · {subtitleMeta.quality.openTargets == null
             ? `ควรตรวจ ${subtitleMeta.quality.count} รายการ`
