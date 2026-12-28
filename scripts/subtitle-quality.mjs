@@ -136,5 +136,5 @@ export function reviewTracks(source, thai, durationMs, language, probes, editabl
     }
   }
   issues.sort((a,b) => a.startMs-b.startMs);
-  return { count: issues.length, issues: issues.slice(0,100), balanced };
+  return { count: issues.length, issues, balanced };
 }

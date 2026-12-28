@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import studio from './SubtitleWorkspace.module.css';
+import SubtitleReport from './SubtitleReport';
 import SubtitleGenerationCard from '@/components/SubtitleGenerationCard';
 import Select from '@/components/ui/Select';
 import {
@@ -455,71 +456,6 @@ export default function StudioSubtitlesTab({
         }}
       />
 
-      {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality?.deferred?.length > 0 && (
-        <details className="rounded-xl border border-amber-500/30 p-3 text-xs">
-          <summary>ผลถอดเสียงไม่ครบ ควรทวน {subtitleMeta.quality.deferred.length} ช่วง</summary>
-          {subtitleMeta.quality.deferred.map(({startMs,endMs,gain},i)=>(
-            <p key={i}>{formatMsToSrtTimestamp(startMs)} – {formatMsToSrtTimestamp(endMs)} · +{gain} dB</p>
-          ))}
-        </details>
-      )}
-      {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality?.meaning && (
-        <details className="rounded-xl border border-sky-500/30 p-3 text-xs">
-          <summary className="cursor-pointer font-semibold">
-            ตรวจความหมาย {subtitleMeta.quality.meaning.checked} คิว · ควรทวน {subtitleMeta.quality.meaning.count} คิว
-          </summary>
-          <p className="my-2">ต้นฉบับอาจถอดคลาดเคลื่อน {subtitleMeta.quality.meaning.source} คิว
-            {' · '}คำแปลอาจคลาดเคลื่อน {subtitleMeta.quality.meaning.translation} คิว</p>
-          {subtitleMeta.quality.meaning.providerRequests === 0 && <p className="mb-2">
-            แก้ต้นฉบับ {subtitleMeta.quality.meaning.sourceEdits} คิว · แก้คำแปล {subtitleMeta.quality.meaning.translated} คิว · ไม่ใช้โควตา API เพิ่ม
-          </p>}
-          <ul className="max-h-44 overflow-y-auto">
-            {subtitleMeta.quality.meaning.issues.map(({cue,startMs,original,meaning})=>(
-              <li key={cue}>#{cue} · {formatMsToSrtTimestamp(startMs)} · {[...original,...meaning].map(reason=>({
-                fragment:'อาจถอดคำไม่ครบ', particle:'ตรวจคำช่วย', boundary:'ตรวจรอยต่อประโยค',
-                'split-word':'คำอาจแยกข้ามคิว', listen:'ฟังเสียงต้นฉบับซ้ำ', action:'อาจเพิ่มการกระทำ',
-                question:'ตรวจประโยคคำถาม', negative:'ตรวจคำปฏิเสธ', speaker:'ตรวจผู้พูด',
-                number:'ตรวจตัวเลข', term:'ตรวจศัพท์เฉพาะ', consistency:'คำเดิมแปลต่างกัน', fluency:'ทวนสำนวนภาษาพูด',
-              })[reason] || reason).join(' · ')}</li>
-            ))}
-          </ul>
-          {subtitleMeta.quality.meaning.count>100 && <p>แสดง 100 คิวแรก</p>}
-        </details>
-      )}
-      {/* Track List & Actions */}
-      {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality?.count > 0 && (
-        <details className="rounded-xl border border-amber-500/30 p-3 text-xs">
-          <summary className="cursor-pointer font-semibold">ผลตรวจซับล่าสุด · {subtitleMeta.quality.openTargets == null
-            ? `ควรตรวจ ${subtitleMeta.quality.count} รายการ`
-            : `ทวนเสียง ${subtitleMeta.quality.openTargets} จุด · ตรวจคิวอื่น ${subtitleMeta.quality.count-(subtitleMeta.quality.counts.activity||0)} รายการ`}</summary>
-          <p className="mt-2">
-            ช่วงเสียงที่ยังไม่มีซับ {subtitleMeta.quality.issues.filter(q=>q.kind==='activity').length} ช่วง
-            {subtitleMeta.quality.openTargets != null && ` จาก ${subtitleMeta.quality.openTargets} จุดเดิม`}
-            {' · '}เวลาอ่านสั้น {subtitleMeta.quality.issues.filter(q=>q.kind==='speed').length} คิว
-            {' · '}อื่น ๆ {subtitleMeta.quality.issues.filter(q=>!['activity','speed'].includes(q.kind)).length} รายการ
-          </p>
-          {subtitleMeta.quality.offline && <p className="mt-2">ตรวจออฟไลน์ {subtitleMeta.quality.offline.checked} รายการ
-            {' · '}เพิ่ม {subtitleMeta.quality.offline.added} คิว · ปรับเวลา {subtitleMeta.quality.offline.retimed} คิว · ไม่ใช้โควตา API เพิ่ม</p>}
-          {subtitleMeta.quality.offline && <p>เวลาที่พบสัญญาณเสียงและยังต้องทวน
-            {' '}{(subtitleMeta.quality.offline.signalBeforeMs/1000).toFixed(1)} → {(subtitleMeta.quality.offline.signalAfterMs/1000).toFixed(1)} วินาที</p>}
-          <p className="my-2">ช่วงที่มีเสียงอาจไม่มีบทพูด ระบบจึงเว้นไว้เมื่อยืนยันคำพูดไม่ได้</p>
-          <ul className="max-h-40 overflow-y-auto">
-            {subtitleMeta.quality.issues.map(({ kind, startMs, endMs, target, sound }, i) => (
-              <li key={i}>
-                {target && `#${target} · `}
-                {formatMsToSrtTimestamp(startMs)} – {formatMsToSrtTimestamp(endMs)} ·{' '}
-                {({
-                  activity: 'มีเสียงแต่ยังไม่มีซับ', split: 'คำแปลอาจถูกแบ่งข้ามคิว',
-                  timing: 'เวลาอาจไม่ตรงเสียง', speed: 'เวลาแสดงซับอาจสั้นเกินไป',
-                  language: 'มีภาษาอื่นปนในซับไทย', lost: 'ซับเดิมขาดช่วงในรอบใหม่',
-                })[kind] || 'อาจถอดคำไม่ครบ'}
-                {sound && ' · '+({speech:'คล้ายคำพูด',interjection:'คล้ายคำอุทาน',breath:'คล้ายเสียงหายใจ',sound:'เสียงประกอบ',unknown:'ยังไม่ชัดเจน'}[sound] || 'ยังไม่ชัดเจน')}
-              </li>
-            ))}
-          </ul>
-          {subtitleMeta.quality.count > 100 && <p>แสดง 100 จุดแรก</p>}
-        </details>
-      )}
       <section className="bg-white dark:bg-[#181818] border border-[#EFECE6] dark:border-white/10 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -693,6 +629,10 @@ export default function StudioSubtitlesTab({
           onResume={onRegenerateSubtitles ? () => handleDispatchSubtitleRun('resume') : null}
           onRestartFresh={onRegenerateSubtitles ? () => handleDispatchSubtitleRun('fresh') : null}
         />
+
+        {!expanded && subtitleStatus === 'ready' && subtitleMeta?.quality && (
+          <SubtitleReport key={subtitleMeta.quality.trackSignature} quality={subtitleMeta.quality} />
+        )}
 
         {/* Live Subtitle Worker Log Console */}
         {isLogsVisible && (isAiRunning || subtitleLogs.length > 0) && (

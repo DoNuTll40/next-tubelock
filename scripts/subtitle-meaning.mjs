@@ -34,6 +34,12 @@ const actions = [
 
 export function sourceChecks(source,i,lang) {
   const c=source[i], text=plain(c.text), reasons=[];
+  if (/^zh/.test(lang) && /^\p{Script=Han}$/u.test(text)) {
+    const adjacent=source.slice(Math.max(0,i-3),i+4);
+    if (adjacent.some(x=>x!==c && Math.abs(x.startMs-c.startMs)<=24000 &&
+      /^(舒服|厉害|厲害|便当|便當|喜欢|喜歡|谢谢|知道|什么|怎麼|怎么)$/u.test(
+        x.startMs<c.startMs?plain(x.text)+text:text+plain(x.text)))) reasons.push('split-word');
+  }
   if (fragment(c,lang,source[i-1],source[i+1]) || /^(?:\.\.\.|…|[?？]+)$/u.test(text))
     reasons.push('fragment');
   if (lang==='ja') {
@@ -48,12 +54,25 @@ export function sourceChecks(source,i,lang) {
   return reasons;
 }
 
+// Script hints only. Han alone cannot distinguish Chinese from Japanese.
+export function cueLanguages(text,primary) {
+  const hints=[];
+  const kana=/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
+  if (kana) hints.push('ja');
+  if (/\p{Script=Han}/u.test(text) && (!kana || /[这们吗说么]/u.test(text)))
+    hints.push(/^zh/.test(primary)?'zh':primary==='ja'?'ja':'han');
+  if (/[a-z]{2,}/i.test(text)) hints.push('en');
+  return hints.length?hints:[primary];
+}
+
 export function translationGuide(source,lang) {
   const text=normalize(source.map(c=>c.text).join('\n'));
   const glossary=(terms[lang]||[]).filter(([term])=>text.includes(normalize(term)));
   const checks=source.map((c,i)=>({at:c.startMs,issues:sourceChecks(source,i,lang)}))
     .filter(q=>q.issues.length);
-  return {glossary,checks,spoken:1};
+  const languages=source.map(c=>[c.startMs,cueLanguages(c.text,lang)])
+    .filter(([,codes])=>codes.length>1 || codes[0]!==lang);
+  return {glossary,checks,spoken:1,languages};
 }
 
 // Bound the extra context at long pauses and avoid repeating whole batches.
@@ -71,6 +90,7 @@ export function guidePrompt(guide,items) {
   if (!guide) return '';
   const times=new Set(items.map(c=>c.startMs));
   return [
+    ...(guide.languages ? ['สังเกตการสลับภาษาและคำทับศัพท์ อย่าฝืนอ่านเป็นภาษาหลักหรือรวมคำข้ามช่วงเงียบ ภาษาที่อาจพบตามลำดับคิว '+JSON.stringify(items.map(c=>guide.languages.find(([ms])=>ms===c.startMs)?.[1]??null))] : []),
     ...(guide.spoken ? [
       'อ่านบททั้งช่วงและบริบทก่อนแปล แยกคนถาม คนตอบ และคนพูดแทรกจากป้ายและบทสนทนา รักษาน้ำเสียง ความสนิท สรรพนามและคำลงท้ายของแต่ละคนตามหลักฐาน',
       'ใช้ภาษาไทยที่พูดกันจริง เรียงคำใหม่ตามจังหวะไทย ละประธานที่เข้าใจกันได้ คงอารมณ์ คำลังเล คำย้ำและระดับความสุภาพ ถ้าเสียงตอบรับสั้นให้ดูว่ารับคำ เห็นด้วย หรือเพิ่งเข้าใจ',
@@ -121,10 +141,11 @@ export function auditMeaning(source,thai,lang,audioId,cache={},notes={}) {
   const rows=source.map((a,i)=>{
     const b=thai[i], variants=glossary.get(plain(a.text))||[];
     const context=source.slice(Math.max(0,i-2),i+3).map((c,j)=>pair(c,thai[Math.max(0,i-2)+j]));
-    const key=signature([MEANING_VERSION,'spoken-v1',audioId,lang,pair(a,b),context,source[i+3]?.text,variants,notes[i+1]]);
+    const key=signature([MEANING_VERSION,'spoken-v2',audioId,lang,pair(a,b),context,source[i-3]?.text,source[i+3]?.text,variants,notes[i+1]]);
     if (cache[key]) reused++;
     else {
       const original=sourceChecks(source,i,lang), meaning=compare(a,b,lang);
+      if (b.text.includes('[ฟังไม่ชัด]')) meaning.push('unclear');
       const spoken=plain(b.text);
       if (/^(?:อ๋อ *)?อย่างนี้นี่เอง$|^ถือโอกาส.+ไปด้วย$|แบบว่า มากเลย$/u.test(spoken) ||
         (/[“”]/u.test(spoken) && context.filter(row=>/[“”]/u.test(row[3])).length>=3))
@@ -137,7 +158,7 @@ export function auditMeaning(source,thai,lang,audioId,cache={},notes={}) {
   });
   const issues=rows.filter(r=>r.original.length || r.meaning.length)
     .map(({key,...r})=>r);
-  const summary={checked:rows.length,count:issues.length,issues:issues.slice(0,100),
+  const summary={checked:rows.length,count:issues.length,issues,
     source:rows.filter(r=>r.original.length).length,translation:rows.filter(r=>r.meaning.length).length};
   return {rows,summary,guide,variants:[...glossary],reused};
 }
@@ -164,7 +185,7 @@ export function guardNewTranslation(cue,candidate,lang,previous) {
 const safeText = t=>typeof t==='string' && t.trim() && t.length<=500 &&
   !/[<>\r\u0000]/u.test(t) && t.split('\n').length<=2 && !t.includes('[ฟังไม่ชัด]');
 
-function protectedCues(source,thai,reference,prior) {
+export function protectedCues(source,thai,reference,prior) {
   const locks=new Set(prior.meaning?.protectedCues||[]);
   if (prior.trackSignature===signature([cuesToSrt(source),cuesToSrt(thai)])) return locks;
   requireValid(reference?.length===2 && prior.trackSignature===signature(reference),
@@ -237,7 +258,6 @@ export async function repairMeaning({existing,prior,checkpoint,language,duration
   const carried=prior.issues.filter(q=>!['speed','timing','fragment','split'].includes(q.kind))
     .flatMap(q=>q.kind==='activity'?residuals(q,source):[q]);
   const issues=[...carried,...problems].sort((a,b)=>a.startMs-b.startMs);
-  requireValid(issues.length<=100,'รายการตรวจซับไม่ครบ');
   const originalSrt=cuesToSrt(source),thaiSrt=cuesToSrt(thai);
   const trackSignature=signature([originalSrt,thaiSrt]);
   requireValid(!plan.expected || plan.expected===trackSignature,'ผลซ่อมไม่ตรงกับฉบับทดสอบ');

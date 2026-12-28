@@ -36,6 +36,16 @@ export function reviewGroups(targets, intervals, activity, cues, durationMs, lan
   return groups;
 }
 
+export function restoreReport(prior,issues) {
+  if (!Array.isArray(issues) || prior.count!==issues.length || !prior.trackSignature ||
+      prior.issues.some(({kind,startMs,endMs},i)=>kind!==issues[i]?.kind ||
+        startMs!==issues[i].startMs || endMs!==issues[i].endMs) ||
+      issues.some((r,i)=>!Number.isSafeInteger(r.startMs)||!Number.isSafeInteger(r.endMs)||
+        r.startMs<0||r.endMs<=r.startMs||r.startMs<issues[i-1]?.startMs))
+    throw checkpointError('ผลตรวจที่กู้คืนไม่ตรงกับข้อมูลเดิม');
+  return {...prior,issues};
+}
+
 export function targetsFrom(meta) {
   if (meta?.reviewTargets) return meta.reviewTargets.map(({kind,startMs,endMs}) => ({kind,startMs,endMs}));
   const quality = meta?.quality;
